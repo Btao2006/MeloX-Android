@@ -31,6 +31,7 @@ object MeloXSharedLyrics {
     private const val RememberedKey = "uploaded_keys"
     private const val HealthAtKey = "health_checked_at"
     private const val UploadFlagKey = "upload_enabled"
+    private const val UploadCountKey = "upload_count"
 
     /** 健康检查缓存多久：够短，能从云控及时关停；够长，不至于每首歌都打一次。 */
     private const val HealthTtlMs = 6L * 60L * 60L * 1000L
@@ -48,6 +49,17 @@ object MeloXSharedLyrics {
         .readTimeout(5, TimeUnit.SECONDS)
         .callTimeout(8, TimeUnit.SECONDS)
         .build()
+
+    /** 共享库返回的版本标识，举报时要带上。 */
+    data class Ref(val key: String, val contentHash: String)
+
+    private val refs = java.util.concurrent.ConcurrentHashMap<String, Ref>()
+
+    /** 当前设备已成功贡献的歌词数。 */
+    fun uploadCount(context: Context): Int = preferences(context).getInt(UploadCountKey, 0)
+
+    /** 某首歌在云端命中的版本引用；没有命中或没查过返回 null。 */
+    fun refFor(platform: String, songId: String): Ref? = refs["$platform:$songId"]
 
     /** 安装级匿名设备号，服务端只存它的 SHA-256。 */
     fun deviceId(context: Context): String {
@@ -107,14 +119,19 @@ object MeloXSharedLyrics {
                 }
             }.getOrNull()
         } ?: return null
-        return runCatching { parseDocument(JSONObject(body)) }.getOrNull()?.also { document ->
-            if (document.lines.isNotEmpty()) {
-                android.util.Log.i(
-                    "MeloXSharedLyrics",
-                    "cloud hit: $title / $artist / ${durationMs}ms -> ${document.lines.size} lines",
-                )
-            }
+        val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val document = runCatching { parseDocument(json) }.getOrNull() ?: return null
+        if (document.lines.isEmpty()) return null
+        val key = json.optString("key")
+        val contentHash = json.optJSONArray("versions")?.optJSONObject(0)?.optString("contentHash").orEmpty()
+        if (key.isNotBlank() && contentHash.isNotBlank() && !platform.isNullOrBlank() && !songId.isNullOrBlank()) {
+            refs["$platform:$songId"] = Ref(key, contentHash)
         }
+        android.util.Log.i(
+            "MeloXSharedLyrics",
+            "cloud hit: $title / $artist / ${durationMs}ms -> ${document.lines.size} lines",
+        )
+        return document
     }
 
     /**
@@ -171,9 +188,34 @@ object MeloXSharedLyrics {
                 }
             }.getOrDefault(false)
         }
-        if (accepted) remember(context, remember)
+        if (accepted) {
+            remember(context, remember)
+            val preferences = preferences(context)
+            preferences.edit().putInt(UploadCountKey, preferences.getInt(UploadCountKey, 0) + 1).apply()
+        }
         android.util.Log.i("MeloXSharedLyrics", if (accepted) "uploaded: $title / $artist" else "upload rejected: $title / $artist")
         return accepted
+    }
+
+    /** 举报某个云端版本；失败静默返回 false。 */
+    suspend fun report(context: Context, ref: Ref, reason: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("key", ref.key)
+                .put("contentHash", ref.contentHash)
+                .put("reason", reason)
+                .toString()
+            val request = Request.Builder()
+                .url("$BaseUrl/v1/report")
+                .header("x-melox-device", deviceId(context))
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(request).execute().use { response ->
+                response.isSuccessful && runCatching {
+                    JSONObject(response.body?.string().orEmpty()).optBoolean("ok", false)
+                }.getOrDefault(false)
+            }
+        }.getOrDefault(false)
     }
 
     private data class Health(val upload: Boolean, val download: Boolean)

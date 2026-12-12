@@ -63,6 +63,7 @@ import com.lladlam.melox.core.music.model.MusicArtistRef
 import com.lladlam.melox.core.music.model.MusicPlaylistSummary
 import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.music.model.MusicSource
+import com.lladlam.melox.core.lyrics.MeloXSharedLyrics
 import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.model.ProviderTrackMetadata
 import com.lladlam.melox.core.music.provider.FavoriteCapability
@@ -330,6 +331,58 @@ internal fun MeloXProviderSongActionsOverlay(
                                                 actionError = it.message ?: context.getString(R.string.player_recognize_failed)
                                             }
                                             recognitionWorking = false
+                                        }
+                                    }
+                                }
+                                if ((actionTrack.durationMs ?: 0L) > 0L) {
+                                    ProviderActionItem(stringResource(R.string.player_lyrics_upload), "⤒") {
+                                        actionStatus = null
+                                        actionError = null
+                                        scope.launch {
+                                            val duration = actionTrack.durationMs ?: 0L
+                                            val document = runCatching {
+                                                MeloXProviderLyricsLoader.load(
+                                                    context = context,
+                                                    mediaId = com.lladlam.melox.playback.PlaybackTrackIdentity.encode(identity),
+                                                    title = actionTrack.title,
+                                                    artist = actionTrack.artistText,
+                                                    album = actionTrack.album?.name.orEmpty(),
+                                                    artworkUrl = actionTrack.artworkUrl,
+                                                    durationMs = duration,
+                                                )
+                                            }.getOrNull()
+                                            val uploaded = document != null && MeloXSharedLyrics.upload(
+                                                context = context,
+                                                title = actionTrack.title,
+                                                artist = actionTrack.artistText,
+                                                album = actionTrack.album?.name.orEmpty(),
+                                                durationMs = duration,
+                                                platform = identity.sourceId.value,
+                                                songId = identity.value,
+                                                document = document,
+                                            )
+                                            if (uploaded) {
+                                                actionStatus = context.getString(R.string.player_lyrics_upload_done)
+                                            } else {
+                                                actionError = context.getString(R.string.player_lyrics_upload_failed)
+                                            }
+                                        }
+                                    }
+                                    ProviderActionItem(stringResource(R.string.player_lyrics_report), "⚑") {
+                                        actionStatus = null
+                                        actionError = null
+                                        val ref = MeloXSharedLyrics.refFor(identity.sourceId.value, identity.value)
+                                        if (ref == null) {
+                                            actionError = context.getString(R.string.player_lyrics_report_not_shared)
+                                        } else {
+                                            scope.launch {
+                                                val reported = MeloXSharedLyrics.report(context, ref, "user report")
+                                                if (reported) {
+                                                    actionStatus = context.getString(R.string.player_lyrics_report_done)
+                                                } else {
+                                                    actionError = context.getString(R.string.player_lyrics_report_failed)
+                                                }
+                                            }
                                         }
                                     }
                                 }

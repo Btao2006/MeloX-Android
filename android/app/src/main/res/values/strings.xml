@@ -1676,6 +1676,15 @@
     <string name="youtube_login_http_error">Google sign-in returned HTTP %1$d. Try again later.</string>
     <string name="youtube_login_retry">Retry</string>
     <string name="settings_lyrics_qq_bracket_backing">QQ Music: bracket lines as backing vocals</string>
+    <string name="player_lyrics_upload">Upload this lyric version</string>
+    <string name="player_lyrics_upload_done">Uploaded to the shared lyric library</string>
+    <string name="player_lyrics_upload_failed">Nothing to upload — this track has no word-by-word timing yet</string>
+    <string name="player_lyrics_report">Report this lyric version</string>
+    <string name="player_lyrics_report_not_shared">This track is not using shared lyrics</string>
+    <string name="player_lyrics_report_done">Reported, thanks</string>
+    <string name="player_lyrics_report_failed">Report failed, try again later</string>
+    <string name="settings_lyrics_shared">Shared word-by-word lyrics</string>
+    <string name="settings_lyrics_shared_note">Contributed %1$d tracks. Downloading is always on; uploading follows the cloud switch.</string>
     <string name="settings_lyrics_qq_bracket_backing_note">Lines wrapped entirely in parentheses (…) become the backing vocal of the previous line. They start when that line ends and keep their original end time.</string>
     <string name="settings_listen_solo">Solo listening (keep room online)</string>
     <string name="settings_listen_solo_note">Keep the room online but control only this device. Your playback is not sent to the other listener, and the room keeps its current song. Turn off to sync back to the room.</string>

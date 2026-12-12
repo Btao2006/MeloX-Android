@@ -352,7 +352,12 @@ internal object MeloXProviderLyricsLoader {
                 scheduleAutoSyncUpgrade(appContext, cacheKey, trackKey, document, amllJob, onUpgrade)
             }
             val upgraded = scripted(stored ?: document)
-            if (!forDownload) uploadSharedLyrics(appContext, snapshot, upgraded)
+            if (!forDownload) {
+                // 共享库走「异步升级」：provider 的结果先显示，云端命中后再原地替换，
+                // 任何一次查询失败/超时都不会拖慢首屏。
+                scheduleSharedUpgrade(appContext, cacheKey, snapshot, stored ?: document, onUpgrade)
+                uploadSharedLyrics(appContext, snapshot, upgraded)
+            }
             return upgraded
         }
         if (!forDownload) uploadSharedLyrics(appContext, snapshot, document)
@@ -842,6 +847,49 @@ internal object MeloXProviderLyricsLoader {
     }
 
     /**
+     * 共享库的「异步升级」：不阻塞首屏，命中且质量更高时替换屏幕上的歌词。
+     * 只有自动匹配才参与（用户手动绑定的源是最终选择）。
+     */
+    private fun scheduleSharedUpgrade(
+        appContext: Context,
+        cacheKey: String,
+        snapshot: LyricTrackSnapshot,
+        current: LyricsDocument,
+        onUpgrade: (LyricsDocument) -> Unit,
+    ): Job? {
+        if (!snapshot.automaticSelection || snapshot.durationMs <= 0L) return null
+        if (current.source == LyricSource.Shared) return null
+        return workerScope.launch {
+            val cloud = runCatching {
+                MeloXSharedLyrics.lookup(
+                    context = appContext,
+                    title = snapshot.title,
+                    artist = snapshot.artist,
+                    durationMs = snapshot.durationMs,
+                    platform = snapshot.resourceId.sourceId.value,
+                    songId = snapshot.resourceId.value,
+                )
+            }.getOrNull()?.takeIf { it.lines.isNotEmpty() } ?: return@launch
+
+            val latest = cached(cacheKey) ?: current
+            if (latest.source == LyricSource.Shared) return@launch
+            if (!isUpgradeCompatible(latest, cloud)) {
+                Log.d("MeloXSharedLyrics", "shared upgrade discarded lines=${cloud.lines.size} currentLines=${latest.lines.size}")
+                return@launch
+            }
+            if (latest.lines.isNotEmpty() && lyricQualityScore(cloud) <= lyricQualityScore(latest)) {
+                Log.d("MeloXSharedLyrics", "shared upgrade not better, keep current")
+                return@launch
+            }
+            val merged = LyricTranslationPolicy.mergeAvailableTranslations(cloud, latest, snapshot.preference)
+            val processed = LyricTimelineProcessor.process(merged)
+            remember(cacheKey, processed)
+            Log.d("MeloXSharedLyrics", "shared upgrade applied lines=${processed.lines.size}")
+            withContext(Dispatchers.Main.immediate) { onUpgrade(scripted(processed)) }
+        }
+    }
+
+    /**
      * Rejects an upgrade that looks like a different song. Line counts are the
      * cheapest stable signal: a ratio beyond [AmllUpgradeMinLineRatio] is
      * treated as a bad match rather than a legitimate timing upgrade.
@@ -859,17 +907,6 @@ internal object MeloXProviderLyricsLoader {
         snapshot: LyricTrackSnapshot,
         onUpgrade: ((LyricsDocument) -> Unit)? = null,
     ): LyricsDocument {
-        // 共享逐字库优先：命中就直接用，省掉一轮 provider 匹配（用户手动绑定的源不抢）。
-        if (snapshot.automaticSelection) {
-            MeloXSharedLyrics.lookup(
-                context = appContext,
-                title = snapshot.title,
-                artist = snapshot.artist,
-                durationMs = snapshot.durationMs,
-                platform = snapshot.resourceId.sourceId.value,
-                songId = snapshot.resourceId.value,
-            )?.takeIf { it.lines.isNotEmpty() }?.let { return it }
-        }
         if (isBilibiliSource(snapshot.resourceId.sourceId)) {
             val policy = bilibiliLyricLoadPolicy(
                 automaticSelection = snapshot.automaticSelection,
