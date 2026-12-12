@@ -872,7 +872,16 @@ fun MeloXApp(
             //     `currentState` 与 `targetState` 都离开 Visible 才为 false —— 也就是外壳
             //     已经整块消失之后，此刻底栏本来就该恢复玻璃。
             LaunchedEffect(fullPlayerVisible) {
-                if (!fullPlayerVisible) chromeOcclusion.reset()
+                if (!fullPlayerVisible) {
+                    chromeOcclusion.reset()
+                    // ★ 2026-12-13：Activity 被重建（后台超过 5 秒、系统回收后恢复）时，
+                    //   `SeekableTransitionState` 只恢复 targetState，fraction 可能停在中间值，
+                    //   于是「外壳已经没了，页面仍按半关状态绘制」⇒ 黑屏。外壳不可见的瞬间
+                    //   硬对齐到关闭态，纯兜底，正常开合路径不会走到这里。
+                    if (playerTransitionState.currentState || playerTransitionState.targetState) {
+                        runCatching { playerTransitionState.snapTo(false) }
+                    }
+                }
             }
 
             // ── 下沉进度（2026-09-29 改用 iOS 曲线，外壳与背景同拍）──────────────
@@ -884,7 +893,18 @@ fun MeloXApp(
             //   ⚠ 这里**不能 coerce 到 [0,1]**：关闭过冲时 f 略小于 0（见
             //     `recedeMasterFraction`），裁掉即可，正是「页面往边缘扩的过冲回弹」。
             val recedeFraction: () -> Float = {
-                if (MeloXSettingsRuntime.reduceMotion) 0f else recedeMasterFraction()
+                if (MeloXSettingsRuntime.reduceMotion) {
+                    0f
+                } else if (!playerTransitionState.currentState && !playerTransitionState.targetState) {
+                    // ★ 2026-12-13 兜底（真机复现：播放页 → 后台 5 秒以上 → 回来 → 退出播放页
+                    //   ⇒ 只剩底栏 + mini 播放器，内容整片黑）。
+                    //   外壳已经完全关闭（current / target 都是 false）时，页面的下沉量必须
+                    //   是 0；这里若还读到残留的 fraction，页面就会停在「缩小 + 变暗」的中间态。
+                    //   该分支只在转场彻底结束后生效，不影响开合动画的任何一帧。
+                    0f
+                } else {
+                    recedeMasterFraction()
+                }
             }
 
             // ⚠ 退让层的圆角**必须走实例缓存**，不能每帧 `MeloSmoothCornerShape(...)`：

@@ -338,7 +338,9 @@ internal fun MeloXFlowingLightBackdrop(
     }
     val meshHeight = meshWidth * 23 / 10
     val gpuShader: MeloXFlowingLightShader? = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        // 「打开就闪退且无日志」的 ColorOS 系机型走 CPU 网格：AGSL 编译失败在部分
+        // GPU 驱动上是原生 abort，Kotlin try/catch 拦不住。判定见 MeloXDeviceQuirks。
+        if (com.lladlam.melox.core.diagnostics.MeloXDeviceQuirks.agslFlowLightAllowed()) {
             // Keep this class out of the API < 33 verifier path. The AGSL class
             // directly references android.graphics.RuntimeShader (API 33), and
             // R8 inlining it here used to crash Android 10 during draw.
