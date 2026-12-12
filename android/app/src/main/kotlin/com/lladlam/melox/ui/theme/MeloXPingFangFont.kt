@@ -4,28 +4,42 @@ import android.content.Context
 import android.graphics.Typeface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import com.lladlam.melox.core.network.MeloXHttpClient
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** PingFangSC TTFs provided by refinec/PingFangSC, pinned to one source commit. */
 internal object MeloXPingFangFont {
     private const val SourceCommit = "ec0d24064c7573bea6416b00d719d4ba5342a452"
-    private const val BaseUrl = "https://raw.githubusercontent.com/refinec/PingFangSC/$SourceCommit/ttf/"
+    private const val Repository = "refinec/PingFangSC"
+    private const val RawRoot = "https://raw.githubusercontent.com/$Repository/$SourceCommit/ttf/"
+    /** 自有 Cloudflare R2 镜像（mdl.lladlam.top），首选；字节与上游完全一致（已核对长度 + SHA-256）。 */
+    private const val OwnRoot = "https://mdl.lladlam.top/font/"
     private const val FontDirectory = "PingFangSC"
     private const val MarkerName = ".installed"
     private const val RegularName = "PingFangSC-Regular.ttf"
@@ -33,7 +47,22 @@ internal object MeloXPingFangFont {
     private const val SemiboldName = "PingFangSC-Semibold.ttf"
     private const val MaxFontBytes = 12L * 1024 * 1024
 
-    val SourceUrl: String = BaseUrl
+    /**
+     * 31 MB 的字体在部分网络下从 GitHub 直连拿不到（DNS 污染、TLS 重置、CDN 断流都见过），
+     * 所以按顺序尝试多个镜像；每个镜像都要通过长度 + SHA-256 校验才算成功。
+     */
+    private val Sources: List<FontSource> = listOf(
+        FontSource("MeloX R2", OwnRoot),
+        FontSource("jsDelivr", "https://cdn.jsdelivr.net/gh/$Repository@$SourceCommit/ttf/"),
+        FontSource("jsDelivr-Gcore", "https://gcore.jsdelivr.net/gh/$Repository@$SourceCommit/ttf/"),
+        FontSource("jsDelivr-Fastly", "https://fastly.jsdelivr.net/gh/$Repository@$SourceCommit/ttf/"),
+        FontSource("ghfast", "https://ghfast.top/$RawRoot"),
+        FontSource("gh-proxy", "https://gh-proxy.com/$RawRoot"),
+        FontSource("ghproxy", "https://ghproxy.net/$RawRoot"),
+        FontSource("GitHub", RawRoot),
+    )
+
+    val SourceUrl: String = OwnRoot
 
     private val fonts = listOf(
         FontSpec(RegularName, 10_968_108L, "b869cf204e9ac1cfa405505a2bf33f85e474cd0ba954dc9c09ad2cb6e62bd82b"),
@@ -47,16 +76,45 @@ internal object MeloXPingFangFont {
         fonts.forEach { appendLine("${it.fileName}:${it.expectedBytes}:${it.sha256}") }
     }
 
+    /**
+     * 字体是单个 11 MB 的长下载，绝不能走 [com.lladlam.melox.core.network.MeloXHttpClient.shared]
+     * —— 那个 client 有 20 秒 callTimeout，弱网下必然在读到一半时被判超时。
+     */
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
     @Volatile private var familyCache: FontFamily? = null
     @Volatile private var typefaceCache: Map<Int, Typeface>? = null
     private val downloadMutex = Mutex()
     private val verifiedBytes = AtomicLong(0L)
 
+    /** 上次成功的镜像，下次优先用它，避免每首歌/每次重试都先撞一遍不通的域名。 */
+    @Volatile private var preferredSource: FontSource? = null
+
+    /** 下载跑在进程级 scope 里，用户离开设置页也不会被取消。 */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var job: Job? = null
+
     /** Invalidates Compose typography and Canvas lyric typefaces after install/removal. */
     var revision by mutableIntStateOf(0)
         private set
 
+    /** 供设置页观察的下载状态，跨越页面进出保留。 */
+    var running by mutableStateOf(false)
+        private set
+    var progressBytes by mutableLongStateOf(0L)
+        private set
+    var failure by mutableStateOf<String?>(null)
+        private set
+    var lastSource by mutableStateOf<String?>(null)
+        private set
+
     private data class FontSpec(val fileName: String, val expectedBytes: Long, val sha256: String)
+
+    private data class FontSource(val label: String, val url: String)
 
     data class InstalledFonts internal constructor(
         val regular: File,
@@ -114,6 +172,33 @@ internal object MeloXPingFangFont {
         return typeface
     }
 
+    /**
+     * Starts (or joins) an app-lifetime download. The settings screen may come and go while the
+     * 31 MB transfer is still running, so progress/result live here instead of in a composable.
+     */
+    fun startDownload(context: Context) {
+        val appContext = context.applicationContext
+        synchronized(this) {
+            if (job?.isActive == true) return
+            running = true
+            failure = null
+            progressBytes = 0L
+            lastSource = null
+            job = scope.launch {
+                try {
+                    val result = ensureDownloaded(appContext) { done, _ -> progressBytes = done }
+                    result.exceptionOrNull()?.let { failure = it.message ?: it.toString() }
+                } finally {
+                    running = false
+                }
+            }
+        }
+    }
+
+    fun clearFailure() {
+        failure = null
+    }
+
     suspend fun ensureDownloaded(
         context: Context,
         onProgress: ((downloaded: Long, total: Long) -> Unit)? = null,
@@ -138,6 +223,7 @@ internal object MeloXPingFangFont {
         }
         File(directory, MarkerName).delete()
         verifiedBytes.set(0L)
+        progressBytes = 0L
         onProgress?.invoke(0L, downloadBytes)
         val result = runCatching {
             for (spec in fonts) {
@@ -150,13 +236,11 @@ internal object MeloXPingFangFont {
                 }
                 val part = File(directory, "${spec.fileName}.part")
                 part.delete()
-                downloadFont(spec, part) { current ->
+                fetchFromAnySource(spec, part) { current ->
                     onProgress?.invoke(verifiedBytes.get() + current, downloadBytes)
                 }
-                check(part.length() == spec.expectedBytes) { "PingFangSC 字体文件长度异常：${spec.fileName}" }
                 if (!part.renameTo(target)) {
                     part.copyTo(target, overwrite = true)
-                    check(target.length() == spec.expectedBytes)
                     part.delete()
                 }
                 verifiedBytes.addAndGet(spec.expectedBytes)
@@ -174,13 +258,62 @@ internal object MeloXPingFangFont {
         result
     }
 
-    private suspend fun downloadFont(spec: FontSpec, destination: File, onProgress: (Long) -> Unit) {
+    /** 依次尝试镜像；只有长度与 SHA-256 都对上才采纳，全部失败时把每个镜像的原因报给用户。 */
+    private suspend fun fetchFromAnySource(spec: FontSpec, part: File, onProgress: (Long) -> Unit) {
+        val errors = LinkedHashMap<String, String>()
+        for (source in orderedSources()) {
+            currentCoroutineContext().ensureActive()
+            part.delete()
+            try {
+                downloadFont(spec, part, source, onProgress)
+                preferredSource = source
+                lastSource = source.label
+                return
+            } catch (cancel: CancellationException) {
+                part.delete()
+                throw cancel
+            } catch (error: Throwable) {
+                part.delete()
+                errors[source.label] = describe(error)
+            }
+        }
+        throw IllegalStateException(
+            buildString {
+                append("字体下载失败：${spec.fileName}\n")
+                append(errors.entries.joinToString("\n") { "${it.key}：${it.value}" })
+                append("\n请检查网络后重试。")
+            },
+        )
+    }
+
+    private fun orderedSources(): List<FontSource> {
+        val preferred = preferredSource ?: return Sources
+        return listOf(preferred) + Sources.filter { it != preferred }
+    }
+
+    private fun describe(error: Throwable): String = when (error) {
+        is UnknownHostException -> "域名无法解析"
+        is SocketTimeoutException -> "连接超时"
+        is InterruptedIOException -> "读写超时"
+        is SSLException -> "TLS 握手失败"
+        else -> error.message?.takeIf { it.isNotBlank() }?.take(60) ?: error.javaClass.simpleName
+    }
+
+    private suspend fun downloadFont(
+        spec: FontSpec,
+        destination: File,
+        source: FontSource,
+        onProgress: (Long) -> Unit,
+    ) {
         val coroutineContext = currentCoroutineContext()
-        val request = Request.Builder().url(BaseUrl + spec.fileName).build()
-        MeloXHttpClient.shared.newCall(request).execute().use { response ->
-            check(response.isSuccessful) { "PingFangSC 下载失败：HTTP ${response.code}" }
-            val body = checkNotNull(response.body)
-            check(body.contentLength() <= MaxFontBytes) { "PingFangSC 字体文件过大" }
+        val request = Request.Builder()
+            .url(source.url + spec.fileName)
+            .header("Accept", "application/octet-stream")
+            .build()
+        client.newCall(request).execute().use { response ->
+            check(response.isSuccessful) { "HTTP ${response.code}" }
+            val body = checkNotNull(response.body) { "响应为空" }
+            check(body.contentLength() <= MaxFontBytes) { "文件过大" }
             val digest = MessageDigest.getInstance("SHA-256")
             var copied = 0L
             body.byteStream().use { input ->
@@ -191,7 +324,7 @@ internal object MeloXPingFangFont {
                         val read = input.read(buffer)
                         if (read < 0) break
                         copied += read
-                        check(copied <= MaxFontBytes) { "PingFangSC 字体文件过大" }
+                        check(copied <= MaxFontBytes) { "文件过大" }
                         output.write(buffer, 0, read)
                         digest.update(buffer, 0, read)
                         onProgress(copied)
@@ -199,8 +332,8 @@ internal object MeloXPingFangFont {
                     output.fd.sync()
                 }
             }
-            check(copied == spec.expectedBytes) { "PingFangSC 字体下载不完整：${spec.fileName}" }
-            check(digest.digest().toHex() == spec.sha256) { "PingFangSC 字体校验失败：${spec.fileName}" }
+            check(copied == spec.expectedBytes) { "文件不完整（$copied/${spec.expectedBytes} 字节）" }
+            check(digest.digest().toHex() == spec.sha256) { "SHA-256 校验不匹配" }
         }
     }
 
@@ -221,6 +354,8 @@ internal object MeloXPingFangFont {
         fontDirectory(context).listFiles()?.forEach { it.delete() }
         familyCache = null
         typefaceCache = null
+        progressBytes = 0L
+        failure = null
         revision++
     }
 

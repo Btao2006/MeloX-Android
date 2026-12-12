@@ -3415,27 +3415,14 @@ private fun GeneralSettings(context: android.content.Context) {
     var swipeFullAction by remember { mutableStateOf(MeloXSettingsRuntime.swipeFullAction) }
     var fontScope by remember { mutableStateOf(MeloXSettingsRuntime.systemFontScope) }
     var lyricLanguage by remember { mutableStateOf(MeloXSettingsRuntime.lyricLanguage) }
-    var pingFangInstalled by remember { mutableStateOf(MeloXPingFangFont.fontFile(context) != null) }
-    var pingFangDownloading by remember { mutableStateOf(false) }
-    var pingFangError by remember { mutableStateOf<String?>(null) }
-    val pingFangProgress = remember { MutableStateFlow(0L) }
-    val pingFangProgressBytes by pingFangProgress.collectAsState()
-    val settingsScope = rememberCoroutineScope()
+    // 下载状态放在 MeloXPingFangFont 里：31 MB 的传输不会因为切走设置页而被取消。
+    val pingFangInstalled = remember(MeloXPingFangFont.revision) { MeloXPingFangFont.fontFile(context) != null }
+    val pingFangDownloading = MeloXPingFangFont.running
+    val pingFangProgressBytes = MeloXPingFangFont.progressBytes
+    val pingFangError = MeloXPingFangFont.failure
+    val pingFangSource = MeloXPingFangFont.lastSource
 
-    fun startPingFangDownload() {
-        if (pingFangDownloading) return
-        pingFangDownloading = true
-        pingFangError = null
-        pingFangProgress.value = 0L
-        settingsScope.launch {
-            val result = MeloXPingFangFont.ensureDownloaded(context) { done, _ ->
-                pingFangProgress.value = done
-            }
-            result.onSuccess { pingFangInstalled = true }
-                .onFailure { error -> pingFangError = error.message ?: error.toString() }
-            pingFangDownloading = false
-        }
-    }
+    fun startPingFangDownload() = MeloXPingFangFont.startDownload(context)
     SettingsGlassGroup {
         if (Build.VERSION.SDK_INT >= 33) {
             val localeManager = context.getSystemService(android.app.LocaleManager::class.java)
@@ -3590,7 +3577,6 @@ private fun GeneralSettings(context: android.content.Context) {
                 )
                 SettingsActionButton(stringResource(R.string.settings_general_system_font_remove)) {
                     MeloXPingFangFont.delete(context)
-                    pingFangInstalled = false
                 }
             } else {
                 SettingsActionButton(
@@ -3604,7 +3590,7 @@ private fun GeneralSettings(context: android.content.Context) {
             if (pingFangDownloading) {
                 val percent = ((pingFangProgressBytes * 100L) / MeloXPingFangFont.DownloadBytes).coerceIn(0L, 100L)
                 Text(
-                    "$percent%",
+                    if (pingFangSource != null) "$percent% · $pingFangSource" else "$percent%",
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = .46f),
