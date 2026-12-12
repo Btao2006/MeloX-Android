@@ -61,7 +61,7 @@ internal fun MeloXGlasmioSelectionMenu(
             backdrop = backdrop,
             // 默认宽度扣掉左侧勾选位与内边距后，文字区只剩 ~120dp（7 个汉字就被省略号）。
             // 给一个更宽的固定值，配合下面的「短标题 + 副标题」写法，长条目也能读全。
-            menuWidth = 232.dp,
+            menuWidth = 260.dp,
             exportChildBackdrop = false,
             // The shared wrappers already own the click/long-press gesture for
             // their anchors. Disable Glasmio's built-in hold-to-open gesture so
@@ -74,10 +74,12 @@ internal fun MeloXGlasmioSelectionMenu(
             // ⚠ 不要在这里再套 Column + verticalScroll：Glasmio 的底板高度是按 itemCount
             //   估算的，外层自带的滚动容器会让内容行高与估算不一致，最后一行会被底板切断。
             items.forEach { item ->
-                val (title, subtitle) = splitMenuTitle(item.title)
+                // ⚠ 条目必须是**单行**：Glasmio 的底板高度是按 `itemCount × 单行高` 估的，
+                //   一旦传 subtitle 让行变高，最后几项就会被底板裁掉 —— 表现是
+                //   「60 FPS 那一项看不见，但点最底下仍能选中」。长文案靠 menuWidth 让出空间，
+                //   不再靠换行。
                 GlasmioMenuItem(
-                    title = title,
-                    subtitle = subtitle,
+                    title = item.title,
                     onClick = {
                         close()
                         item.onClick()
@@ -102,23 +104,4 @@ internal fun MeloXGlasmioSelectionMenu(
             }
         }
     }
-}
-
-/**
- * 长标题拆成「短标题 + 副标题」。
- *
- * 参考 iOS 菜单的写法：主行只留最短的可读片段，括号里的补充、`· xxx` 这类
- * 细节降到副标题，避免整行被省略号吃掉。
- */
-private fun splitMenuTitle(title: String): Pair<String, String?> {
-    val trimmed = title.trim()
-    val markers = listOf("（", " (" , " · ")
-    for (marker in markers) {
-        val index = trimmed.indexOf(marker)
-        if (index <= 0) continue
-        val head = trimmed.substring(0, index).trim()
-        val tail = trimmed.substring(index).trim()
-        if (head.length >= 1 && tail.isNotBlank()) return head to tail
-    }
-    return trimmed to null
 }

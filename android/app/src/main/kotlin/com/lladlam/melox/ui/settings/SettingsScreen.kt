@@ -2057,13 +2057,11 @@ private fun PlayerAppearanceSettings(context: android.content.Context) {
             )
         }
         SettingsToggleRow(context, stringResource(R.string.settings_background_isolation), "player_background_isolation", true, stringResource(R.string.settings_background_isolation_note), grouped = true)
+        // 只显示档位本身（用户要求）：不再带「· 省电 / · 均衡 / · 推荐」这类副文案。
+        // 之前那串说明让每个条目变成两行，Glasmio 菜单按 `itemCount × 单行高` 估高度，
+        // 最后一项（60 FPS）就会被底板裁掉——「看不见但点得到」。
         LyricsChoiceSetting(context, stringResource(R.string.settings_background_fps), "lyrics_background_frame_rate", 24, listOf(15, 24, 30, 45, 60), grouped = true) { value ->
-            when (value) {
-                15 -> "15 FPS · 省电"
-                24 -> "24 FPS · 省电"
-                30 -> "30 FPS · 均衡"
-                else -> "$value FPS · 推荐"
-            }
+            "$value FPS"
         }
     }
     Spacer(Modifier.height(10.dp))
@@ -2178,7 +2176,7 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
             context,
             stringResource(R.string.settings_lyrics_sung_tint),
             "lyrics_sung_cover_tint",
-            true,
+            false,
             stringResource(R.string.settings_lyrics_sung_tint_note),
             grouped = true,
         )
@@ -2190,22 +2188,6 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
             stringResource(R.string.settings_lyrics_smooth_position_note),
             grouped = true,
         )
-        SettingsToggleRow(
-            context,
-            stringResource(R.string.settings_lyrics_hdr),
-            "lyrics_hdr_effect",
-            false,
-            stringResource(R.string.settings_lyrics_hdr_note),
-            grouped = true,
-        )
-        PreferenceFloatSlider(
-            context,
-            stringResource(R.string.settings_lyrics_hdr_strength),
-            "lyrics_hdr_strength",
-            .6f,
-            0f..1f,
-            89,
-        ) { "${(it * 100).toInt()}%" }
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_interlude), "lyrics_interlude_countdown", true, stringResource(R.string.settings_lyrics_interlude_note), grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_auto_follow), "lyrics_auto_follow", true, grouped = true)
         LyricsChoiceSetting(context, stringResource(R.string.settings_lyrics_follow_delay), "lyrics_follow_delay_ms", 3_000, listOf(1_500, 3_000, 5_000, 8_000), grouped = true) { "${it / 1_000f} 秒" }
