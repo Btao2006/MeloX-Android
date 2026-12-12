@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_lyrics_upload">上傳這版歌詞</string>
+    <string name="player_lyrics_upload_done">已上傳到共享歌詞庫</string>
+    <string name="player_lyrics_upload_failed">暫無可上傳內容——這首歌還沒有逐字時間軸</string>
+    <string name="player_lyrics_report">這版歌詞有問題</string>
+    <string name="player_lyrics_report_not_shared">目前歌詞不是來自共享庫</string>
+    <string name="player_lyrics_report_done">已檢舉，感謝回饋</string>
+    <string name="player_lyrics_report_failed">檢舉失敗，稍後再試</string>
+    <string name="settings_lyrics_shared_title">已貢獻歌詞</string>
+    <string name="settings_lyrics_shared">共享逐字歌詞</string>
+    <string name="settings_lyrics_shared_note">本機已貢獻 %1$d 首。下載始終開啟，上傳跟隨雲控開關。</string>
+</resources>

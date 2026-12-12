@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_lyrics_upload">上传这版歌词</string>
+    <string name="player_lyrics_upload_done">已上传到共享歌词库</string>
+    <string name="player_lyrics_upload_failed">暂无可上传内容——这首歌还没有逐字时间轴</string>
+    <string name="player_lyrics_report">这版歌词有问题</string>
+    <string name="player_lyrics_report_not_shared">当前歌词不是来自共享库</string>
+    <string name="player_lyrics_report_done">已举报，感谢反馈</string>
+    <string name="player_lyrics_report_failed">举报失败，稍后再试</string>
+    <string name="settings_lyrics_shared_title">已贡献歌词</string>
+    <string name="settings_lyrics_shared">共享逐字歌词</string>
+    <string name="settings_lyrics_shared_note">本机已贡献 %1$d 首。下载始终开启，上传跟随云控开关。</string>
+</resources>

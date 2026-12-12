@@ -1,6 +1,9 @@
 package com.lladlam.melox.ui.player
 
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.lladlam.melox.playback.PlaybackTrackIdentity
+import com.lladlam.melox.core.music.model.MusicResourceId
+import com.lladlam.melox.core.lyrics.MeloXSharedLyrics
 import com.lladlam.melox.ui.state.rememberRetainedPageState
 
 import android.content.Context
@@ -438,6 +441,55 @@ fun MeloXSongActionsOverlay(
                                         NeteaseFavoriteSync.submit(app, song.id, desired) { result ->
                                             scope.launch {
                                                 result.onFailure { message = it.message }
+                                                busy = false
+                                            }
+                                        }
+                                    },
+                                    MeloXMoreAction(stringResource(R.string.player_lyrics_upload), MeloXSymbol.ArrowUp) {
+                                        if (!busy) {
+                                            busy = true
+                                            scope.launch {
+                                                val identity = MusicResourceId(MusicSource.Netease, song.id.toString())
+                                                val document = runCatching {
+                                                    MeloXProviderLyricsLoader.load(
+                                                        context = context,
+                                                        mediaId = PlaybackTrackIdentity.encode(identity),
+                                                        title = song.name,
+                                                        artist = song.artists,
+                                                        album = song.album,
+                                                        artworkUrl = song.artworkUrl,
+                                                        durationMs = song.durationMs,
+                                                    )
+                                                }.getOrNull()
+                                                val uploaded = document != null && MeloXSharedLyrics.upload(
+                                                    context = context,
+                                                    title = song.name,
+                                                    artist = song.artists,
+                                                    album = song.album,
+                                                    durationMs = song.durationMs,
+                                                    platform = identity.sourceId.value,
+                                                    songId = identity.value,
+                                                    document = document,
+                                                )
+                                                message = context.getString(
+                                                    if (uploaded) R.string.player_lyrics_upload_done else R.string.player_lyrics_upload_failed,
+                                                )
+                                                busy = false
+                                            }
+                                        }
+                                    },
+                                    MeloXMoreAction(stringResource(R.string.player_lyrics_report), MeloXSymbol.Info) {
+                                        val identity = MusicResourceId(MusicSource.Netease, song.id.toString())
+                                        val ref = MeloXSharedLyrics.refFor(identity.sourceId.value, identity.value)
+                                        if (ref == null) {
+                                            message = context.getString(R.string.player_lyrics_report_not_shared)
+                                        } else if (!busy) {
+                                            busy = true
+                                            scope.launch {
+                                                val reported = MeloXSharedLyrics.report(context, ref, "user report")
+                                                message = context.getString(
+                                                    if (reported) R.string.player_lyrics_report_done else R.string.player_lyrics_report_failed,
+                                                )
                                                 busy = false
                                             }
                                         }

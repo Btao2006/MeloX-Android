@@ -1683,6 +1683,7 @@
     <string name="player_lyrics_report_not_shared">This track is not using shared lyrics</string>
     <string name="player_lyrics_report_done">Reported, thanks</string>
     <string name="player_lyrics_report_failed">Report failed, try again later</string>
+    <string name="settings_lyrics_shared_title">Lyrics contributed</string>
     <string name="settings_lyrics_shared">Shared word-by-word lyrics</string>
     <string name="settings_lyrics_shared_note">Contributed %1$d tracks. Downloading is always on; uploading follows the cloud switch.</string>
     <string name="settings_lyrics_qq_bracket_backing_note">Lines wrapped entirely in parentheses (…) become the backing vocal of the previous line. They start when that line ends and keep their original end time.</string>

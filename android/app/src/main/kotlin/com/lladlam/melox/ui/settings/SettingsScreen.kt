@@ -2136,6 +2136,27 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
             MeloXSettingsPreferences.setString(context, "lyrics_style", MeloXLyricsStyle.AppleMusic.name)
         }
     }
+    // 贡献数卡片（样式对齐「存储管理」页首卡）
+    Box(Modifier.fillMaxWidth().meloXContentSurface(MeloXShapes.largeCard).padding(20.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            MeloXSymbolIcon(MeloXSymbol.Sparkles, Modifier.size(30.dp), MaterialTheme.colorScheme.onSurface)
+            Text(
+                stringResource(R.string.settings_lyrics_shared_title),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f),
+            )
+            Text(
+                "${MeloXSharedLyrics.uploadCount(context)}",
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                stringResource(R.string.settings_lyrics_shared_note, MeloXSharedLyrics.uploadCount(context)),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = .50f),
+            )
+        }
+    }
+    Spacer(Modifier.height(18.dp))
     // Group 1: 歌词样式-歌词渲染质量-逐字歌词-普通LRC-点击跳转-长按分享-间奏倒计时-自动跟随-手动滚动恢复-减弱动画
     SettingsGlassGroup {
         MeloXSettingsDropdown(
@@ -2171,12 +2192,6 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
         )
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_pseudo_timing), "lyrics_pseudo_timing", false, stringResource(R.string.settings_lyrics_pseudo_timing_note), grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_qq_bracket_backing), "lyrics_qq_bracket_backing", false, stringResource(R.string.settings_lyrics_qq_bracket_backing_note), grouped = true)
-        Text(
-            stringResource(R.string.settings_lyrics_shared_note, MeloXSharedLyrics.uploadCount(context)),
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = .46f),
-        )
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_tap_seek), "lyrics_tap_seek", true, grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_long_press_share), "lyrics_long_press_share", true, grouped = true)
         SettingsToggleRow(
