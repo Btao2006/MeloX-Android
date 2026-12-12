@@ -1,6 +1,8 @@
 package com.lladlam.melox.ui.settings
 
 import com.lladlam.melox.core.lyrics.MeloXSharedLyrics
+import com.lladlam.melox.core.network.MeloXNetworkCategory
+import com.lladlam.melox.core.network.MeloXNetworkUsage
 import com.lladlam.melox.core.plugin.PluginUiSlot
 import com.lladlam.melox.ui.plugin.PluginUiEntries
 import com.lladlam.melox.ui.plugin.hasPluginUiEntries
@@ -221,6 +223,7 @@ enum class SettingsRoute(private val fallbackTitle: String, private val titleRes
     KugouLiteVip("签到领会员"),
     Content("内容", R.string.settings_route_content),
     Storage("存储管理", R.string.settings_route_storage),
+    NetworkUsage("网络用量"),
     TabLayout("页面与标签栏", R.string.settings_route_tabs),
     General("通用", R.string.settings_route_general),
     RemoteConfig("远程兼容性配置", R.string.settings_route_remote_config),
@@ -252,6 +255,7 @@ private val SettingsSections = listOf(
         SettingsItem(SettingsRoute.Playback, "音质、播放行为与自动混音", "♫", "高品质 无损 上一首 页面记忆 心动模式 交叉淡化 播放"),
         SettingsItem(SettingsRoute.Lyrics, "翻译、罗马音、逐字与歌词交互", "❞", "Apple Music EVA 文字PV 字体 YRC 翻译 罗马音 歌词"),
         SettingsItem(SettingsRoute.Storage, "空间统计、下载与缓存清理", "▰", "下载 存储 缓存 清理 数据库"),
+        SettingsItem(SettingsRoute.NetworkUsage, "流量统计：播放、预下载、下载、歌词、封面", "⇅", "流量 网络 用量 下载 歌词 封面 预下载"),
     )),
     SettingsSection("扩展", listOf(
         SettingsItem(SettingsRoute.Plugins, "导入和管理动态音乐源插件（开发中）", "⊞", "插件 plugin 音源 导入 SDK"),
@@ -567,6 +571,7 @@ internal fun SettingsDetailScreen(route: SettingsRoute, source: MusicSource, ses
                     SettingsRoute.KugouLiteVip -> if (source == MusicSource.KugouLite) KugouLiteVipSettings()
                     SettingsRoute.Content -> ContentSettings(context)
                     SettingsRoute.Storage -> StorageSettings(context)
+                    SettingsRoute.NetworkUsage -> NetworkUsageSettings(context)
                     SettingsRoute.TabLayout -> TabLayoutSettings(context)
                     SettingsRoute.General -> GeneralSettings(context)
                     SettingsRoute.RemoteConfig -> RemoteConfigSettings()
@@ -3297,6 +3302,95 @@ private data class MeloXStorageUsage(
 ) {
     val managed: Long get() = downloads + networkCache + playbackCache + temporary + localData
     val reclaimable: Long get() = networkCache + playbackCache + temporary
+}
+
+@Composable
+private fun NetworkUsageSettings(context: android.content.Context) {
+    var today by remember { mutableStateOf<Map<MeloXNetworkCategory, Long>>(emptyMap()) }
+    var total by remember { mutableStateOf<Map<MeloXNetworkCategory, Long>>(emptyMap()) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val labels = listOf(
+        MeloXNetworkCategory.Playback to ("播放歌曲" to MeloXSymbol.MusicNote),
+        MeloXNetworkCategory.Prefetch to ("预下载" to MeloXSymbol.ArrowDown),
+        MeloXNetworkCategory.Download to ("本地下载" to MeloXSymbol.Download),
+        MeloXNetworkCategory.Lyrics to ("歌词" to MeloXSymbol.Quote),
+        MeloXNetworkCategory.Artwork to ("封面" to MeloXSymbol.Sparkles),
+        MeloXNetworkCategory.Other to ("其他" to MeloXSymbol.Devices),
+    )
+
+    fun refresh() {
+        scope.launch {
+            val (todayStats, totalStats) = withContext(Dispatchers.IO) {
+                MeloXNetworkUsage.flush()
+                MeloXNetworkUsage.today(context) to MeloXNetworkUsage.total(context)
+            }
+            today = todayStats
+            total = totalStats
+        }
+    }
+    LaunchedEffect(Unit) { refresh() }
+
+    val todayTotal = today.values.sum()
+    val allTimeTotal = total.values.sum()
+    Box(Modifier.fillMaxWidth().meloXContentSurface(MeloXShapes.largeCard).padding(20.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            MeloXSymbolIcon(MeloXSymbol.RadioWaves, Modifier.size(30.dp), MaterialTheme.colorScheme.onSurface)
+            Text("今日流量", color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f))
+            Text(formatBytes(todayTotal), fontSize = 34.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "累计 ${formatBytes(allTimeTotal)}",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = .50f),
+            )
+            Text(
+                "统计自安装起，含播放、预下载、本地下载、歌词与封面；缓存命中的复用流量不计入。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = .50f),
+            )
+        }
+    }
+    Spacer(Modifier.height(18.dp))
+    Text("今日明细", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .48f))
+    Spacer(Modifier.height(8.dp))
+    SettingsGlassGroup {
+        labels.forEachIndexed { index, (category, meta) ->
+            StorageUsageRow(
+                meta.second,
+                meta.first,
+                today[category] ?: 0L,
+                index > 0,
+            )
+        }
+    }
+    Spacer(Modifier.height(14.dp))
+    Text("累计", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .48f))
+    Spacer(Modifier.height(8.dp))
+    SettingsGlassGroup {
+        labels.forEachIndexed { index, (category, meta) ->
+            StorageUsageRow(
+                meta.second,
+                meta.first,
+                total[category] ?: 0L,
+                index > 0,
+            )
+        }
+    }
+    Spacer(Modifier.height(14.dp))
+    SettingsActionButton("刷新") { refresh() }
+    SettingsActionButton("清空统计") {
+        MeloXNetworkUsage.reset(context)
+        message = "已清空网络用量统计"
+        refresh()
+    }
+    message?.let { text ->
+        Text(
+            text,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f),
+        )
+    }
 }
 
 @Composable

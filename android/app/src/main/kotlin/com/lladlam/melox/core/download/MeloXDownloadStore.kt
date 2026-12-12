@@ -477,6 +477,7 @@ class MeloXDownloadStore private constructor(private val context: Context) {
                 .url(downloadUrl)
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36")
                 .header("Referer", "https://music.163.com/")
+                .header("X-MeloX-Usage", "download")
                 .build()
 
             val result = withContext(Dispatchers.IO) {
@@ -675,6 +676,7 @@ class MeloXDownloadStore private constructor(private val context: Context) {
                 val request = Request.Builder()
                     .url(url)
                     .header("User-Agent", "Mozilla/5.0")
+                    .header("X-MeloX-Usage", "artwork")
                     .build()
                 http.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) throw IOException("封面下载失败：HTTP ${response.code}")

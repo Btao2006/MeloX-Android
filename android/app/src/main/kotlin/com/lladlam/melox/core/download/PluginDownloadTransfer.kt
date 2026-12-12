@@ -37,6 +37,7 @@ internal object PluginDownloadTransfer {
         if (saved == null) { check(!part.exists() || part.delete()); metadata.delete() }
         val offset = if (saved == null) 0 else part.length()
         val builder = request.newBuilder().removeHeader("Range").removeHeader("If-Range").header("Accept-Encoding", "identity")
+            .header("X-MeloX-Usage", "download")
         if (saved != null) builder.header("Range", "bytes=$offset-").header("If-Range", saved.etag)
         var resumable = false
         var reserved = false

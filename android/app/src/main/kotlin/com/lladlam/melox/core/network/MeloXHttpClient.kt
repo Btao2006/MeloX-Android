@@ -9,6 +9,7 @@ import okhttp3.OkHttpClient
 /** One process-wide connection pool, dispatcher and bounded HTTP cache. */
 object MeloXHttpClient {
     private val base = OkHttpClient.Builder()
+        .addInterceptor(MeloXUsageInterceptor())
         .addInterceptor(RetryInterceptor())
         // 上游 0.6.1（0cc0d0f）：显式超时，避免某个请求把整条链路拖死。
         .callTimeout(20, TimeUnit.SECONDS)
@@ -37,7 +38,8 @@ object MeloXHttpClient {
         synchronized(this) {
             if (client.cache != null) return
             val directory = File(context.applicationContext.cacheDir, "melox_http")
-            client = base.newBuilder()
+            MeloXNetworkUsage.initialize(context.applicationContext)
+        client = base.newBuilder()
                 .cache(Cache(directory, HTTP_CACHE_BYTES))
                 .build()
         }

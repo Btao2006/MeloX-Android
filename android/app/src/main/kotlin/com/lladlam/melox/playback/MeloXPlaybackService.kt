@@ -877,13 +877,16 @@ class MeloXPlaybackService : MediaSessionService(), MeloXLanHost {
     override fun onCreate() {
         super.onCreate()
         MeloXPlaybackModePreferences.initialize(this)
-        val httpFactory = OkHttpDataSource.Factory(com.lladlam.melox.core.network.MeloXHttpClient.thirdPartyAndMedia)
-            .setDefaultRequestProperties(
-                mapOf(
-                    "User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36",
-                    "Referer" to "https://music.163.com/",
+        val httpFactory = com.lladlam.melox.core.network.MeloXCountedDataSourceFactory(
+            OkHttpDataSource.Factory(com.lladlam.melox.core.network.MeloXHttpClient.thirdPartyAndMedia)
+                .setDefaultRequestProperties(
+                    mapOf(
+                        "User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36",
+                        "Referer" to "https://music.163.com/",
+                    ),
                 ),
-            )
+            com.lladlam.melox.core.network.MeloXNetworkCategory.Playback,
+        )
         downloadStore = MeloXDownloadStore.get(this)
         providerDownloadStore = MeloXProviderDownloadStore.get(this)
         equalizerController = MeloXEqualizerController(this)
@@ -957,7 +960,18 @@ class MeloXPlaybackService : MediaSessionService(), MeloXLanHost {
         cached.setCache(playbackCache)
         mediaPrefetcher = MeloXMediaPrefetcher(
             analysisDirectory = java.io.File(cacheDir, "automix_analysis"),
-            dataSourceFactory = cached,
+            // 预下载用一条自己的缓存链：upstream 只打 scope 标记，字节由里层的
+            // HTTP DataSource 记成 Prefetch，不会被重复算进「播放」。
+            dataSourceFactory = CacheDataSource.Factory()
+                .setCache(playbackCache)
+                .setUpstreamDataSourceFactory(
+                    com.lladlam.melox.core.network.MeloXCountedDataSourceFactory(
+                        lanAware,
+                        com.lladlam.melox.core.network.MeloXNetworkCategory.Prefetch,
+                        scopeOnly = true,
+                    ),
+                )
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR),
             cache = playbackCache,
         )
         // AutoSync aligns lyrics against the same cached bytes the analysis
