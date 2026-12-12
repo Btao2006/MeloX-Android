@@ -48,7 +48,7 @@ data class LyricAccompaniment(
     val translationLanguage: String? = null,
 )
 
-enum class LyricSource { Netease, QQMusic, Kugou, AppleMusic, AmlL, Local }
+enum class LyricSource { Netease, QQMusic, Kugou, AppleMusic, AmlL, Local, Shared }
 
 enum class LyricQuality { Fallback, LineSynchronized, WordSynchronized, Authored }
 

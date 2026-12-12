@@ -1,0 +1,295 @@
+package com.lladlam.melox.core.lyrics
+
+import android.content.Context
+import com.lladlam.melox.core.network.MeloXNetworkAvailability
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 共享逐字歌词库（Cloudflare Worker + D1 + R2，见 /workspace/melox-shared-lyrics）。
+ *
+ * 双向都受「云控」约束：
+ *  · 下载：默认开启；
+ *  · 上传：只有当服务端 `UPLOAD_ENABLED=1`（`GET /v1/health` 返回 `upload:true`）时才上传，
+ *    所以关掉云控就一份都不传，客户端不需要额外的本地开关。
+ *
+ * 所有网络调用都是尽力而为：超时、4xx、解析失败一律当作「没有」，绝不阻塞歌词显示。
+ */
+object MeloXSharedLyrics {
+    private const val BaseUrl = "https://mapi.lladlam.top"
+    private const val PreferencesName = "melox_shared_lyrics"
+    private const val DeviceKey = "device_id"
+    private const val RememberedKey = "uploaded_keys"
+    private const val HealthAtKey = "health_checked_at"
+    private const val UploadFlagKey = "upload_enabled"
+
+    /** 健康检查缓存多久：够短，能从云控及时关停；够长，不至于每首歌都打一次。 */
+    private const val HealthTtlMs = 6L * 60L * 60L * 1000L
+    private const val MaxRememberedUploads = 400
+    private const val LookupTimeoutMs = 2_500L
+
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    /**
+     * 歌词是长尾请求，不能走 [com.lladlam.melox.core.network.MeloXHttpClient.shared]——
+     * 那里 20 秒 callTimeout 会连累别的请求；这里独立、超时更短，失败就当没有。
+     */
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(8, TimeUnit.SECONDS)
+        .build()
+
+    /** 安装级匿名设备号，服务端只存它的 SHA-256。 */
+    fun deviceId(context: Context): String {
+        val preferences = preferences(context)
+        preferences.getString(DeviceKey, null)?.let { return it }
+        val generated = UUID.randomUUID().toString()
+        preferences.edit().putString(DeviceKey, generated).apply()
+        return generated
+    }
+
+    /** 云控是否允许上传。读缓存；过期或从未读过就现场问一次。 */
+    suspend fun uploadAllowed(context: Context): Boolean {
+        val preferences = preferences(context)
+        val checkedAt = preferences.getLong(HealthAtKey, 0L)
+        if (System.currentTimeMillis() - checkedAt in 0 until HealthTtlMs) {
+            return preferences.getBoolean(UploadFlagKey, false)
+        }
+        val state = fetchHealth(context) ?: return preferences.getBoolean(UploadFlagKey, false)
+        preferences.edit()
+            .putLong(HealthAtKey, System.currentTimeMillis())
+            .putBoolean(UploadFlagKey, state.upload)
+            .apply()
+        return state.upload
+    }
+
+    /**
+     * 查询云端逐字歌词。命中返回 [LyricsDocument]（source = [LyricSource.Shared]），
+     * 没有命中或网络失败返回 `null`。
+     */
+    suspend fun lookup(
+        context: Context,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        platform: String? = null,
+        songId: String? = null,
+    ): LyricsDocument? {
+        if (title.isBlank() || durationMs <= 0L) return null
+        if (!MeloXNetworkAvailability.isOnline(context)) return null
+        val url = buildString {
+            append(BaseUrl)
+            append("/v1/lyrics?title=").append(urlEncode(title))
+            append("&artist=").append(urlEncode(artist))
+            append("&duration=").append(durationMs.coerceAtLeast(0L))
+            if (!platform.isNullOrBlank() && !songId.isNullOrBlank()) {
+                append("&platform=").append(urlEncode(platform))
+                append("&songId=").append(urlEncode(songId))
+            }
+        }
+        val body = withContext(Dispatchers.IO) {
+            runCatching {
+                withTimeoutOrNull(LookupTimeoutMs) {
+                    val request = Request.Builder().url(url).header("Accept", "application/json").build()
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) null else response.body?.string()
+                    }
+                }
+            }.getOrNull()
+        } ?: return null
+        return runCatching { parseDocument(JSONObject(body)) }.getOrNull()?.also { document ->
+            if (document.lines.isNotEmpty()) {
+                android.util.Log.i(
+                    "MeloXSharedLyrics",
+                    "cloud hit: $title / $artist / ${durationMs}ms -> ${document.lines.size} lines",
+                )
+            }
+        }
+    }
+
+    /**
+     * 上传一份逐字歌词。返回是否被接受；失败静默（歌词是附带品，绝不能干扰播放）。
+     * 只有逐字/官方逐字才上传，行级歌词不上传。
+     */
+    suspend fun upload(
+        context: Context,
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        platform: String,
+        songId: String,
+        document: LyricsDocument,
+        language: String? = null,
+    ): Boolean {
+        if (document.source == LyricSource.Shared) return false
+        if (document.quality != LyricQuality.WordSynchronized && document.quality != LyricQuality.Authored) return false
+        val lines = document.lines.filter { it.text.isNotBlank() }
+        if (lines.size < 4) return false
+        if (lines.count { it.syllables.isNotEmpty() } * 2 < lines.size) return false
+        if (!MeloXNetworkAvailability.isOnline(context)) return false
+        if (!uploadAllowed(context)) return false
+
+        val remember = rememberKey(platform, songId, durationMs, lines)
+        if (remembered(context).contains(remember)) return false
+
+        val payload = runCatching {
+            JSONObject()
+                .put("platform", platform)
+                .put("songId", songId)
+                .put("title", title)
+                .put("artist", artist)
+                .put("album", album)
+                .put("durationMs", durationMs)
+                .put("language", language ?: "")
+                .put("quality", if (document.quality == LyricQuality.Authored) "authored" else "word")
+                .put("lines", encodeLines(lines))
+                .toString()
+        }.getOrNull() ?: return false
+
+        val accepted = withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url("$BaseUrl/v1/lyrics")
+                    .header("x-melox-device", deviceId(context))
+                    .post(payload.toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    response.isSuccessful && runCatching {
+                        JSONObject(response.body?.string().orEmpty()).optBoolean("accepted", false)
+                    }.getOrDefault(false)
+                }
+            }.getOrDefault(false)
+        }
+        if (accepted) remember(context, remember)
+        android.util.Log.i("MeloXSharedLyrics", if (accepted) "uploaded: $title / $artist" else "upload rejected: $title / $artist")
+        return accepted
+    }
+
+    private data class Health(val upload: Boolean, val download: Boolean)
+
+    private suspend fun fetchHealth(context: Context): Health? = withContext(Dispatchers.IO) {
+        runCatching {
+            withTimeoutOrNull(LookupTimeoutMs) {
+                val request = Request.Builder().url("$BaseUrl/v1/health").header("Accept", "application/json").build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    val json = JSONObject(response.body?.string().orEmpty())
+                    Health(upload = json.optBoolean("upload", false), download = json.optBoolean("download", true))
+                }
+            }
+        }.getOrNull()
+    }
+
+    /* ───────────────────────── 序列化 ───────────────────────── */
+
+    private fun encodeLines(lines: List<LyricLine>): JSONArray {
+        val array = JSONArray()
+        for (line in lines) {
+            val item = JSONObject()
+                .put("t", line.timeMs)
+                .put("text", line.text)
+            line.durationMs?.let { item.put("d", it) }
+            if (line.syllables.isNotEmpty()) {
+                val syllables = JSONArray()
+                for (syllable in line.syllables) {
+                    syllables.put(
+                        JSONObject()
+                            .put("x", syllable.text)
+                            .put("t", syllable.startTimeMs)
+                            .put("e", syllable.endTimeMs),
+                    )
+                }
+                item.put("s", syllables)
+            }
+            line.translation?.takeIf { it.isNotBlank() }?.let { item.put("tr", it) }
+            line.romanization?.takeIf { it.isNotBlank() }?.let { item.put("ro", it) }
+            array.put(item)
+        }
+        return array
+    }
+
+    private fun parseDocument(json: JSONObject): LyricsDocument {
+        val array = json.optJSONArray("lines") ?: JSONArray()
+        val lines = ArrayList<LyricLine>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val text = item.optString("text")
+            if (text.isBlank()) continue
+            val syllables = buildList {
+                val raw = item.optJSONArray("s")
+                if (raw != null) {
+                    for (position in 0 until raw.length()) {
+                        val syllable = raw.optJSONObject(position) ?: continue
+                        val value = syllable.optString("x")
+                        val start = syllable.optLong("t", -1L)
+                        val end = syllable.optLong("e", -1L)
+                        if (value.isBlank() || start < 0L || end <= start) continue
+                        add(LyricSyllable(text = value, startTimeMs = start, endTimeMs = end))
+                    }
+                }
+            }
+            lines += LyricLine(
+                timeMs = item.optLong("t", 0L),
+                durationMs = item.optLong("d", -1L).takeIf { it > 0L },
+                text = text,
+                syllables = syllables,
+                translation = item.optString("tr").takeIf { it.isNotBlank() },
+                romanization = item.optString("ro").takeIf { it.isNotBlank() },
+                timingKind = if (syllables.isEmpty()) LyricTimingKind.LineSynchronized else LyricTimingKind.Precise,
+            )
+        }
+        if (lines.isEmpty()) return LyricsDocument(emptyList())
+        val quality = when (json.optString("quality")) {
+            "authored" -> LyricQuality.Authored
+            else -> LyricQuality.WordSynchronized
+        }
+        return LyricsDocument(
+            lines = lines,
+            source = LyricSource.Shared,
+            quality = quality,
+            pseudoTimingAllowed = false,
+        )
+    }
+
+    /* ───────────────────────── 去重 & 杂项 ───────────────────────── */
+
+    private fun rememberKey(platform: String, songId: String, durationMs: Long, lines: List<LyricLine>): String {
+        val first = lines.firstOrNull()
+        return buildString {
+            append(platform).append(':').append(songId).append(':').append(durationMs)
+            append(':').append(lines.size).append(':').append(first?.timeMs ?: 0L)
+            append(':').append(first?.text?.hashCode() ?: 0)
+        }
+    }
+
+    private fun remembered(context: Context): Set<String> =
+        preferences(context).getStringSet(RememberedKey, emptySet()) ?: emptySet()
+
+    private fun remember(context: Context, key: String) {
+        val current = remembered(context).toMutableSet()
+        current += key
+        val trimmed = if (current.size <= MaxRememberedUploads) {
+            current
+        } else {
+            current.toList().takeLast(MaxRememberedUploads).toSet()
+        }
+        preferences(context).edit().putStringSet(RememberedKey, trimmed).apply()
+    }
+
+    private fun preferences(context: Context) =
+        context.applicationContext.getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
+
+    private fun urlEncode(value: String): String =
+        java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+}

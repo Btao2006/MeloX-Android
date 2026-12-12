@@ -17,6 +17,7 @@ import com.lladlam.melox.core.lyrics.MeloXLyricPreference
 import com.lladlam.melox.core.lyrics.withoutPlaceholderLyrics
 import com.lladlam.melox.core.lyrics.MeloXLyricScript
 import com.lladlam.melox.core.lyrics.MeloXLyricScriptConverter
+import com.lladlam.melox.core.lyrics.MeloXSharedLyrics
 import com.lladlam.melox.core.lyrics.LyricTimelineProcessor
 import com.lladlam.melox.core.lyrics.AmlldbLyricQuery
 import com.lladlam.melox.core.lyrics.AmlldbLyricsClient
@@ -350,9 +351,32 @@ internal object MeloXProviderLyricsLoader {
             } else {
                 scheduleAutoSyncUpgrade(appContext, cacheKey, trackKey, document, amllJob, onUpgrade)
             }
-            return scripted(stored ?: document)
+            val upgraded = scripted(stored ?: document)
+            if (!forDownload) uploadSharedLyrics(appContext, snapshot, upgraded)
+            return upgraded
         }
+        if (!forDownload) uploadSharedLyrics(appContext, snapshot, document)
         return display(document)
+    }
+
+    /** 把本次解析到的高质量逐字歌词匿名投稿到共享库（云控允许时才真的发）。 */
+    private fun uploadSharedLyrics(appContext: Context, snapshot: LyricTrackSnapshot, document: LyricsDocument) {
+        if (document.lines.isEmpty()) return
+        if (document.source == LyricSource.Shared) return
+        workerScope.launch {
+            runCatching {
+                MeloXSharedLyrics.upload(
+                    context = appContext,
+                    title = snapshot.title,
+                    artist = snapshot.artist,
+                    album = snapshot.album,
+                    durationMs = snapshot.durationMs,
+                    platform = snapshot.resourceId.sourceId.value,
+                    songId = snapshot.resourceId.value,
+                    document = document,
+                )
+            }
+        }
     }
 
     /**
@@ -835,6 +859,17 @@ internal object MeloXProviderLyricsLoader {
         snapshot: LyricTrackSnapshot,
         onUpgrade: ((LyricsDocument) -> Unit)? = null,
     ): LyricsDocument {
+        // 共享逐字库优先：命中就直接用，省掉一轮 provider 匹配（用户手动绑定的源不抢）。
+        if (snapshot.automaticSelection) {
+            MeloXSharedLyrics.lookup(
+                context = appContext,
+                title = snapshot.title,
+                artist = snapshot.artist,
+                durationMs = snapshot.durationMs,
+                platform = snapshot.resourceId.sourceId.value,
+                songId = snapshot.resourceId.value,
+            )?.takeIf { it.lines.isNotEmpty() }?.let { return it }
+        }
         if (isBilibiliSource(snapshot.resourceId.sourceId)) {
             val policy = bilibiliLyricLoadPolicy(
                 automaticSelection = snapshot.automaticSelection,
