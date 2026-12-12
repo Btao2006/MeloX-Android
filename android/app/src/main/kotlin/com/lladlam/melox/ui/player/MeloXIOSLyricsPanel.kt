@@ -537,7 +537,11 @@ fun MeloXIOSLyricsPanel(
                 lineSpacingScale = 1f,
                 rowBlurEnabled = false,
                 focusScaleOverride = 1f,
-                plainHighlight = true,
+                // ⚠ 这里以前传 `plainHighlight = true`，等于把「逐字揭示 / 弹跳 / 发光」
+                //   这一整套能力在 Apple Music 外观里单独关掉，于是同一个开关在两个外观
+                //   下表现不一致（用户报「弥乐有逐字、Apple Music 没有」）。
+                //   外观只应决定**排版**（字号 / 行距 / 渐隐 / 模糊 / 焦点位置），
+                //   能做什么由全局设置决定，所以这一项不再覆写。
             )
             MeloXLyricsStyle.Eva -> MeloXEvaLyricsPanel(state, lyricsModifier.fillMaxSize(), onInterfaceInteraction, active)
             MeloXLyricsStyle.TextPV -> MeloXTextPVLyricsPanel(state, lyricsModifier.fillMaxSize(), onInterfaceInteraction, active)
@@ -1663,10 +1667,14 @@ private fun MeloXAppleMusicLyricsPanel(
                         //   行的时间窗在主音节结束处就收了（70f69074 的口径），
                         //   于是「伴唱到了自己的时间、主歌词已过窗」这种最常见的情况，
                         //   整行亮度会落在「未播放」上 —— 伴唱明明该亮却不亮。
+                        // ⚠ 只让「跟着主唱走」的伴唱点亮整行：
+                        //   `precedesLead` 的伴唱（在主唱开唱**之前**就唱）属于下一句的预告，
+                        //   它一开始就点亮整行、结束又掉回暗色，观感就是「提前伴唱把主唱也带亮了」。
                         val accompanimentActive by remember(line, playbackTimeProvider) {
                             derivedStateOf {
-                                line.accompaniment.any {
-                                    LyricTimelineProcessor.accompanimentIsActive(it, playbackTimeProvider())
+                                line.accompaniment.any { vocal ->
+                                    !vocal.precedesLead(line) &&
+                                        LyricTimelineProcessor.accompanimentIsActive(vocal, playbackTimeProvider())
                                 }
                             }
                         }
@@ -1780,13 +1788,23 @@ private fun MeloXAppleMusicLyricsPanel(
                             // needs the playback clock. Subscribing every visible
                             // syllable row made the complete LazyColumn redraw at
                             // the lyric refresh rate on low-end devices.
-                            supportsTimedLyrics = !plainHighlight && line.syllables.isNotEmpty() &&
+                            // ⚠ 逐字渲染**不再受 `plainHighlight` 影响**：那一档只是「关掉
+                            //   弹跳/发光等时间特效」（见下面 timingEffectsStrength 仍传 0f），
+                            //   但 Apple Music 外观（SonifyAppleMusic）也传了 plainHighlight，
+                            //   于是连逐字揭示一起被跳过，整行只做行级高亮 —— 用户看到的就是
+                            //   「弥乐外观有逐字、Apple Music 外观没有」。
+                            supportsTimedLyrics = line.syllables.isNotEmpty() &&
                                 MeloXSettingsRuntime.lyricWordByWordEnabled &&
                                 (effectiveFocus > 0.001f || lineInFocus),
                             fontScale = lyricFontScale,
                             reduceMotion = MeloXSettingsRuntime.lyricReduceMotion,
                             focusProgress = effectiveFocus,
                             timingEffectsStrength = if (plainHighlight) 0f else if (lineInFocus) 1f else effectiveFocus,
+                            // `plainHighlight` 只关「弹跳 / 发光」这类时间特效，不能连逐字揭示一起关掉：
+                            // 否则 Apple Music 外观只剩行级高亮（用户报「弥乐有逐字、Apple Music 没有」）。
+                            keepWordReveal = plainHighlight &&
+                                MeloXSettingsRuntime.lyricWordByWordEnabled &&
+                                line.syllables.isNotEmpty(),
                             timedUnplayedAlpha = timedUnplayedAlpha,
                             visualScale = quantizedScale,
                             visualOffsetPx = visualOffset,
@@ -1949,6 +1967,7 @@ private fun MeloXUpstreamLyricLine(
     playbackTimeProvider: () -> Long,
     sungColor: Color = Color.White,
     hdrBoost: Float = 1f,
+    keepWordReveal: Boolean = false,
     supportsTimedLyrics: Boolean,
     fontScale: Float,
     reduceMotion: Boolean,
@@ -2059,6 +2078,7 @@ private fun MeloXUpstreamLyricLine(
                 modifier = leadOpacity.fillMaxWidth(),
                 sungColor = sungColor,
                 hdrBoost = hdrBoost,
+                keepWordReveal = keepWordReveal,
             )
         }
 
@@ -2641,6 +2661,8 @@ private fun MeloXGlyphLyricText(
     // A：已唱字的颜色（白 / 封面混色）；C：>1 时用 HDR shader 画超出 SDR 白的高光。
     sungColor: Color = Color.White,
     hdrBoost: Float = 1f,
+    // 只做逐字揭示、不做弹跳 / 发光（Apple Music 外观的 plainHighlight 档）。
+    keepWordReveal: Boolean = false,
 ) {
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val flipped = line.agent?.alignment == com.lladlam.melox.core.lyrics.LyricAgentAlignment.Flipped
@@ -2798,7 +2820,7 @@ private fun MeloXGlyphLyricText(
                     focusProgress = timingEffectsStrength,
                 )
             }
-            if (effectsStrength <= 0.0001f) {
+            if (effectsStrength <= 0.0001f && !keepWordReveal) {
                 drawText(
                     layout,
                     color = Color.White.copy(alpha = unplayedAlpha),

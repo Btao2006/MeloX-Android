@@ -663,9 +663,11 @@ object MeloXSettingsRuntime {
         lyricFocusScale = MeloXSettingsPreferences.float(app, "lyrics_focus_scale", 1.02f).coerceIn(1f, 1.08f)
         lyricInactiveOpacity = MeloXSettingsPreferences.float(app, "lyrics_inactive_opacity", .42f).coerceIn(.15f, .65f)
         lyricGlowStrength = MeloXSettingsPreferences.float(app, "lyrics_glow_strength", 1f).coerceIn(0f, 1.5f)
-        lyricSungCoverTint = MeloXSettingsPreferences.boolean(app, "lyrics_sung_cover_tint", true)
+        // 0.8.0 实测：30% 封面混色会让「已唱字」看起来发灰而不是白，默认关闭。
+        lyricSungCoverTint = MeloXSettingsPreferences.boolean(app, "lyrics_sung_cover_tint", false)
         lyricSmoothPosition = MeloXSettingsPreferences.boolean(app, "lyrics_smooth_position", true)
-        lyricHdrEffect = MeloXSettingsPreferences.boolean(app, "lyrics_hdr_effect", false)
+        // HDR 高光暂时砍掉（开关已从设置页移除），读取时一律回到 false。
+        lyricHdrEffect = false
         lyricHdrStrength = MeloXSettingsPreferences.float(app, "lyrics_hdr_strength", .6f).coerceIn(0f, 1f)
         lyricGlowEnabled = MeloXSettingsPreferences.boolean(app, "lyrics_glow_enabled", true)
         lyricLongToneStrength = MeloXSettingsPreferences.float(app, "lyrics_long_tone_strength", 1f).coerceIn(0f, 1.5f)
