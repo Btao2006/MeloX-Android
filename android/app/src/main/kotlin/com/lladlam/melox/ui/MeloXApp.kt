@@ -1816,7 +1816,9 @@ fun MeloXApp(
         //   玻璃把最贵的那几族 pipeline 提前编掉。详见 `MeloXGlassPipelinePrewarm`。
         //   ⚠ 放在兄弟序列**最后** = z 序最上：HWUI 不做遮挡剔除，但不必赌。
         MeloXGlassPipelinePrewarm()
-        if (BuildConfig.DEBUG && MeloXSettingsRuntime.performanceOverlayEnabled) {
+        // ⚠ 不能用 `BuildConfig.DEBUG`：debugPerf 是 `isDebuggable = false` 的优化版，
+        //   DEBUG 恒为 false，于是「设置里打开浮层却什么都不显示」。
+        if (BuildConfig.PERF_OVERLAY && MeloXSettingsRuntime.performanceOverlayEnabled) {
             MeloXPerformanceOverlay()
         }
       }

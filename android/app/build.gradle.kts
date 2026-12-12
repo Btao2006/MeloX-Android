@@ -195,9 +195,17 @@ android {
         //   · MeloXApp 里那段「按播放页可见性切 SENSOR/PORTRAIT」的代码整个跳过
         // ⚠ 改这里会让 release/debug 跟着解锁 ⇒ 只允许在 buildType 里覆写，不要动这一行。
         buildConfigField("boolean", "UNLOCK_ORIENTATION", "false")
+        buildConfigField("boolean", "PERF_OVERLAY", "false")
+        // 性能浮层的**构建期**开关：不能只看 BuildConfig.DEBUG —— debugPerf 是
+        // `isDebuggable = false` 的优化版（关掉 ART 解释器），DEBUG 恒 false，
+        // 于是「设置里打开浮层却不显示」。debug / debugPerf 单独置 true。
     }
 
     androidResources {
+        // ⚠ `packaging.resources.excludes` 只作用于 **Java 资源**，管不到 Android assets：
+        //   Glasmio 的 72 MB `assets/glasmio/sfcompose/*.sfc` 必须在这里排除
+        //   （aapt 的 ignoreAssetsPattern）。MeloX 的图标走自绘 `MeloXSymbol`，不读这些。
+        ignoreAssetsPatterns += "glasmio"
         // Keep only the locales declared in res/xml/locales_config.xml. AndroidX
         // and Material ship dozens of unused translations; filtering them trims
         // resources.arsc and the per-locale configuration set.
@@ -291,6 +299,8 @@ android {
             //            ② MeloXApp.kt 跳过运行时 SENSOR/PORTRAIT 强制切换
             // ⛔ 不要把这一行挪到 debug / release —— 只这一版解锁。
             buildConfigField("boolean", "UNLOCK_ORIENTATION", "true")
+            // 性能浮层：debugPerf 的 DEBUG 恒 false，必须用构建期开关单独打开。
+            buildConfigField("boolean", "PERF_OVERLAY", "true")
             // ⚠ 核心开关：ART 恢复优化 + 手写 Baseline Profile 才会被真正用于 AOT。
             isDebuggable = false
             isMinifyEnabled = true
@@ -346,6 +356,14 @@ android {
     }
 
     packaging {
+        // ── 体积（0.8.x）：两处实测收益 ────────────────────────────────────────
+        // ① Glasmio 把整套 SF Symbols 以 assets/glasmio/sfcompose/*.sfc 打进包，
+        //    75 个文件 72 MB，且本身已是二进制资源（Deflate 只省 1~2%）。MeloX 的
+        //    图标全部走自绘的 MeloXSymbol，没有调用 SfIcon，所以整目录排除。
+        // ② .so 默认 Stored（不压缩、可 mmap）：onnxruntime 34 MB + ja_g2p 12.8 MB
+        //    实打实占位。改用 legacy packaging 让 AGP 压缩原生库，安装时解压；
+        //    代价是启动不再 mmap，冷启略慢。
+        jniLibs.useLegacyPackaging = true
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         resources.excludes += "/google/protobuf/**"
         // Build-time profile source. ART consumes the compiled
