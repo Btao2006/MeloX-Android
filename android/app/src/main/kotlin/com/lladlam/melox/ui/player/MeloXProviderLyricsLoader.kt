@@ -319,10 +319,18 @@ internal object MeloXProviderLyricsLoader {
             if (onUpgrade != null) {
                 scheduleCachedUpgrade(appContext, cacheKey, snapshot, hit, onUpgrade)
             }
-            return display(hit)
+            // ★ 缓存命中这条短路以前直接 return，导致「屏幕上显示的那份文档」没被登记，
+            //   菜单投稿只好重新 load()，于是拿到的是 provider 的逐行版而不是 AMLL 逐字版。
+            val shown = display(hit)
+            shownDocuments[com.lladlam.melox.playback.PlaybackTrackIdentity.encode(snapshot.resourceId)] = shown
+            return shown
         }
         val deferred = synchronized(lock) {
-            cache[cacheKey]?.let { return display(it) }
+            cache[cacheKey]?.let {
+                val shown = display(it)
+                shownDocuments[com.lladlam.melox.playback.PlaybackTrackIdentity.encode(snapshot.resourceId)] = shown
+                return shown
+            }
             inFlight[cacheKey] ?: workerScope.async {
                 LyricTimelineProcessor.process(loadDocument(appContext, snapshot, onUpgrade).withoutPlaceholderLyrics()).also { document ->
                     if (document.lines.isNotEmpty() && snapshot.legacyScope ==
