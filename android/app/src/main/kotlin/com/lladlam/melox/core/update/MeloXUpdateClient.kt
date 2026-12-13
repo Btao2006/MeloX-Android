@@ -1,6 +1,7 @@
 package com.lladlam.melox.core.update
 
 import android.content.Context
+import android.os.Build
 import com.lladlam.melox.core.network.MeloXGitHubRouting
 import com.lladlam.melox.core.network.MeloXHttpClient
 import java.io.IOException
@@ -10,6 +11,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+
+data class MeloXReleaseAsset(
+    val abi: String,
+    val name: String,
+    val url: String,
+    val sha256: String,
+    val bytes: Long,
+)
 
 data class MeloXRelease(
     val version: String,
@@ -21,6 +30,11 @@ data class MeloXRelease(
     val publishedAt: String,
     /** Release tag explicitly marks a security fix (`*-security`). */
     val securityCritical: Boolean = false,
+    /** Declared APK digest; only the mirror manifest provides it today. */
+    val apkSha256: String? = null,
+    val apkBytes: Long = 0L,
+    /** Per-ABI entries from the mirror manifest (empty for GitHub API releases). */
+    val assets: List<MeloXReleaseAsset> = emptyList(),
 )
 
 /** Latest commit on the default branch, for development-build update checks. */
@@ -39,6 +53,10 @@ class MeloXUpdateClient(
     private val routing = routing ?: context?.let { MeloXGitHubRouting(it, httpClient) }
 
     suspend fun latestStableRelease(forceSourceBenchmark: Boolean = false): MeloXRelease = withContext(Dispatchers.IO) {
+        // ★ 先问自家清单（一次小请求，国内可用）：mdl.lladlam.top/app/update.json。
+        //   只有它不可用/格式不合法时才退回 GitHub API 与镜像链路。
+        runCatching { fetchMirrorManifest() }.getOrNull()?.let { return@withContext it }
+
         val router = requireNotNull(routing) { "Context is required for update requests" }
         var lastError: Throwable? = null
         val sources = router.candidates(forceSourceBenchmark)
@@ -129,6 +147,8 @@ class MeloXUpdateClient(
 
     suspend fun downloadUrl(release: MeloXRelease): String? = withContext(Dispatchers.IO) {
         val original = release.apkUrl ?: return@withContext null
+        // 自家桶的地址不需要（也不能）套 ghfast 之类的 GitHub 路由。
+        if (!original.startsWith(ReleaseDownloadPrefix)) return@withContext original
         val router = requireNotNull(routing) { "Context is required for update requests" }
         val source = router.candidates().firstOrNull() ?: return@withContext original
         router.routedUrl(source, original)
@@ -145,6 +165,24 @@ class MeloXUpdateClient(
         router.routedUrl(source, DevBuildPageUrl)
     }
 
+    /** 自家 R2 清单：体积小、不经过 GitHub，国内首次命中通常 200–600ms。 */
+    private suspend fun fetchMirrorManifest(): MeloXRelease = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(MirrorManifestUrl)
+            .header("Accept", "application/json")
+            .header("User-Agent", "MeloX-Android")
+            .build()
+        val client = MeloXHttpClient.shared.newBuilder()
+            .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("mirror HTTP ${response.code}")
+            parseManifest(response.body.string())
+        }
+    }
+
     internal fun parseManifest(body: String): MeloXRelease {
         val value = JSONObject(body)
         val version = value.getString("version").trim()
@@ -152,19 +190,56 @@ class MeloXUpdateClient(
         require(version.isNotBlank() && pageUrl.startsWith("https://github.com/MeloX-Third/MeloX-Android/releases/")) {
             "更新清单格式错误"
         }
-        val apkUrl = value.optString("apkUrl").trim().takeIf(String::isNotBlank)
-        require(apkUrl == null || apkUrl.startsWith("https://github.com/MeloX-Third/MeloX-Android/releases/download/")) {
-            "更新下载地址不受信任"
+
+        fun trusted(url: String): Boolean = ApkUrlPrefixes.any { url.startsWith(it) }
+
+        val assets = buildList {
+            val array = value.optJSONArray("assets") ?: return@buildList
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val url = item.optString("url").trim()
+                val name = item.optString("name").trim()
+                if (name.isBlank() || !trusted(url)) continue
+                add(
+                    MeloXReleaseAsset(
+                        abi = item.optString("abi").trim(),
+                        name = name,
+                        url = url,
+                        sha256 = item.optString("sha256").trim(),
+                        bytes = item.optLong("bytes", 0L),
+                    ),
+                )
+            }
         }
+
+        // 按本机 ABI 选包：arm64 设备优先 arm64，32 位设备才拿 v7a。
+        // （旧逻辑从 GitHub assets 里盲取第一个 .apk，v7a 机器可能拿到 arm64 包。）
+        val preferred = run {
+            val supported = Build.SUPPORTED_ABIS.orEmpty()
+            val wanted = when {
+                supported.any { it == "arm64-v8a" } -> "arm64-v8a"
+                supported.any { it == "armeabi-v7a" || it == "armeabi" } -> "armeabi-v7a"
+                else -> null
+            }
+            assets.firstOrNull { it.abi == wanted } ?: assets.firstOrNull()
+        }
+
+        val declaredUrl = value.optString("apkUrl").trim().takeIf(String::isNotBlank)
+        require(declaredUrl == null || trusted(declaredUrl)) { "更新下载地址不受信任" }
+
         return MeloXRelease(
             version = version,
             name = value.optString("name").ifBlank { version },
             notes = value.optString("notes"),
             pageUrl = pageUrl,
-            apkUrl = apkUrl,
-            apkName = value.optString("apkName").trim().takeIf(String::isNotBlank),
+            apkUrl = preferred?.url ?: declaredUrl,
+            apkName = preferred?.name ?: value.optString("apkName").trim().takeIf(String::isNotBlank),
             publishedAt = value.optString("publishedAt"),
             securityCritical = value.optBoolean("securityCritical", false) || isSecurityTag(version),
+            apkSha256 = preferred?.sha256?.takeIf { it.isNotBlank() }
+                ?: value.optString("apkSha256").trim().takeIf(String::isNotBlank),
+            apkBytes = preferred?.bytes?.takeIf { it > 0L } ?: value.optLong("apkBytes", 0L),
+            assets = assets,
         )
     }
 
@@ -262,12 +337,19 @@ class MeloXUpdateClient(
     }
 
     private companion object {
+        const val MirrorManifestUrl = "https://mdl.lladlam.top/app/update.json"
         const val GitHubReleasesUrl = "https://api.github.com/repos/MeloX-Third/MeloX-Android/releases?per_page=100"
         const val GitHubBranchUrl = "https://api.github.com/repos/MeloX-Third/MeloX-Android/branches/main"
         const val DevBuildPageUrl =
             "https://github.com/MeloX-Third/MeloX-Android/releases/download/dev-latest/MeloX-Android-debug.apk"
         const val ReleasePagePrefix = "https://github.com/MeloX-Third/MeloX-Android/releases/"
         const val ReleaseDownloadPrefix = "https://github.com/MeloX-Third/MeloX-Android/releases/download/"
+        /** 允许的 APK 下载前缀：GitHub 本体 + 自家 R2 镜像（mdl / cdn）。 */
+        val ApkUrlPrefixes = listOf(
+            ReleaseDownloadPrefix,
+            "https://mdl.lladlam.top/app/",
+            "https://cdn.lladlam.top/app/",
+        )
         val VERSION_PATTERN = Regex(
             pattern = "^(?:android-)?v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?$",
             option = RegexOption.IGNORE_CASE,
