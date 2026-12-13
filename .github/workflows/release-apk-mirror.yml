@@ -1,0 +1,97 @@
+name: Mirror release APKs to a bucket
+
+# GitHub Release 一发布，就把 APK 同步到对象存储（S3 或 R2 都行，S3 API 通用），
+# 并生成 /app/latest.json 供 App 的更新检查读取。
+#
+# 需要的 Secrets（二选一，同一套脚本）：
+#   AWS 路线： AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_REGION / S3_BUCKET
+#              （AWS_ENDPOINT_URL 留空 = 真 AWS S3）
+#   R2  路线： AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY（R2 的 S3 令牌）
+#              AWS_REGION=auto / S3_BUCKET=melox-lyrics
+#              AWS_ENDPOINT_URL=https://<account_id>.r2.cloudflarestorage.com
+#
+# 可选 Secret：PUBLIC_BASE_URL —— 对外下载域名，例如
+#   https://mdl.lladlam.top   （R2 自定义域）
+#   https://cdn.lladlam.top   （CloudFront 自定义域）
+# 未设置时用 https://<bucket>.s3.<region>.amazonaws.com（只适合测试）。
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 要同步的 tag（留空 = 最新正式版）
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.event.release.tag_name }}"
+          if [ -z "$TAG" ]; then TAG="${{ inputs.tag }}"; fi
+          if [ -z "$TAG" ]; then TAG="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)"; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "using tag: $TAG"
+
+      - name: Download APK assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh release download "${{ steps.tag.outputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --dir dist
+          ls -l dist
+
+      - name: Build latest.json
+        env:
+          PUBLIC_BASE_URL: ${{ secrets.PUBLIC_BASE_URL }}
+        run: |
+          python3 scripts/update-manifest.py \
+            --dist dist \
+            --tag "${{ steps.tag.outputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --public-base "${PUBLIC_BASE_URL:-}" \
+            --out dist/latest.json
+          cat dist/latest.json
+
+      - name: Upload to bucket
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          AWS_ENDPOINT_URL: ${{ secrets.AWS_ENDPOINT_URL }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          PUBLIC_BASE_URL: ${{ secrets.PUBLIC_BASE_URL }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ENDPOINT_ARG=""
+          if [ -n "${AWS_ENDPOINT_URL:-}" ]; then ENDPOINT_ARG="--endpoint-url $AWS_ENDPOINT_URL"; fi
+          for f in dist/*.apk; do
+            aws $ENDPOINT_ARG s3 cp "$f" "s3://$S3_BUCKET/app/$TAG/$(basename "$f")" \
+              --content-type application/vnd.android.package-archive \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+          # 清单写两份：update.json 是规范地址；latest.json 兼容旧文档/手工请求。
+          for key in app/update.json app/latest.json; do
+            aws $ENDPOINT_ARG s3 cp dist/latest.json "s3://$S3_BUCKET/$key" \
+              --content-type application/json \
+              --cache-control "public, max-age=60"
+          done
+          echo "manifest: ${PUBLIC_BASE_URL:-s3://$S3_BUCKET}/app/update.json"
+          echo "apk dir : ${PUBLIC_BASE_URL:-s3://$S3_BUCKET}/app/$TAG/"
