@@ -2144,6 +2144,7 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
     }
     var contributed by remember { mutableStateOf(MeloXSharedLyrics.uploadCount(context)) }
     var withdrawMessage by remember { mutableStateOf<String?>(null) }
+    var withdrawConfirmVisible by remember { mutableStateOf(false) }
     var quota by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     val withdrawScope = rememberCoroutineScope()
     LaunchedEffect(Unit) { quota = MeloXSharedLyrics.dailyLimits(context) }
@@ -2184,22 +2185,31 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
         grouped = true,
     )
     SettingsActionButton(stringResource(R.string.settings_lyrics_withdraw)) {
-        withdrawScope.launch {
-            val count = MeloXSharedLyrics.withdraw(context)
-            withdrawMessage = when {
-                count == null -> context.getString(R.string.settings_lyrics_withdraw_failed)
-                count == 0 -> context.getString(R.string.settings_lyrics_withdraw_empty)
-                else -> context.getString(R.string.settings_lyrics_withdraw_done, count)
-            }
-            withdrawMessage?.let { text ->
-                android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
-            }
-            if (count != null) {
-                contributed = MeloXSharedLyrics.uploadCount(context)
-                MeloXProviderLyricsLoader.invalidateSharedCache()
-            }
-        }
+        withdrawConfirmVisible = true
     }
+    MeloXWithdrawConfirmDialog(
+        visible = withdrawConfirmVisible,
+        submittedCount = contributed,
+        onDismiss = { withdrawConfirmVisible = false },
+        onConfirm = {
+            withdrawConfirmVisible = false
+            withdrawScope.launch {
+                val count = MeloXSharedLyrics.withdraw(context)
+                withdrawMessage = when {
+                    count == null -> context.getString(R.string.settings_lyrics_withdraw_failed)
+                    count == 0 -> context.getString(R.string.settings_lyrics_withdraw_empty)
+                    else -> context.getString(R.string.settings_lyrics_withdraw_done, count)
+                }
+                withdrawMessage?.let { text ->
+                    android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+                }
+                if (count != null) {
+                    contributed = MeloXSharedLyrics.uploadCount(context)
+                    MeloXProviderLyricsLoader.invalidateSharedCache()
+                }
+            }
+        },
+    )
     withdrawMessage?.let { text ->
         Text(
             text,

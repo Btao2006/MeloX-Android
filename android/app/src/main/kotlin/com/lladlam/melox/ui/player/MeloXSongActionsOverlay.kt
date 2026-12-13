@@ -4,6 +4,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import com.lladlam.melox.playback.PlaybackTrackIdentity
 import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.lyrics.MeloXSharedLyrics
+import com.lladlam.melox.core.lyrics.isShareable
 import com.lladlam.melox.ui.state.rememberRetainedPageState
 
 import android.content.Context
@@ -182,10 +183,11 @@ fun MeloXSongActionsOverlay(
         busy = true
         scope.launch {
             val identity = MusicResourceId(MusicSource.Netease, song.id.toString())
-            val document = runCatching {
+            val mediaKey = PlaybackTrackIdentity.encode(identity)
+            val document = MeloXProviderLyricsLoader.shownDocument(mediaKey) ?: runCatching {
                 MeloXProviderLyricsLoader.load(
                     context = context,
-                    mediaId = PlaybackTrackIdentity.encode(identity),
+                    mediaId = mediaKey,
                     title = song.name,
                     artist = song.artists,
                     album = song.album,
@@ -193,7 +195,20 @@ fun MeloXSongActionsOverlay(
                     durationMs = song.durationMs,
                 )
             }.getOrNull()
-            val uploaded = document != null && MeloXSharedLyrics.upload(
+            val reason = when {
+                document == null -> R.string.player_lyrics_upload_failed
+                document.source == com.lladlam.melox.core.lyrics.LyricSource.Shared -> R.string.player_lyrics_already_shared
+                !document.isShareable() -> R.string.player_lyrics_upload_line_only
+                else -> null
+            }
+            if (reason != null) {
+                val feedback = context.getString(reason)
+                message = feedback
+                toast(context, feedback)
+                busy = false
+                return@launch
+            }
+            val uploaded = MeloXSharedLyrics.upload(
                 context = context,
                 title = song.name,
                 artist = song.artists,
@@ -201,7 +216,7 @@ fun MeloXSongActionsOverlay(
                 durationMs = song.durationMs,
                 platform = identity.sourceId.value,
                 songId = identity.value,
-                document = document,
+                document = document!!,
             )
             val feedback = context.getString(
                 if (uploaded) R.string.player_lyrics_upload_done else R.string.player_lyrics_upload_failed,

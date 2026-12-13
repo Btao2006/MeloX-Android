@@ -394,3 +394,17 @@ object MeloXSharedLyrics {
     private fun urlEncode(value: String): String =
         java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 }
+
+/**
+ * 这份文档能不能投稿？
+ *
+ * ⚠ 只认音源自带的逐字时间轴：日文/国语很多歌只有逐行 LRC，屏幕上的"逐字"是
+ * 本地合成的伪时间，上传上来会污染共享库（别人拿到的时间轴是假的）。
+ * `quality` 正是区分这一点的地方——合成不会把 LineSynchronized 升级成 WordSynchronized。
+ */
+internal fun LyricsDocument.isShareable(): Boolean {
+    if (quality != LyricQuality.WordSynchronized && quality != LyricQuality.Authored) return false
+    val voiced = lines.filter { it.text.isNotBlank() }
+    if (voiced.size < 4) return false
+    return voiced.count { it.syllables.isNotEmpty() } * 2 >= voiced.size
+}

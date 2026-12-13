@@ -130,6 +130,8 @@ internal object MeloXProviderLyricsLoader {
     private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private val inFlight = mutableMapOf<String, Deferred<LyricsDocument>>()
+    /** mediaId(encode) -> 当前真正显示给用户的文档；菜单投稿必须用它，而不是重新 load 一份。 */
+    private val shownDocuments = java.util.concurrent.ConcurrentHashMap<String, LyricsDocument>()
     private var preloadJob: Job? = null
     private val recognitionInFlight = mutableSetOf<String>()
 
@@ -143,8 +145,12 @@ internal object MeloXProviderLyricsLoader {
         synchronized(lock) {
             cache.clear()
             inFlight.clear()
+            shownDocuments.clear()
         }
     }
+
+    /** 屏幕上的那份歌词（可能来自 AMLL/QQ 逐字升级）；没有记录返回 null。 */
+    fun shownDocument(mediaId: String): LyricsDocument? = shownDocuments[mediaId]
 
     private fun cached(key: String): LyricsDocument? = synchronized(lock) { cache[key] }
 
@@ -360,6 +366,7 @@ internal object MeloXProviderLyricsLoader {
                 scheduleAutoSyncUpgrade(appContext, cacheKey, trackKey, document, amllJob, onUpgrade)
             }
             val upgraded = scripted(stored ?: document)
+            shownDocuments[com.lladlam.melox.playback.PlaybackTrackIdentity.encode(snapshot.resourceId)] = upgraded
             if (!forDownload) {
                 // 共享库走「异步升级」：provider 的结果先显示，云端命中后再原地替换，
                 // 任何一次查询失败/超时都不会拖慢首屏。
@@ -368,8 +375,10 @@ internal object MeloXProviderLyricsLoader {
             }
             return upgraded
         }
-        if (!forDownload) uploadSharedLyrics(appContext, snapshot, document)
-        return display(document)
+        val finalDocument = display(document)
+        shownDocuments[com.lladlam.melox.playback.PlaybackTrackIdentity.encode(snapshot.resourceId)] = finalDocument
+        if (!forDownload) uploadSharedLyrics(appContext, snapshot, finalDocument)
+        return finalDocument
     }
 
     /** 把本次解析到的高质量逐字歌词匿名投稿到共享库（云控允许时才真的发）。 */

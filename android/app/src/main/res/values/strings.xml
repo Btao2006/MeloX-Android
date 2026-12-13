@@ -1720,4 +1720,11 @@
     <string name="share_lyrics_confirm_cancel">Cancel</string>
     <string name="settings_lyrics_prefer_cloud">Prefer shared lyrics</string>
     <string name="settings_lyrics_prefer_cloud_note">When on, a matching shared document is used even if the provider already returns word timing. When off, shared lyrics only replace a lower-quality document.</string>
+    <string name="player_lyrics_upload_line_only">This track only has line-timed lyrics — the word-by-word effect is generated on device, and the shared library accepts only source timing.</string>
+    <string name="player_lyrics_upload_too_short">Not enough lyric lines to share this one yet.</string>
+    <string name="player_lyrics_already_shared">This lyric version already comes from the shared library.</string>
+    <string name="settings_lyrics_withdraw_confirm_title">Withdraw your uploads?</string>
+    <string name="settings_lyrics_withdraw_confirm_body">This removes the %1$d tracks this device uploaded from the shared library. Versions that someone else also uploaded stay. It cannot be undone.</string>
+    <string name="settings_lyrics_withdraw_confirm_ok">Withdraw</string>
+    <string name="settings_lyrics_withdraw_confirm_wait">Withdraw (%1$d)</string>
 </resources>

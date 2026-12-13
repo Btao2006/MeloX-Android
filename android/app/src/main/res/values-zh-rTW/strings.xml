@@ -24,4 +24,11 @@
     <string name="share_lyrics_confirm_cancel">取消</string>
     <string name="settings_lyrics_prefer_cloud">優先使用共享逐字歌詞</string>
     <string name="settings_lyrics_prefer_cloud_note">開啟後，只要雲端有這首歌就優先使用（即使音源本身也回傳了逐字）；關閉時只在雲端品質更高時才替換。</string>
+    <string name="player_lyrics_upload_line_only">這首歌只有逐行歌詞——螢幕上的逐字效果是本地合成的，共享庫只接受音源自帶的逐字時間軸。</string>
+    <string name="player_lyrics_upload_too_short">有效歌詞行數太少，這份暫時不能共享。</string>
+    <string name="player_lyrics_already_shared">這版歌詞已經來自共享庫，不用再傳。</string>
+    <string name="settings_lyrics_withdraw_confirm_title">撤回已上傳的歌詞？</string>
+    <string name="settings_lyrics_withdraw_confirm_body">將從共享庫移除本機上傳的 %1$d 首（別人也傳過的會保留）。此操作無法復原。</string>
+    <string name="settings_lyrics_withdraw_confirm_ok">確認撤回</string>
+    <string name="settings_lyrics_withdraw_confirm_wait">確認撤回 (%1$d)</string>
 </resources>

@@ -289,8 +289,14 @@ class MeloXUpdateClient(
             val difference = left[index].compareTo(right[index])
             if (difference != 0) return difference > 0
         }
-        return false
+        // 同一个 x.y.z 时，`0.8.0-v3` 表示这条正式版线上的第 3 次重发，
+        // 比 `0.8.0`（= v1）和 `0.8.0-v2` 都新。
+        return revisionOf(latest) > revisionOf(current)
     }
+
+    /** `0.8.0-v3` → 3；`0.8.0` / `0.8.0-security` → 0。 */
+    private fun revisionOf(version: String): Int =
+        version.substringAfterLast('-', "").removePrefix("v").takeWhile(Char::isDigit).toIntOrNull() ?: 0
 
     /**
      * Latest commit on the default branch, for development-build update checks.
