@@ -4086,7 +4086,7 @@ private fun AboutSettings(context: android.content.Context) {
             Column(Modifier.padding(18.dp)) {
             Text("MeloX Android", fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Text(
-                "版本 ${BuildConfig.VERSION_NAME} · MeloX 的 Android 原生迁移版。",
+                "版本 ${com.lladlam.melox.core.MeloXVersion.display} · MeloX 的 Android 原生迁移版。",
                 modifier = Modifier
                     .padding(top = 7.dp)
                     .clickable {
@@ -4208,7 +4208,7 @@ private fun AboutSettings(context: android.content.Context) {
                         updateStatus = if (updateClient.isNewer(it.version, BuildConfig.VERSION_NAME)) {
                             "发现新版本 ${it.version}：${it.name}"
                         } else {
-                            "当前已是最新版本（${BuildConfig.VERSION_NAME}）"
+                            "当前已是最新版本（${com.lladlam.melox.core.MeloXVersion.display}）"
                         }
                     }
                 }

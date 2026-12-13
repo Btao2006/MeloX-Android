@@ -84,6 +84,18 @@ class MeloXSettingsDetailActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Android 17 在「Activity 重建 + 有挂起结果」时，框架会拿 null Intent 调
+     * `ActivityThread.deliverResultsIfNeeded` 并抛 NPE（真机日志：
+     * `fail in deliverResultsIfNeeded ... Bundle.getString(...) on a null object`）。
+     * 这里给 setResult 一个非空 Intent 把这条路径堵掉；返回码仍是 CANCELED，
+     * 调用方（都是 startActivity，不取结果）行为不变。
+     */
+    override fun finish() {
+        runCatching { setResult(RESULT_CANCELED, Intent()) }
+        super.finish()
+    }
+
     companion object {
         private const val EXTRA_ROUTE = "settings_route"
         private const val EXTRA_SOURCE = "settings_source"

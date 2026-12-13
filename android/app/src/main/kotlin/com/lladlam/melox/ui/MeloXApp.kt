@@ -881,6 +881,27 @@ fun MeloXApp(
                     if (playerTransitionState.currentState || playerTransitionState.targetState) {
                         runCatching { playerTransitionState.snapTo(false) }
                     }
+                    return@LaunchedEffect
+                }
+                // ★ 2026-12-13 看门狗：状态机说「播放页可见」，但转场进度 1.5 秒内一直贴着 0
+                //   ⇒ 外壳实际是空的、后面页面却已完全退让，屏幕上只剩底栏 + mini 播放器。
+                //   真机复现路径：播放页 → 后台 5 秒以上 → 返回（Activity 重建）→ 退出播放页。
+                //   这种情况下直接 snap 回关闭态自愈，用户至少能看到页面内容。
+                val startedAt = System.currentTimeMillis()
+                while (true) {
+                    kotlinx.coroutines.delay(250)
+                    if (!playerTransitionState.currentState || !playerTransitionState.targetState) {
+                        return@LaunchedEffect
+                    }
+                    if (playerTransitionState.fraction > 0.02f) return@LaunchedEffect
+                    if (System.currentTimeMillis() - startedAt >= 1_500L) {
+                        android.util.Log.w(
+                            "MeloXPlayer",
+                            "player shell visible but fraction stuck at 0; snapping closed (restore after background)",
+                        )
+                        runCatching { playerTransitionState.snapTo(false) }
+                        return@LaunchedEffect
+                    }
                 }
             }
 
