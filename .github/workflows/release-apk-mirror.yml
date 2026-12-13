@@ -61,6 +61,10 @@ jobs:
         env:
           PUBLIC_BASE_URL: ${{ secrets.PUBLIC_BASE_URL }}
         run: |
+          if [ -z "${PUBLIC_BASE_URL:-}" ]; then
+            echo "::error::缺少 PUBLIC_BASE_URL（例如 https://mdl.lladlam.top），清单里的下载地址会是相对路径"
+            exit 1
+          fi
           python3 scripts/update-manifest.py \
             --dist dist \
             --tag "${{ steps.tag.outputs.tag }}" \
@@ -97,6 +101,11 @@ jobs:
 
       - name: Upload to bucket
         env:
+          # 方案 A（推荐，最少配置）：直接用 Cloudflare API Token + wrangler
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          # 方案 B：S3 兼容密钥（R2 或 AWS）
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_REGION: ${{ secrets.AWS_REGION }}
@@ -106,18 +115,33 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          ENDPOINT_ARG=""
-          if [ -n "${AWS_ENDPOINT_URL:-}" ]; then ENDPOINT_ARG="--endpoint-url $AWS_ENDPOINT_URL"; fi
+
+          if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "→ 使用 wrangler（Cloudflare API Token）上传到 $R2_BUCKET"
+            upload() {  # upload <file> <key> <content-type> <cache-control>
+              npx --yes wrangler@3 r2 object put "$R2_BUCKET/$2" --file="$1" \
+                --content-type="$3" --cache-control="$4" >/dev/null
+            }
+          elif [ -n "${AWS_ACCESS_KEY_ID:-}" ]; then
+            echo "→ 使用 aws s3（S3 兼容密钥）上传到 $S3_BUCKET"
+            ENDPOINT_ARG=""
+            if [ -n "${AWS_ENDPOINT_URL:-}" ]; then ENDPOINT_ARG="--endpoint-url $AWS_ENDPOINT_URL"; fi
+            upload() {
+              aws $ENDPOINT_ARG s3 cp "$1" "s3://$S3_BUCKET/$2" \
+                --content-type "$3" --cache-control "$4" >/dev/null
+            }
+          else
+            echo "::error::没有可用的上传凭据：请配置 CLOUDFLARE_API_TOKEN(+ACCOUNT_ID+R2_BUCKET) 或 AWS_* 密钥"
+            exit 1
+          fi
+
           for f in dist/*.apk; do
-            aws $ENDPOINT_ARG s3 cp "$f" "s3://$S3_BUCKET/app/$TAG/$(basename "$f")" \
-              --content-type application/vnd.android.package-archive \
-              --cache-control "public, max-age=31536000, immutable"
+            upload "$f" "app/$TAG/$(basename "$f")" \
+              "application/vnd.android.package-archive" "public, max-age=31536000, immutable"
           done
-          # 清单写两份：update.json 是规范地址；latest.json 兼容旧文档/手工请求。
+          # 清单两份：update.json 是规范地址，latest.json 兼容旧文档/手工请求
           for key in app/update.json app/latest.json; do
-            aws $ENDPOINT_ARG s3 cp dist/latest.json "s3://$S3_BUCKET/$key" \
-              --content-type application/json \
-              --cache-control "public, max-age=60"
+            upload dist/latest.json "$key" "application/json" "public, max-age=60"
           done
-          echo "manifest: ${PUBLIC_BASE_URL:-s3://$S3_BUCKET}/app/update.json"
-          echo "apk dir : ${PUBLIC_BASE_URL:-s3://$S3_BUCKET}/app/$TAG/"
+          echo "manifest: ${PUBLIC_BASE_URL:-bucket}/app/update.json"
+          echo "apk dir : ${PUBLIC_BASE_URL:-bucket}/app/$TAG/"
