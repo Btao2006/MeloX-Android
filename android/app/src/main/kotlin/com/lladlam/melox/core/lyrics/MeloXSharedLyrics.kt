@@ -197,6 +197,54 @@ object MeloXSharedLyrics {
         return accepted
     }
 
+    /** 撤回本设备的全部投稿；返回撤回条数，失败返回 null。 */
+    suspend fun withdraw(context: Context): Int? = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url("$BaseUrl/v1/me")
+                .header("x-melox-device", deviceId(context))
+                .delete()
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val json = JSONObject(response.body?.string().orEmpty())
+                if (json.optBoolean("ok", false)) {
+                    preferences(context).edit().putInt(UploadCountKey, 0).apply()
+                    json.optInt("withdrawn", 0)
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    /** 标记「这版歌词属于别的歌/别的版本」，3 票后服务端自动下架该版本。 */
+    suspend fun flag(context: Context, ref: Ref, reason: String = "other_version"): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("key", ref.key)
+                .put("contentHash", ref.contentHash)
+                .put("reason", reason)
+                .toString()
+            val request = Request.Builder()
+                .url("$BaseUrl/v1/flag")
+                .header("x-melox-device", deviceId(context))
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(request).execute().use { response ->
+                response.isSuccessful && runCatching {
+                    JSONObject(response.body?.string().orEmpty()).optBoolean("ok", false)
+                }.getOrDefault(false)
+            }
+        }.getOrDefault(false)
+    }
+
+    /** 服务端当前的每日限额（上传, 举报）；拿不到返回 null。 */
+    suspend fun dailyLimits(context: Context): Pair<Int, Int>? {
+        val state = fetchHealth(context) ?: return null
+        return state.uploadPerDay to state.reportPerDay
+    }
+
     /** 举报某个云端版本；失败静默返回 false。 */
     suspend fun report(context: Context, ref: Ref, reason: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
@@ -218,7 +266,12 @@ object MeloXSharedLyrics {
         }.getOrDefault(false)
     }
 
-    private data class Health(val upload: Boolean, val download: Boolean)
+    private data class Health(
+        val upload: Boolean,
+        val download: Boolean,
+        val uploadPerDay: Int = 20,
+        val reportPerDay: Int = 5,
+    )
 
     private suspend fun fetchHealth(context: Context): Health? = withContext(Dispatchers.IO) {
         runCatching {
@@ -227,7 +280,13 @@ object MeloXSharedLyrics {
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@use null
                     val json = JSONObject(response.body?.string().orEmpty())
-                    Health(upload = json.optBoolean("upload", false), download = json.optBoolean("download", true))
+                    val limits = json.optJSONObject("limits")
+                    Health(
+                        upload = json.optBoolean("upload", false),
+                        download = json.optBoolean("download", true),
+                        uploadPerDay = limits?.optInt("uploadPerDay", 20) ?: 20,
+                        reportPerDay = limits?.optInt("reportPerDay", 5) ?: 5,
+                    )
                 }
             }
         }.getOrNull()

@@ -1,6 +1,7 @@
 package com.lladlam.melox.ui.settings
 
 import com.lladlam.melox.core.lyrics.MeloXSharedLyrics
+import com.lladlam.melox.ui.player.MeloXProviderLyricsLoader
 import com.lladlam.melox.core.network.MeloXNetworkCategory
 import com.lladlam.melox.core.network.MeloXNetworkUsage
 import com.lladlam.melox.core.plugin.PluginUiSlot
@@ -2141,6 +2142,12 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
             MeloXSettingsPreferences.setString(context, "lyrics_style", MeloXLyricsStyle.AppleMusic.name)
         }
     }
+    var contributed by remember { mutableStateOf(MeloXSharedLyrics.uploadCount(context)) }
+    var withdrawMessage by remember { mutableStateOf<String?>(null) }
+    var quota by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    val withdrawScope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { quota = MeloXSharedLyrics.dailyLimits(context) }
+
     // 贡献数卡片（样式对齐「存储管理」页首卡）
     Box(Modifier.fillMaxWidth().meloXContentSurface(MeloXShapes.largeCard).padding(20.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -2150,18 +2157,49 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f),
             )
             Text(
-                "${MeloXSharedLyrics.uploadCount(context)}",
+                "$contributed",
                 fontSize = 34.sp,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                stringResource(R.string.settings_lyrics_shared_note, MeloXSharedLyrics.uploadCount(context)),
+                stringResource(R.string.settings_lyrics_shared_note, contributed),
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = .50f),
             )
         }
     }
     Spacer(Modifier.height(18.dp))
+    Text(
+        stringResource(R.string.settings_lyrics_quota, quota?.first ?: 20, quota?.second ?: 5),
+        modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = .46f),
+    )
+    SettingsActionButton(stringResource(R.string.settings_lyrics_withdraw)) {
+        withdrawScope.launch {
+            val count = MeloXSharedLyrics.withdraw(context)
+            withdrawMessage = when {
+                count == null -> context.getString(R.string.settings_lyrics_withdraw_failed)
+                count == 0 -> context.getString(R.string.settings_lyrics_withdraw_empty)
+                else -> context.getString(R.string.settings_lyrics_withdraw_done, count)
+            }
+            withdrawMessage?.let { text ->
+                android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            if (count != null) {
+                contributed = MeloXSharedLyrics.uploadCount(context)
+                MeloXProviderLyricsLoader.invalidateSharedCache()
+            }
+        }
+    }
+    withdrawMessage?.let { text ->
+        Text(
+            text,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f),
+        )
+    }
     // Group 1: 歌词样式-歌词渲染质量-逐字歌词-普通LRC-点击跳转-长按分享-间奏倒计时-自动跟随-手动滚动恢复-减弱动画
     SettingsGlassGroup {
         MeloXSettingsDropdown(

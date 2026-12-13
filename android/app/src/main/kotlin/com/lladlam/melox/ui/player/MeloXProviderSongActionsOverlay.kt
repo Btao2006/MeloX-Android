@@ -336,6 +336,7 @@ internal fun MeloXProviderSongActionsOverlay(
                                 }
                                 if ((actionTrack.durationMs ?: 0L) > 0L) {
                                     ProviderActionItem(stringResource(R.string.player_lyrics_upload), "⤒") {
+                                        haptic(HapticFeedbackType.Confirm)
                                         actionStatus = null
                                         actionError = null
                                         scope.launch {
@@ -361,14 +362,16 @@ internal fun MeloXProviderSongActionsOverlay(
                                                 songId = identity.value,
                                                 document = document,
                                             )
-                                            if (uploaded) {
-                                                actionStatus = context.getString(R.string.player_lyrics_upload_done)
-                                            } else {
-                                                actionError = context.getString(R.string.player_lyrics_upload_failed)
-                                            }
+                                            val feedback = context.getString(
+                                                if (uploaded) R.string.player_lyrics_upload_done
+                                                else R.string.player_lyrics_upload_failed,
+                                            )
+                                            if (uploaded) actionStatus = feedback else actionError = feedback
+                                            toast(context, feedback)
                                         }
                                     }
                                     ProviderActionItem(stringResource(R.string.player_lyrics_report), "⚑") {
+                                        haptic(HapticFeedbackType.Confirm)
                                         actionStatus = null
                                         actionError = null
                                         val ref = MeloXSharedLyrics.refFor(identity.sourceId.value, identity.value)
@@ -377,11 +380,32 @@ internal fun MeloXProviderSongActionsOverlay(
                                         } else {
                                             scope.launch {
                                                 val reported = MeloXSharedLyrics.report(context, ref, "user report")
-                                                if (reported) {
-                                                    actionStatus = context.getString(R.string.player_lyrics_report_done)
-                                                } else {
-                                                    actionError = context.getString(R.string.player_lyrics_report_failed)
-                                                }
+                                                val feedback = context.getString(
+                                                    if (reported) R.string.player_lyrics_report_done
+                                                    else R.string.player_lyrics_report_failed,
+                                                )
+                                                if (reported) actionStatus = feedback else actionError = feedback
+                                                toast(context, feedback)
+                                            }
+                                        }
+                                    }
+                                    ProviderActionItem(stringResource(R.string.player_lyrics_flag_other), "⇄") {
+                                        haptic(HapticFeedbackType.Confirm)
+                                        actionStatus = null
+                                        actionError = null
+                                        val ref = MeloXSharedLyrics.refFor(identity.sourceId.value, identity.value)
+                                        if (ref == null) {
+                                            actionError = context.getString(R.string.player_lyrics_report_not_shared)
+                                        } else {
+                                            scope.launch {
+                                                val flagged = MeloXSharedLyrics.flag(context, ref)
+                                                if (flagged) MeloXProviderLyricsLoader.invalidateSharedCache()
+                                                val feedback = context.getString(
+                                                    if (flagged) R.string.player_lyrics_flag_done
+                                                    else R.string.player_lyrics_flag_failed,
+                                                )
+                                                if (flagged) actionStatus = feedback else actionError = feedback
+                                                toast(context, feedback)
                                             }
                                         }
                                     }
@@ -833,4 +857,9 @@ private fun shareProviderSong(
         context.getString(R.string.player_share_song),
     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     context.startActivity(intent)
+}
+
+/** 菜单里的歌词操作即使面板被关掉也要看得见结果：统一用 Toast。 */
+private fun toast(context: android.content.Context, text: String) {
+    android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
 }

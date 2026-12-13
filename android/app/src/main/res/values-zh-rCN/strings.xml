@@ -10,4 +10,12 @@
     <string name="settings_lyrics_shared_title">已贡献歌词</string>
     <string name="settings_lyrics_shared">共享逐字歌词</string>
     <string name="settings_lyrics_shared_note">本机已贡献 %1$d 首。下载始终开启，上传跟随云控开关。</string>
+    <string name="player_lyrics_flag_other">这版是别的版本</string>
+    <string name="player_lyrics_flag_done">已标记，感谢纠正</string>
+    <string name="player_lyrics_flag_failed">标记失败，稍后再试</string>
+    <string name="settings_lyrics_withdraw">撤回我上传的歌词</string>
+    <string name="settings_lyrics_withdraw_done">已撤回 %1$d 首</string>
+    <string name="settings_lyrics_withdraw_empty">没有可撤回的投稿</string>
+    <string name="settings_lyrics_withdraw_failed">撤回失败，稍后再试</string>
+    <string name="settings_lyrics_quota">每天最多上传 %1$d 首、举报 %2$d 次。</string>
 </resources>

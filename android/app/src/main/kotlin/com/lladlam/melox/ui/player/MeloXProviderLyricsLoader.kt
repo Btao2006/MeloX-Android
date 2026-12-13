@@ -138,6 +138,14 @@ internal object MeloXProviderLyricsLoader {
             size > MaxCachedDocuments
     }
 
+    /** 投稿被撤回 / 版本被下架后，本机内存缓存必须失效，否则会继续显示旧歌词。 */
+    fun invalidateSharedCache() {
+        synchronized(lock) {
+            cache.clear()
+            inFlight.clear()
+        }
+    }
+
     private fun cached(key: String): LyricsDocument? = synchronized(lock) { cache[key] }
 
     private fun remember(key: String, document: LyricsDocument): LyricsDocument = synchronized(lock) {

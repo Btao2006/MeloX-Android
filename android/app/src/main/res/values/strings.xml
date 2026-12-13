@@ -1706,4 +1706,12 @@
     <string name="settings_accent_default">Restore default</string>
     <string name="settings_accent_apply">Apply</string>
     <string name="library_locate_playing">Locate playing</string>
+    <string name="player_lyrics_flag_other">This is a different version</string>
+    <string name="player_lyrics_flag_done">Marked, thanks</string>
+    <string name="player_lyrics_flag_failed">Could not send the mark</string>
+    <string name="settings_lyrics_withdraw">Withdraw my lyrics uploads</string>
+    <string name="settings_lyrics_withdraw_done">Withdrawn %1$d tracks</string>
+    <string name="settings_lyrics_withdraw_empty">Nothing to withdraw</string>
+    <string name="settings_lyrics_withdraw_failed">Withdraw failed, try again later</string>
+    <string name="settings_lyrics_quota">Up to %1$d uploads and %2$d reports per day.</string>
 </resources>

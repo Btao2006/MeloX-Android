@@ -446,6 +446,7 @@ fun MeloXSongActionsOverlay(
                                         }
                                     },
                                     MeloXMoreAction(stringResource(R.string.player_lyrics_upload), MeloXSymbol.ArrowUp) {
+                                        haptic(HapticFeedbackType.Confirm)
                                         if (!busy) {
                                             busy = true
                                             scope.launch {
@@ -471,14 +472,17 @@ fun MeloXSongActionsOverlay(
                                                     songId = identity.value,
                                                     document = document,
                                                 )
-                                                message = context.getString(
+                                                val feedback = context.getString(
                                                     if (uploaded) R.string.player_lyrics_upload_done else R.string.player_lyrics_upload_failed,
                                                 )
+                                                message = feedback
+                                                toast(context, feedback)
                                                 busy = false
                                             }
                                         }
                                     },
                                     MeloXMoreAction(stringResource(R.string.player_lyrics_report), MeloXSymbol.Info) {
+                                        haptic(HapticFeedbackType.Confirm)
                                         val identity = MusicResourceId(MusicSource.Netease, song.id.toString())
                                         val ref = MeloXSharedLyrics.refFor(identity.sourceId.value, identity.value)
                                         if (ref == null) {
@@ -487,9 +491,31 @@ fun MeloXSongActionsOverlay(
                                             busy = true
                                             scope.launch {
                                                 val reported = MeloXSharedLyrics.report(context, ref, "user report")
-                                                message = context.getString(
+                                                val feedback = context.getString(
                                                     if (reported) R.string.player_lyrics_report_done else R.string.player_lyrics_report_failed,
                                                 )
+                                                message = feedback
+                                                toast(context, feedback)
+                                                busy = false
+                                            }
+                                        }
+                                    },
+                                    MeloXMoreAction(stringResource(R.string.player_lyrics_flag_other), MeloXSymbol.Refresh) {
+                                        haptic(HapticFeedbackType.Confirm)
+                                        val identity = MusicResourceId(MusicSource.Netease, song.id.toString())
+                                        val ref = MeloXSharedLyrics.refFor(identity.sourceId.value, identity.value)
+                                        if (ref == null) {
+                                            message = context.getString(R.string.player_lyrics_report_not_shared)
+                                        } else if (!busy) {
+                                            busy = true
+                                            scope.launch {
+                                                val flagged = MeloXSharedLyrics.flag(context, ref)
+                                                if (flagged) MeloXProviderLyricsLoader.invalidateSharedCache()
+                                                val feedback = context.getString(
+                                                    if (flagged) R.string.player_lyrics_flag_done else R.string.player_lyrics_flag_failed,
+                                                )
+                                                message = feedback
+                                                toast(context, feedback)
                                                 busy = false
                                             }
                                         }
@@ -1056,4 +1082,9 @@ private fun shareListenTogether(context: Context, songId: Long, room: MeloXListe
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }
+}
+
+/** 歌词相关操作的统一反馈：菜单关闭后也要看得见。 */
+private fun toast(context: android.content.Context, text: String) {
+    android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
 }
