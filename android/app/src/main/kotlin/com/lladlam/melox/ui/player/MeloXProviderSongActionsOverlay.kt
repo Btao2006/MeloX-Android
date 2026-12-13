@@ -173,6 +173,7 @@ internal fun MeloXProviderSongActionsOverlay(
     var newPlaylistName by androidx.compose.runtime.saveable.rememberSaveable(identity, visible) { mutableStateOf("") }
     var playlistsLoading by remember(identity, provider) { mutableStateOf(false) }
     var playlistWriteWorking by remember(identity, provider) { mutableStateOf(false) }
+    var confirmLyricsUpload by remember(identity) { mutableStateOf(false) }
     var actionStatus by remember(identity) { mutableStateOf<String?>(null) }
     var actionError by remember(identity) { mutableStateOf<String?>(null) }
     var recognitionWorking by remember(identity) { mutableStateOf(false) }
@@ -180,6 +181,42 @@ internal fun MeloXProviderSongActionsOverlay(
     if (nativeFavoriteOpen && provider is com.lladlam.melox.core.plugin.PluginMusicProvider && favoriteCapability != null) {
         com.lladlam.melox.ui.search.PluginFavoriteDialog(provider, actionTrack) { nativeFavoriteOpen = false }
     }
+    // 投稿前先确认（共享库是公开的）；确认后再解析并上传。
+    fun uploadCurrentLyrics() {
+        haptic(HapticFeedbackType.Confirm)
+        actionStatus = null
+        actionError = null
+        scope.launch {
+            val duration = actionTrack.durationMs ?: 0L
+            val document = runCatching {
+                MeloXProviderLyricsLoader.load(
+                    context = context,
+                    mediaId = com.lladlam.melox.playback.PlaybackTrackIdentity.encode(identity),
+                    title = actionTrack.title,
+                    artist = actionTrack.artistText,
+                    album = actionTrack.album?.name.orEmpty(),
+                    artworkUrl = actionTrack.artworkUrl,
+                    durationMs = duration,
+                )
+            }.getOrNull()
+            val uploaded = document != null && MeloXSharedLyrics.upload(
+                context = context,
+                title = actionTrack.title,
+                artist = actionTrack.artistText,
+                album = actionTrack.album?.name.orEmpty(),
+                durationMs = duration,
+                platform = identity.sourceId.value,
+                songId = identity.value,
+                document = document,
+            )
+            val feedback = context.getString(
+                if (uploaded) R.string.player_lyrics_upload_done else R.string.player_lyrics_upload_failed,
+            )
+            if (uploaded) actionStatus = feedback else actionError = feedback
+            toast(context, feedback)
+        }
+    }
+
     val downloaded = downloadStore.isDownloaded(identity)
     val downloading = downloadStore.isDownloading(identity)
     val bilibiliOffsetState = if (identity.sourceId.builtIn == MusicSource.Bilibili || identity.sourceId.builtIn == null) {
@@ -337,38 +374,7 @@ internal fun MeloXProviderSongActionsOverlay(
                                 if ((actionTrack.durationMs ?: 0L) > 0L) {
                                     ProviderActionItem(stringResource(R.string.player_lyrics_upload), "⤒") {
                                         haptic(HapticFeedbackType.Confirm)
-                                        actionStatus = null
-                                        actionError = null
-                                        scope.launch {
-                                            val duration = actionTrack.durationMs ?: 0L
-                                            val document = runCatching {
-                                                MeloXProviderLyricsLoader.load(
-                                                    context = context,
-                                                    mediaId = com.lladlam.melox.playback.PlaybackTrackIdentity.encode(identity),
-                                                    title = actionTrack.title,
-                                                    artist = actionTrack.artistText,
-                                                    album = actionTrack.album?.name.orEmpty(),
-                                                    artworkUrl = actionTrack.artworkUrl,
-                                                    durationMs = duration,
-                                                )
-                                            }.getOrNull()
-                                            val uploaded = document != null && MeloXSharedLyrics.upload(
-                                                context = context,
-                                                title = actionTrack.title,
-                                                artist = actionTrack.artistText,
-                                                album = actionTrack.album?.name.orEmpty(),
-                                                durationMs = duration,
-                                                platform = identity.sourceId.value,
-                                                songId = identity.value,
-                                                document = document,
-                                            )
-                                            val feedback = context.getString(
-                                                if (uploaded) R.string.player_lyrics_upload_done
-                                                else R.string.player_lyrics_upload_failed,
-                                            )
-                                            if (uploaded) actionStatus = feedback else actionError = feedback
-                                            toast(context, feedback)
-                                        }
+                                        confirmLyricsUpload = true
                                     }
                                     ProviderActionItem(stringResource(R.string.player_lyrics_report), "⚑") {
                                         haptic(HapticFeedbackType.Confirm)
@@ -409,6 +415,15 @@ internal fun MeloXProviderSongActionsOverlay(
                                             }
                                         }
                                     }
+                                    MeloXShareLyricsConfirmDialog(
+                                        visible = confirmLyricsUpload,
+                                        trackTitle = actionTrack.title,
+                                        onDismiss = { confirmLyricsUpload = false },
+                                        onConfirm = {
+                                            confirmLyricsUpload = false
+                                            uploadCurrentLyrics()
+                                        },
+                                    )
                                 }
                                 if (favoriteCapability != null || unifiedFavoritesEnabled) {
                                     if (provider is com.lladlam.melox.core.plugin.PluginMusicProvider) {

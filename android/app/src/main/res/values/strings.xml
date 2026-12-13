@@ -1714,4 +1714,10 @@
     <string name="settings_lyrics_withdraw_empty">Nothing to withdraw</string>
     <string name="settings_lyrics_withdraw_failed">Withdraw failed, try again later</string>
     <string name="settings_lyrics_quota">Up to %1$d uploads and %2$d reports per day.</string>
+    <string name="share_lyrics_confirm_title">Upload this lyric version?</string>
+    <string name="share_lyrics_confirm_body">The word-by-word timing is uploaded anonymously to the shared library so other listeners get synced lyrics directly. No account information is sent, and you can withdraw it any time in Settings.</string>
+    <string name="share_lyrics_confirm_ok">Upload</string>
+    <string name="share_lyrics_confirm_cancel">Cancel</string>
+    <string name="settings_lyrics_prefer_cloud">Prefer shared lyrics</string>
+    <string name="settings_lyrics_prefer_cloud_note">When on, a matching shared document is used even if the provider already returns word timing. When off, shared lyrics only replace a lower-quality document.</string>
 </resources>

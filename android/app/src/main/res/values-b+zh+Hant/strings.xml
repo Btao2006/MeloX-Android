@@ -18,4 +18,10 @@
     <string name="settings_lyrics_withdraw_empty">沒有可撤回的投稿</string>
     <string name="settings_lyrics_withdraw_failed">撤回失敗，稍後再試</string>
     <string name="settings_lyrics_quota">每天最多上傳 %1$d 首、檢舉 %2$d 次。</string>
+    <string name="share_lyrics_confirm_title">上傳這版歌詞？</string>
+    <string name="share_lyrics_confirm_body">這份逐字時間軸會匿名上傳到共享庫，讓其他人直接拿到同步歌詞。不會攜帶任何帳號資訊，隨時可以在設定裡撤回。</string>
+    <string name="share_lyrics_confirm_ok">上傳</string>
+    <string name="share_lyrics_confirm_cancel">取消</string>
+    <string name="settings_lyrics_prefer_cloud">優先使用共享逐字歌詞</string>
+    <string name="settings_lyrics_prefer_cloud_note">開啟後，只要雲端有這首歌就優先使用（即使音源本身也回傳了逐字）；關閉時只在雲端品質更高時才替換。</string>
 </resources>

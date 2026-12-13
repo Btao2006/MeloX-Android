@@ -168,11 +168,49 @@ fun MeloXSongActionsOverlay(
     val ops = remember(app) { NeteaseMusicOperationsClient(cookieProvider = cookieProvider) }
     val social = remember(app) { NeteaseSocialExtrasClient(cookieProvider = cookieProvider) }
     val account = remember(app) { NeteaseSearchClient(cookieProvider = cookieProvider) }
+
     val downloads = remember(app) { MeloXDownloadStore.get(app) }
 
     var page by rememberSaveable(song.id, visible) { mutableStateOf(SongActionPage.Main) }
+    var confirmLyricsUpload by remember(song.id, visible) { mutableStateOf(false) }
     var busy by remember(song.id, visible) { mutableStateOf(false) }
     var message by remember(song.id, visible) { mutableStateOf<String?>(null) }
+
+    fun uploadCurrentLyrics() {
+        haptic(HapticFeedbackType.Confirm)
+        if (busy) return
+        busy = true
+        scope.launch {
+            val identity = MusicResourceId(MusicSource.Netease, song.id.toString())
+            val document = runCatching {
+                MeloXProviderLyricsLoader.load(
+                    context = context,
+                    mediaId = PlaybackTrackIdentity.encode(identity),
+                    title = song.name,
+                    artist = song.artists,
+                    album = song.album,
+                    artworkUrl = song.artworkUrl,
+                    durationMs = song.durationMs,
+                )
+            }.getOrNull()
+            val uploaded = document != null && MeloXSharedLyrics.upload(
+                context = context,
+                title = song.name,
+                artist = song.artists,
+                album = song.album,
+                durationMs = song.durationMs,
+                platform = identity.sourceId.value,
+                songId = identity.value,
+                document = document,
+            )
+            val feedback = context.getString(
+                if (uploaded) R.string.player_lyrics_upload_done else R.string.player_lyrics_upload_failed,
+            )
+            message = feedback
+            toast(context, feedback)
+            busy = false
+        }
+    }
     var liked by remember(song.id, visible) { mutableStateOf<Boolean?>(null) }
     var writablePlaylists by remember(song.id, visible) { mutableStateOf<List<NeteasePlaylistSummary>>(emptyList()) }
     var newPlaylistName by rememberSaveable(song.id, visible) { mutableStateOf("") }
@@ -447,39 +485,7 @@ fun MeloXSongActionsOverlay(
                                     },
                                     MeloXMoreAction(stringResource(R.string.player_lyrics_upload), MeloXSymbol.ArrowUp) {
                                         haptic(HapticFeedbackType.Confirm)
-                                        if (!busy) {
-                                            busy = true
-                                            scope.launch {
-                                                val identity = MusicResourceId(MusicSource.Netease, song.id.toString())
-                                                val document = runCatching {
-                                                    MeloXProviderLyricsLoader.load(
-                                                        context = context,
-                                                        mediaId = PlaybackTrackIdentity.encode(identity),
-                                                        title = song.name,
-                                                        artist = song.artists,
-                                                        album = song.album,
-                                                        artworkUrl = song.artworkUrl,
-                                                        durationMs = song.durationMs,
-                                                    )
-                                                }.getOrNull()
-                                                val uploaded = document != null && MeloXSharedLyrics.upload(
-                                                    context = context,
-                                                    title = song.name,
-                                                    artist = song.artists,
-                                                    album = song.album,
-                                                    durationMs = song.durationMs,
-                                                    platform = identity.sourceId.value,
-                                                    songId = identity.value,
-                                                    document = document,
-                                                )
-                                                val feedback = context.getString(
-                                                    if (uploaded) R.string.player_lyrics_upload_done else R.string.player_lyrics_upload_failed,
-                                                )
-                                                message = feedback
-                                                toast(context, feedback)
-                                                busy = false
-                                            }
-                                        }
+                                        confirmLyricsUpload = true
                                     },
                                     MeloXMoreAction(stringResource(R.string.player_lyrics_report), MeloXSymbol.Info) {
                                         haptic(HapticFeedbackType.Confirm)
@@ -601,6 +607,15 @@ fun MeloXSongActionsOverlay(
                                 if (song.artists.isNotBlank() && onNavigateSearch != null) {
                                     ActionItem(stringResource(R.string.player_go_artist, song.artists), "♬") { onDismiss(); onNavigateSearch(song.artists.substringBefore(" / "), MeloXSearchKind.Artists) }
                                 }
+                                MeloXShareLyricsConfirmDialog(
+                                    visible = confirmLyricsUpload,
+                                    trackTitle = song.name,
+                                    onDismiss = { confirmLyricsUpload = false },
+                                    onConfirm = {
+                                        confirmLyricsUpload = false
+                                        uploadCurrentLyrics()
+                                    },
+                                )
                                 MeloXIosGroupedList(surfaceColor = if (playbackState != null) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerHigh) {
                                     actions.forEachIndexed { index, action ->
                                         Column {

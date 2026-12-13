@@ -2175,6 +2175,14 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
         fontSize = 12.sp,
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = .46f),
     )
+    SettingsToggleRow(
+        context,
+        stringResource(R.string.settings_lyrics_prefer_cloud),
+        "shared_lyrics_prefer_cloud",
+        false,
+        stringResource(R.string.settings_lyrics_prefer_cloud_note),
+        grouped = true,
+    )
     SettingsActionButton(stringResource(R.string.settings_lyrics_withdraw)) {
         withdrawScope.launch {
             val count = MeloXSharedLyrics.withdraw(context)

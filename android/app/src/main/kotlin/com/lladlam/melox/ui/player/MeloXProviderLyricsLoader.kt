@@ -885,7 +885,12 @@ internal object MeloXProviderLyricsLoader {
                 Log.d("MeloXSharedLyrics", "shared upgrade discarded lines=${cloud.lines.size} currentLines=${latest.lines.size}")
                 return@launch
             }
-            if (latest.lines.isNotEmpty() && lyricQualityScore(cloud) <= lyricQualityScore(latest)) {
+            // 「优先使用共享逐字」开启时，只要云端有这首歌就用它（除非本地已经是共享库版本）；
+            // 关闭时维持原策略：只有质量更高才替换。
+            val preferCloud = runCatching {
+                MeloXSettingsPreferences.boolean(appContext, "shared_lyrics_prefer_cloud", false)
+            }.getOrDefault(false)
+            if (!preferCloud && latest.lines.isNotEmpty() && lyricQualityScore(cloud) <= lyricQualityScore(latest)) {
                 Log.d("MeloXSharedLyrics", "shared upgrade not better, keep current")
                 return@launch
             }
