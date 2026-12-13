@@ -69,6 +69,32 @@ jobs:
             --out dist/latest.json
           cat dist/latest.json
 
+      - name: Verify APK signatures
+        env:
+          # 期望的签名证书 SHA-256（CN=MeloX）。可以放在仓库 Secret 里覆盖。
+          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          EXPECTED="${EXPECTED_CERT_SHA256:-dfcca9865b87a402d341985a48eb132bd8679dfa6d9d502f365dd16210a5ebe9}"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(ls "$SDK"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "build-tools 缺失，安装中…"
+            yes | sdkmanager --install "build-tools;34.0.0" >/dev/null
+            APKSIGNER="$(ls "$SDK"/build-tools/*/apksigner | sort -V | tail -1)"
+          fi
+          echo "apksigner: $APKSIGNER"
+          for apk in dist/*.apk; do
+            echo "· $apk"
+            OUT="$("$APKSIGNER" verify --print-certs "$apk" 2>&1)"
+            echo "$OUT" | sed -n '1,6p'
+            "$APKSIGNER" verify "$apk" >/dev/null 2>&1 \
+              || { echo "::error file=$apk::apksigner verify 失败（签名损坏或未签名）"; exit 1; }
+            echo "$OUT" | grep -qi "certificate SHA-256 digest: $EXPECTED" \
+              || { echo "::error file=$apk::签名证书不匹配，期望 $EXPECTED"; exit 1; }
+          done
+          echo "✅ 全部 APK 签名校验通过"
+
       - name: Upload to bucket
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
