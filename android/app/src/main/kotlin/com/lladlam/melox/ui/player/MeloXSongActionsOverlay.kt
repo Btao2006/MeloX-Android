@@ -198,7 +198,7 @@ fun MeloXSongActionsOverlay(
             val reason = when {
                 document == null -> R.string.player_lyrics_upload_failed
                 document.source == com.lladlam.melox.core.lyrics.LyricSource.Shared -> R.string.player_lyrics_already_shared
-                !document.isShareable() -> R.string.player_lyrics_upload_line_only
+                !document.isShareable() -> R.string.player_lyrics_upload_too_short
                 else -> null
             }
             if (reason != null) {

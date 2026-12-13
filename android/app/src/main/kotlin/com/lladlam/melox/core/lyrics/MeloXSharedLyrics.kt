@@ -150,10 +150,9 @@ object MeloXSharedLyrics {
         language: String? = null,
     ): Boolean {
         if (document.source == LyricSource.Shared) return false
-        if (document.quality != LyricQuality.WordSynchronized && document.quality != LyricQuality.Authored) return false
+        val shareable = document.isShareable()
+        if (!shareable) return false
         val lines = document.lines.filter { it.text.isNotBlank() }
-        if (lines.size < 4) return false
-        if (lines.count { it.syllables.isNotEmpty() } * 2 < lines.size) return false
         if (!MeloXNetworkAvailability.isOnline(context)) return false
         if (!uploadAllowed(context)) return false
 
@@ -169,8 +168,15 @@ object MeloXSharedLyrics {
                 .put("album", album)
                 .put("durationMs", durationMs)
                 .put("language", language ?: "")
-                .put("quality", if (document.quality == LyricQuality.Authored) "authored" else "word")
-                .put("lines", encodeLines(lines))
+                .put(
+                    "quality",
+                    when (document.quality) {
+                        LyricQuality.Authored -> "authored"
+                        LyricQuality.LineSynchronized -> "line"
+                        else -> "word"
+                    },
+                )
+                .put("lines", encodeLines(lines, dropSyllables = document.quality == LyricQuality.LineSynchronized))
                 .toString()
         }.getOrNull() ?: return false
 
@@ -294,14 +300,14 @@ object MeloXSharedLyrics {
 
     /* ───────────────────────── 序列化 ───────────────────────── */
 
-    private fun encodeLines(lines: List<LyricLine>): JSONArray {
+    private fun encodeLines(lines: List<LyricLine>, dropSyllables: Boolean = false): JSONArray {
         val array = JSONArray()
         for (line in lines) {
             val item = JSONObject()
                 .put("t", line.timeMs)
                 .put("text", line.text)
             line.durationMs?.let { item.put("d", it) }
-            if (line.syllables.isNotEmpty()) {
+            if (!dropSyllables && line.syllables.isNotEmpty()) {
                 val syllables = JSONArray()
                 for (syllable in line.syllables) {
                     syllables.put(
@@ -353,6 +359,7 @@ object MeloXSharedLyrics {
         if (lines.isEmpty()) return LyricsDocument(emptyList())
         val quality = when (json.optString("quality")) {
             "authored" -> LyricQuality.Authored
+            "line" -> LyricQuality.LineSynchronized
             else -> LyricQuality.WordSynchronized
         }
         return LyricsDocument(
@@ -403,8 +410,13 @@ object MeloXSharedLyrics {
  * `quality` 正是区分这一点的地方——合成不会把 LineSynchronized 升级成 WordSynchronized。
  */
 internal fun LyricsDocument.isShareable(): Boolean {
-    if (quality != LyricQuality.WordSynchronized && quality != LyricQuality.Authored) return false
     val voiced = lines.filter { it.text.isNotBlank() }
     if (voiced.size < 4) return false
-    return voiced.count { it.syllables.isNotEmpty() } * 2 >= voiced.size
+    return when (quality) {
+        LyricQuality.Authored, LyricQuality.WordSynchronized ->
+            voiced.count { it.syllables.isNotEmpty() } * 2 >= voiced.size
+        // 逐行歌词（LRC）：没有音节，但对别人仍然有用，服务端会把它排在逐字版本之后。
+        LyricQuality.LineSynchronized -> voiced.count { it.syllables.isNotEmpty() } * 2 < voiced.size
+        else -> false
+    }
 }
