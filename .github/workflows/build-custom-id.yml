@@ -127,6 +127,9 @@ jobs:
           test "${#apks[@]}" -gt 0 || { echo "::error::No release APK found"; exit 1; }
 
           apk_names=()
+          version_name=""
+          version_code=""
+          ver_tag=""
           for apk in "${apks[@]}"; do
             base=$(basename "$apk")
             echo "=== Verifying $base ==="
@@ -138,13 +141,29 @@ jobs:
               exit 1
             }
 
+            if [ -z "$version_name" ]; then
+              version_name=$(printf '%s' "$pkg_line" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+              version_code=$(printf '%s' "$pkg_line" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")
+              safe_ver=$(printf '%s' "$version_name" | tr ' /' '--' | sed 's/[^A-Za-z0-9._+-]//g')
+              if [ -n "$safe_ver" ]; then
+                case "$safe_ver" in
+                  v*|V*) ver_tag="$safe_ver" ;;
+                  *) ver_tag="v${safe_ver}" ;;
+                esac
+              fi
+            fi
+
             abi="universal"
             if [[ "$base" == *arm64-v8a* ]]; then
               abi="arm64-v8a"
             elif [[ "$base" == *armeabi-v7a* ]]; then
               abi="armeabi-v7a"
             fi
-            out_name="MeloX-${TARGET_PACKAGE}-${abi}-${short}.apk"
+            if [ -n "$ver_tag" ]; then
+              out_name="MeloX-${ver_tag}-${TARGET_PACKAGE}-${abi}-${short}.apk"
+            else
+              out_name="MeloX-${TARGET_PACKAGE}-${abi}-${short}.apk"
+            fi
             cp "$apk" "dist/${out_name}"
             apk_names+=("$out_name")
           done
@@ -156,6 +175,9 @@ jobs:
             echo "build_date=${build_date}"
             echo "tag_date=${tag_date}"
             echo "apk_names=$(IFS=', '; echo "${apk_names[*]}")"
+            echo "version_name=${version_name}"
+            echo "version_code=${version_code}"
+            echo "ver_tag=${ver_tag}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload APK artifact
@@ -175,15 +197,22 @@ jobs:
           BUILD_DATE: ${{ steps.apk.outputs.build_date }}
           TAG_DATE: ${{ steps.apk.outputs.tag_date }}
           APK_NAMES: ${{ steps.apk.outputs.apk_names }}
+          VERSION_NAME: ${{ steps.apk.outputs.version_name }}
+          VERSION_CODE: ${{ steps.apk.outputs.version_code }}
+          VER_TAG: ${{ steps.apk.outputs.ver_tag }}
         run: |
           set -euo pipefail
           tag="custom-r${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
           if gh release view "$tag" >/dev/null 2>&1 || gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
             tag="custom-${TAG_DATE}-r${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ID}-${SHORT_SHA}"
           fi
-          title="MeloX Custom #${GITHUB_RUN_NUMBER} (${BUILD_DATE} · ${SHORT_SHA})"
-          notes=$(printf -- '- **applicationId**: `%s`\n- **Commit**: `%s`\n- **APK**: `%s`\n- **Trigger**: `%s` (run #%s)\n' \
-            "$TARGET_PACKAGE" "$FULL_SHA" "$APK_NAMES" "$GITHUB_EVENT_NAME" "$GITHUB_RUN_NUMBER")
+          if [ -n "$VER_TAG" ]; then
+            title="MeloX ${VER_TAG} (#${GITHUB_RUN_NUMBER} · ${BUILD_DATE} · ${SHORT_SHA})"
+          else
+            title="MeloX Custom #${GITHUB_RUN_NUMBER} (${BUILD_DATE} · ${SHORT_SHA})"
+          fi
+          notes=$(printf -- '- **Version**: `%s` (code `%s`)\n- **applicationId**: `%s`\n- **Commit**: `%s`\n- **APK**: `%s`\n- **Trigger**: `%s` (run #%s)\n' \
+            "${VERSION_NAME:-unknown}" "${VERSION_CODE:-unknown}" "$TARGET_PACKAGE" "$FULL_SHA" "$APK_NAMES" "$GITHUB_EVENT_NAME" "$GITHUB_RUN_NUMBER")
           gh release create "$tag" dist/*.apk \
             --target "$FULL_SHA" \
             --title "$title" \
