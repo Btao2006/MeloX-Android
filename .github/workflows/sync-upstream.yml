@@ -1,0 +1,71 @@
+name: Sync Upstream & Build
+
+on:
+  schedule:
+    # Weekly on Monday 04:30 Asia/Shanghai (Sunday 20:30 UTC)
+    - cron: '30 20 * * 0'
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: Force build and publish Release even if already up to date with upstream
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Sync fork with upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      updated: ${{ steps.sync.outputs.updated }}
+      new_sha: ${{ steps.sync.outputs.new_sha }}
+    steps:
+      - name: Merge upstream into main
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: main
+        run: |
+          set -euo pipefail
+          before_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${BRANCH}" --jq '.sha')
+          echo "Before sync SHA: ${before_sha}"
+
+          resp_file="$RUNNER_TEMP/merge-upstream.json"
+          err_file="$RUNNER_TEMP/merge-upstream.err"
+          set +e
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/merge-upstream" -f branch="${BRANCH}" >"$resp_file" 2>"$err_file"
+          rc=$?
+          set -e
+
+          if [ "$rc" -ne 0 ]; then
+            cat "$err_file" >&2 || true
+            cat "$resp_file" >&2 || true
+            echo "::error::Failed to sync fork automatically (upstream may have modified .github/workflows/ or conflicted). Please click 'Sync fork' on GitHub UI once."
+            exit "$rc"
+          fi
+
+          cat "$resp_file"
+          merge_type=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('merge_type','none'))" "$resp_file")
+          after_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${BRANCH}" --jq '.sha')
+          echo "Merge type: ${merge_type}, After sync SHA: ${after_sha}"
+
+          if [ "$merge_type" != "none" ] && [ "$after_sha" != "$before_sha" ]; then
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "new_sha=${after_sha}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build Custom App ID
+    needs: sync
+    if: ${{ needs.sync.outputs.updated == 'true' || inputs.force_build == true }}
+    uses: ./.github/workflows/build-custom-id.yml
+    with:
+      ref: ${{ needs.sync.outputs.new_sha }}
+      publish_release: true
+    secrets: inherit
