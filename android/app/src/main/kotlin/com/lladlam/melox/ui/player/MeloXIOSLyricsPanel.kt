@@ -126,7 +126,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.lladlam.melox.core.lyrics.LyricAccompaniment
 import com.lladlam.melox.core.lyrics.LyricHighlightStrategy
 import com.lladlam.melox.core.lyrics.LyricLine
-import com.lladlam.melox.core.lyrics.LyricSyllable
 import com.lladlam.melox.core.lyrics.LyricTimelineProcessor
 import com.lladlam.melox.core.lyrics.LyricRomanizationAligner
 import com.lladlam.melox.core.lyrics.LyricsDocument
@@ -2427,15 +2426,7 @@ private fun splitRomanizedSegments(
     val text = line.text
     if (text.isEmpty()) return listOf(MeloXRomanizedSegment(line.copy(romanization = null), emptyList()))
 
-    val syllableRanges = mutableListOf<Triple<LyricSyllable, Int, Int>>()
-    var syllableSearch = 0
-    for (syllable in line.syllables) {
-        if (syllable.text.isEmpty()) continue
-        val found = text.indexOf(syllable.text, syllableSearch)
-        if (found < 0) continue
-        syllableSearch = found + syllable.text.length
-        syllableRanges += Triple(syllable, found, found + syllable.text.length)
-    }
+    val clusters = lyricClusters(line)
     val unitRanges = mutableListOf<Triple<String, Int, Int>>()
     var unitSearch = 0
     for (unit in LyricRomanizationAligner.units(line)) {
@@ -2460,20 +2451,12 @@ private fun splitRomanizedSegments(
         if (end <= start) continue
         val segmentText = text.substring(start, end).trimEnd()
         if (segmentText.isEmpty()) continue
-        val syllables = syllableRanges.mapNotNull { (syllable, from, to) ->
-            val overlapStart = max(start, from)
-            val overlapEnd = min(end, to)
-            if (overlapEnd <= overlapStart) return@mapNotNull null
-            val total = (to - from).coerceAtLeast(1)
-            val duration = (syllable.endTimeMs - syllable.startTimeMs).coerceAtLeast(0L)
-            val localStart = syllable.startTimeMs + duration * (overlapStart - from) / total
-            val localEnd = syllable.startTimeMs + duration * (overlapEnd - from) / total
-            syllable.copy(
-                text = text.substring(overlapStart, overlapEnd),
-                startTimeMs = localStart,
-                endTimeMs = max(localEnd, localStart + 1L),
-            )
-        }
+        val syllables = clusters.filter { it.offset >= start && it.limit <= start + segmentText.length }
+            .groupBy { it.sourceIndex }.values.map { group ->
+                val first = group.first()
+                val last = group.last()
+                first.syllable.copy(text = text.substring(first.offset, last.limit), endTimeMs = last.syllable.endTimeMs)
+            }
         val units = unitRanges.mapNotNull { (reading, from, to) ->
             val overlapStart = max(start, from)
             val overlapEnd = min(end, to)
@@ -2486,9 +2469,10 @@ private fun splitRomanizedSegments(
                 val total = (to - from).coerceAtLeast(1)
                 val ratioStart = (overlapStart - from).toFloat() / total
                 val ratioEnd = (overlapEnd - from).toFloat() / total
-                val left = (ratioStart * reading.length).toInt().coerceIn(0, reading.length)
-                val right = (ratioEnd * reading.length).toInt().coerceIn(left, reading.length)
-                reading.substring(left, right).trim()
+                val edges = lyricBoundaries(reading)
+                val left = (ratioStart * edges.lastIndex).toInt().coerceIn(0, edges.lastIndex)
+                val right = (ratioEnd * edges.lastIndex).toInt().coerceIn(left, edges.lastIndex)
+                reading.substring(edges[left], edges[right]).trim()
             }
             fragment.takeIf(String::isNotBlank)?.let {
                 MeloXRomanizedUnit(
