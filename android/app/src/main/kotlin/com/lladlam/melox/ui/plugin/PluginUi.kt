@@ -61,18 +61,19 @@ internal fun PluginUiEntries(
     compact: Boolean = false,
     entryLabel: String = "扩展",
     groupedRows: Boolean = false,
+    excludedIds: Set<String> = emptySet(),
 ) {
     if (slot.contextType != null && resource == null) return
     val context = LocalContext.current
     val manager = remember(context) { MeloXPlugins.get(context) }
     val states by manager.plugins.collectAsState()
     val selectedOwner = resource?.sourceId ?: owner
-    val entries = remember(states, slot, selectedOwner, filter) {
+    val entries = remember(states, slot, selectedOwner, filter, excludedIds) {
         states.values.filter {
             it.status == PluginManager.Status.Enabled && (selectedOwner == null || it.manifest.sourceId == selectedOwner)
         }.flatMap { state ->
             state.manifest.contributions.filter {
-                it.slot == slot && matches(it, state, filter)
+                it.id !in excludedIds && it.slot == slot && matches(it, state, filter)
             }.map { state to it }
         }.sortedBy { (state, entry) -> state.manifest.name + entry.title }
     }
@@ -121,13 +122,14 @@ internal fun PluginUiEntries(
 }
 
 @Composable
-private fun PluginUiDialog(
+internal fun PluginUiDialog(
     manager: PluginManager,
     sourceId: SourceId,
     initialState: PluginManager.State,
     entry: PluginUiEntry,
     resource: MusicResourceId?,
     initialQuery: String,
+    loginPage: Boolean = false,
     close: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -198,9 +200,11 @@ private fun PluginUiDialog(
         }
     }
     Dialog(onDismissRequest = { if (!working) back() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.padding(16.dp).widthIn(max = 640.dp).fillMaxWidth().heightIn(max = 720.dp), shape = MaterialTheme.shapes.large) {
-            Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(state.manifest.name, style = MaterialTheme.typography.labelMedium)
+        Surface(if (loginPage) Modifier.fillMaxSize() else Modifier.padding(16.dp).widthIn(max = 640.dp).fillMaxWidth().heightIn(max = 720.dp),
+            shape = if (loginPage) androidx.compose.ui.graphics.RectangleShape else MaterialTheme.shapes.large) {
+            Column((if (loginPage) Modifier.safeDrawingPadding().padding(24.dp) else Modifier.padding(16.dp)).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (loginPage) TextButton(onClick = ::back, enabled = !working) { Text("‹ 返回") }
+                else Text(state.manifest.name, style = MaterialTheme.typography.labelMedium)
                 Text(content?.optString("title") ?: entry.title, style = MaterialTheme.typography.titleLarge)
                 message?.let { Text(it) }
                 val page = content
@@ -273,7 +277,7 @@ private fun PluginUiDialog(
                         TextButton(enabled = !working && page.optBoolean("hasMore") && index < 10000, onClick = { content = null; index++ }) { Text("下一页") }
                     }
                 }
-                TextButton(onClick = ::back, enabled = !working) { Text(if (stack.size == 1) "关闭" else "返回") }
+                if (!loginPage) TextButton(onClick = ::back, enabled = !working) { Text(if (stack.size == 1) "关闭" else "返回") }
             }
         }
     }
@@ -343,7 +347,7 @@ private fun PluginUiControl(row: JSONObject, available: Boolean, onLink: (String
             Text(label)
             val data = row.getString("value")
             val matrix = remember(data) { runCatching { QRCodeWriter().encode(data, BarcodeFormat.QR_CODE, 0, 0, mapOf(com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8")) }.getOrNull() }
-            if (matrix != null) Canvas(Modifier.size(180.dp)) {
+            if (matrix != null) Canvas(Modifier.size(280.dp)) {
                 drawRect(Color.White)
                 val unit = size.width / matrix.width
                 for (y in 0 until matrix.height) for (x in 0 until matrix.width) if (matrix[x, y]) {

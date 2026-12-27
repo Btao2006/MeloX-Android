@@ -67,12 +67,13 @@ fun NeteaseLoginScreen(
     onDismiss: () -> Unit,
     onLoggedIn: () -> Unit,
     targetSlot: PlaybackAccountSlot = PlaybackAccountSlot.Main,
+    pluginWeb: (suspend (String) -> Result<Unit>)? = null,
 ) {
     val activityContext = LocalContext.current
     val context = activityContext.applicationContext
     val phoneAuthClient = remember { NeteasePhoneAuthClient() }
     var useWebLogin by remember {
-        mutableStateOf(!MeloXRemoteConfigPolicy.capabilityEnabled(context, "netease_phone_login"))
+        mutableStateOf(pluginWeb != null || !MeloXRemoteConfigPolicy.capabilityEnabled(context, "netease_phone_login"))
     }
     var loginPrepared by remember { mutableStateOf(targetSlot == PlaybackAccountSlot.Main) }
     var webView by remember { mutableStateOf<WebView?>(null) }
@@ -85,7 +86,7 @@ fun NeteaseLoginScreen(
 
     BackHandler(enabled = useWebLogin) {
         val view = webView
-        if (view?.canGoBack() == true) view.goBack() else useWebLogin = false
+        if (view?.canGoBack() == true) view.goBack() else if (pluginWeb != null) onDismiss() else useWebLogin = false
     }
 
     LaunchedEffect(targetSlot, useWebLogin) {
@@ -114,17 +115,17 @@ fun NeteaseLoginScreen(
                 handledCookie = candidate
                 verifying = true
                 verificationError = null
-                val result = session.acceptAuthenticatedCookie(candidate, persist = targetSlot == PlaybackAccountSlot.Main)
+                val result = pluginWeb?.invoke(candidate) ?: session.acceptAuthenticatedCookie(candidate, persist = targetSlot == PlaybackAccountSlot.Main)
                 verifying = false
                 if (result.isSuccess) {
-                    if (targetSlot == PlaybackAccountSlot.Playback) NeteaseSessionStore.writePlaybackCookie(context, candidate)
+                    if (pluginWeb == null && targetSlot == PlaybackAccountSlot.Playback) NeteaseSessionStore.writePlaybackCookie(context, candidate)
                     CookieManager.getInstance().flush()
                     webView?.post(onLoggedIn)
                     return@LaunchedEffect
                 }
                 verificationError = result.exceptionOrNull()?.message
                     ?: activityContext.getString(R.string.account_login_verify_failed)
-                handledCookie = null
+                if (pluginWeb == null) handledCookie = null
             }
             delay(500)
         }
@@ -208,7 +209,7 @@ fun NeteaseLoginScreen(
                     .offset(y = -com.lladlam.melox.ui.glass.MeloXTopBarButtonLift),
             )
             Text(
-                text = stringResource(R.string.account_netease_phone_title),
+                text = if (pluginWeb != null) "网页登录网易云音乐" else stringResource(R.string.account_netease_phone_title),
                 fontSize = 17.sp,
                 color = MaterialTheme.colorScheme.onBackground,
             )

@@ -55,9 +55,10 @@ class PluginAccountVault(context: Context, private val source: SourceId) {
         }
     }
 
-    internal fun linkLegacy(archive: String, policy: PluginAuthentication): Account = synchronized(lock) {
+    internal fun linkLegacy(archive: String, policy: PluginAuthentication, expectedFingerprint: String? = null): Account = synchronized(lock) {
         val legacy = LegacyAccountLink.linkTarget(source, archive, policy) ?: error("PERMISSION_DENIED")
         val grant = LegacyAccountLink.grant(app, source, archive, policy) ?: error("LOGIN_REQUIRED")
+        check(expectedFingerprint == null || expectedFingerprint == grant.fingerprint) { "AUTH_EXPIRED" }
         val existing = accounts().firstOrNull {
             val stored = runCatching { decrypt(it.id) }.getOrNull() ?: return@firstOrNull false
             stored.linkedFingerprint == grant.fingerprint && stored.linkedArchive == archive && stored.policy == policy

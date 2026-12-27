@@ -67,7 +67,8 @@ internal fun PluginMusicServiceControls(
         }
         if (entry.canSelect) {
             if (manifest.usesLan) PluginLanSettings(manifest, manager, busy)
-            PluginUiEntries(PluginUiSlot.PluginDetails, owner = entry.id, groupedRows = true)
+            val consumed = com.lladlam.melox.ui.plugin.SourceLogin(manager, entry.plugin)
+            PluginUiEntries(PluginUiSlot.PluginDetails, owner = entry.id, groupedRows = true, excludedIds = consumed)
             PluginUiEntries(PluginUiSlot.Services, owner = entry.id, groupedRows = true)
             PluginAccounts(entry.plugin, manager)
         }

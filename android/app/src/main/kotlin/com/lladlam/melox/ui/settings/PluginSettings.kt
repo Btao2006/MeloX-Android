@@ -675,7 +675,7 @@ private fun PluginDetailDialog(
                 )
             }
             if (manifest.usesLan) PluginLanSettings(manifest, manager, busy)
-            PluginUiEntries(PluginUiSlot.PluginDetails, owner = manifest.sourceId, compact = true)
+            if (!manifest.isMusicSource) PluginUiEntries(PluginUiSlot.PluginDetails, owner = manifest.sourceId, compact = true)
             plugin.error?.let { error ->
                 MeloXIosListRow(
                     title = "运行状态",
@@ -718,7 +718,8 @@ private fun PluginDetailDialog(
                     style = MeloXGlassButtonStyle.Destructive,
                 ) { Text("卸载插件") }
             }
-            PluginAccounts(plugin, manager)
+            if (!manifest.isMusicSource) PluginAccounts(plugin, manager)
+            else Text("请前往「音乐服务 → 音乐源」使用此音源和管理账号。")
         }
         Row(
             Modifier.fillMaxWidth().padding(top = 12.dp),
