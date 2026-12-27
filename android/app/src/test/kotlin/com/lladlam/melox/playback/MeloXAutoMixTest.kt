@@ -2,6 +2,9 @@ package com.lladlam.melox.playback
 
 import androidx.media3.common.Player
 import com.lladlam.melox.core.diagnostics.AutoMixHistory
+import com.lladlam.melox.core.lyrics.LyricsDocument
+import com.lladlam.melox.core.lyrics.LyricLine
+import com.lladlam.melox.core.lyrics.LyricSyllable
 import kotlin.math.sqrt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -475,10 +478,36 @@ class MeloXAutoMixTest {
         )
     }
 
+    @Test fun lyricBoundsUseWordEndsAndIgnoreUntimedText() {
+        val doc = LyricsDocument(listOf(LyricLine(0, text = " "), LyricLine(1200, 1800, "a",
+            syllables = listOf(LyricSyllable("a", 1200, 3300)))))
+        assertEquals(1200L to 3300L, doc.mixBounds())
+        assertEquals(null, doc.copy(isUnsynchronized = true).mixBounds())
+        assertEquals(null, LyricsDocument(emptyList()).mixBounds())
+    }
+
     @Test fun separateHistoryIsBoundedAndKeepsLatestDecision() {
         repeat(120) { AutoMixHistory.record("test-$it") }
         val lines = AutoMixHistory.snapshot().lines()
         assertEquals(96, lines.size)
         assertTrue(lines.first().endsWith("test-24") && lines.last().endsWith("test-119"))
+    }
+
+    @Test fun accompanimentExtendsMeasuredVoiceRange() {
+        val doc = LyricsDocument(listOf(LyricLine(1000, 500, "a", accompaniment = listOf(
+            com.lladlam.melox.core.lyrics.LyricAccompaniment(800, 2800, "b")))))
+        assertEquals(800L to 3600L, doc.mixBounds())
+    }
+    @Test fun intervalsPreserveWordGapsAndMergeBacking() {
+        val d = LyricsDocument(listOf(LyricLine(0, 9000, "a b", syllables=listOf(
+            LyricSyllable("a", 400, 1100), LyricSyllable("b", 5000, 5800)),
+            accompaniment=listOf(com.lladlam.melox.core.lyrics.LyricAccompaniment(900, 900, "c")))))
+        assertEquals(listOf(400L..1800L, 5000L..5800L), d.mixIntervals())
+    }
+
+    @Test fun ignoreCreditsButKeepRealZeroTimeLine() {
+        val d=LyricsDocument(listOf(LyricLine(0,5000,"纯音乐，请欣赏"), LyricLine(5000,400,"作曲：A")))
+        assertTrue(d.mixIntervals().isEmpty())
+        assertEquals(0L to 5000L,LyricsDocument(listOf(LyricLine(0,5000,"A"))).mixBounds())
     }
 }
