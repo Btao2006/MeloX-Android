@@ -940,7 +940,7 @@
     <string name="settings_legal_third_party">サードパーティ音楽ソースの規約</string>
     <string name="settings_legal_remote_toggle">リモート互換設定を許可</string>
     <string name="settings_legal_remote_note">オンにすると、アプリが前面に来るたび、使い続けている間は 2 時間ごとに確認します。オフにすると、リモート設定の取得と適用を止めます。</string>
-    <string name="settings_legal_remote_footer">音楽ソースとその機能だけを制御します。オンにすると、アプリが前面に来るたび、前面にある間は 2 時間ごとに確認します。</string>
+    <string name="settings_legal_remote_footer">音楽ソースの互換性を管理し、季節の起動画面を自動でダウンロードして表示します。オンにすると、アプリが前面に来るたび、前面にある間は 2 時間ごとに確認します。</string>
     <string name="settings_privacy_data_title">デバイス上のデータとモデル</string>
     <string name="settings_privacy_data_body">MeloX は再生履歴、お気に入り、おすすめモデル、アカウント資格情報をアップロードしません。ルールベースのおすすめに個人向けの同意は不要です。軽量モデルは、明示的に同意したあとだけ、このデバイスの再生状況を読みます。</string>
     <string name="settings_privacy_algorithm">デバイス上のモデル</string>

@@ -1095,7 +1095,7 @@
     <string name="settings_legal_third_party">Third-party music source terms</string>
     <string name="settings_legal_remote_toggle">Allow remote compatibility config</string>
     <string name="settings_legal_remote_note">When on, MeloX checks each time the app comes to the foreground and every two hours while you keep using it. When off, it stops requesting and applying remote config.</string>
-    <string name="settings_legal_remote_footer">This only controls music sources and their features. When on, MeloX checks each time the app comes to the foreground and every two hours while it stays in the foreground.</string>
+    <string name="settings_legal_remote_footer">Manages music source compatibility and automatically downloads and displays holiday splash images. When on, MeloX checks each time the app comes to the foreground and every two hours while it stays in the foreground.</string>
     <string name="settings_privacy_data_title">On-device data and models</string>
     <string name="settings_privacy_data_body">MeloX does not upload play history, favorites, recommendation models, or account credentials. Rule-based recommendations don\'t need personalization consent. The lightweight model reads on-device listening only after you explicitly agree.</string>
     <string name="settings_privacy_algorithm">On-device models</string>
@@ -1934,7 +1934,7 @@
     <string name="onboarding_ui_cloud">Cloud control</string>
     <string name="onboarding_ui_enable">Agree and enable</string>
     <string name="onboarding_ui_skip">Not now</string>
-    <string name="onboarding_ui_body">Cloud control manages only music sources and related compatibility features. MeloX checks signed settings each time you open or return to the app and every two hours while it stays open. Enabling it means you accept the cloud control privacy policy. Other features work without it. You can change this choice in Settings.</string>
+    <string name="onboarding_ui_body">Cloud control manages music source compatibility and automatically downloads and displays holiday splash images. MeloX checks signed settings each time you open or return to the app and every two hours while it stays open. Enabling it means you accept the cloud control privacy policy. Other features work without it. You can change this choice in Settings.</string>
     <string name="onboarding_ui_look">Choose a style</string>
     <string name="onboarding_ui_later">Change this anytime in Settings › Appearance.</string>
     <string name="onboarding_ui_start_hint">Choose a preview to get started</string>

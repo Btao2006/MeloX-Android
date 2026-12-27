@@ -946,7 +946,7 @@
     <string name="settings_legal_third_party">第三方音樂來源使用條款</string>
     <string name="settings_legal_remote_toggle">允許遠端相容性設定</string>
     <string name="settings_legal_remote_note">開啟後，每次 App 回到前景都會檢查，持續使用期間每兩小時再檢查一次；關閉後停止要求與套用遠端設定。</string>
-    <string name="settings_legal_remote_footer">僅用於控制音樂來源及其功能。開啟後，每次 App 回到前景都會檢查，前景持續執行期間每兩小時再檢查一次。</string>
+    <string name="settings_legal_remote_footer">用於管理音樂來源相容性及自動下載、顯示節日啟動畫面。開啟後，每次 App 回到前景都會檢查，前景持續執行期間每兩小時再檢查一次。</string>
     <string name="settings_privacy_data_title">本機資料與演算法</string>
     <string name="settings_privacy_data_body">MeloX 不會上傳播放紀錄、收藏、推薦模型或帳號憑證。規則推薦不需要個人化同意；輕量模型只在你明確同意後讀取本機收聽行為。</string>
     <string name="settings_privacy_algorithm">本機演算法模式</string>
@@ -1753,7 +1753,7 @@
     <string name="onboarding_ui_cloud">雲端控制</string>
     <string name="onboarding_ui_enable">同意並啟用</string>
     <string name="onboarding_ui_skip">暫不啟用</string>
-    <string name="onboarding_ui_body">雲端控制僅用於音樂來源和相關相容功能。啟用後，MeloX 會在每次進入前景時及持續在前景期間每兩小時檢查一次簽署設定。啟用即表示同意雲端控制隱私權政策。暫不啟用仍可使用其他功能。你可以隨時在設定中變更選擇。</string>
+    <string name="onboarding_ui_body">雲端控制用於管理音樂來源相容性，也會自動下載並依日期顯示節日啟動畫面。啟用後，MeloX 會在每次進入前景時及持續在前景期間每兩小時檢查一次簽署設定。啟用即表示同意雲端控制隱私權政策。暫不啟用仍可使用其他功能。你可以隨時在設定中變更選擇。</string>
     <string name="onboarding_ui_look">選擇外觀</string>
     <string name="onboarding_ui_later">之後可在「設定 › 外觀」中修改</string>
     <string name="onboarding_ui_start_hint">點選預覽即可開始使用</string>

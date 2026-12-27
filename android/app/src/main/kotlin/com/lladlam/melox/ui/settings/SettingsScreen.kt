@@ -4759,6 +4759,8 @@ private fun RemoteConfigSettings() {
     Spacer(Modifier.height(12.dp))
     SettingsGlassGroup {
         RemoteConfigStatusLine(stringResource(R.string.settings_remote_version), status.config.configVersion.toString())
+        val coverState by com.lladlam.melox.core.remoteconfig.SeasonalCovers.status.collectAsState()
+        RemoteConfigStatusLine("节日开屏", if (consentEnabled) coverState else "云控未授权")
         RemoteConfigStatusLine(
             stringResource(R.string.settings_remote_access),
             githubRouting.effectiveRoute()?.takeIf { githubRouting.selectedSource() == MeloXGitHubSource.Auto }

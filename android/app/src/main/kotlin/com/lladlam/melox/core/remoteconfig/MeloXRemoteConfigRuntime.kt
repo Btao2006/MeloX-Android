@@ -35,10 +35,16 @@ object MeloXRemoteConfigRuntime {
     @Volatile
     private var overlayJob: Job? = null
 
+    @Volatile
+    private var coverContext: Context? = null
+    private var coverJob: Job? = null
+    private var pendingCovers = emptyList<SeasonalCover>()
+
     fun initializeAndRefresh(context: Context, versionCode: Int, force: Boolean = false) {
         val appContext = context.applicationContext
         synchronized(this) {
             this.versionCode = versionCode
+            coverContext = appContext
             if (client == null) {
                 client = MeloXRemoteConfigClient(
                     store = MeloXRemoteConfigStore(appContext),
@@ -87,12 +93,22 @@ object MeloXRemoteConfigRuntime {
         val active = client ?: return@withLock
         mutableStatus.value = mutableStatus.value.copy(refreshing = true, error = null)
         mutableStatus.value = active.refresh(versionCode, force).copy(refreshing = false)
+        val context = coverContext ?: return@withLock
+        val covers = MeloXRemoteConfigPolicy.activeConfig(context).seasonalCovers
+        if (coverJob?.isActive == true && pendingCovers == covers) return@withLock
+        coverJob?.cancel()
+        pendingCovers = covers
+        coverJob = scope.launch { SeasonalCovers.sync(context, covers) }
     }
 
     suspend fun clearCache(context: Context? = null) = refreshMutex.withLock {
         if (context != null && !MeloXRemoteConfigConsent.enabled(context)) {
             periodicRefreshJob?.cancel()
             periodicRefreshJob = null
+        }
+        coverJob?.cancel()
+        (context ?: coverContext)?.let { app ->
+            kotlinx.coroutines.withContext(Dispatchers.IO) { SeasonalCovers.sync(app, emptyList()) }
         }
         val active = client
         mutableStatus.value = when {

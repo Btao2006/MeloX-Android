@@ -8,7 +8,7 @@ import org.junit.Test
 class MeloXCloudControlConsentDialogTest {
     @Test
     fun disclosureStatesScopeChoiceAndNoPenaltyForRefusal() {
-        assertTrue(MELOX_CLOUD_CONTROL_MESSAGE.contains("只用于控制音乐源及其下属兼容功能"))
+        assertTrue(MELOX_CLOUD_CONTROL_MESSAGE.contains("自动下载并按日期展示节日开屏图"))
         assertTrue(MELOX_CLOUD_CONTROL_MESSAGE.contains("每次应用进入前台时检查一次"))
         assertTrue(MELOX_CLOUD_CONTROL_MESSAGE.contains("每两小时检查一次"))
         assertTrue(MELOX_CLOUD_CONTROL_MESSAGE.contains("拒绝不会影响未依赖云控的功能"))

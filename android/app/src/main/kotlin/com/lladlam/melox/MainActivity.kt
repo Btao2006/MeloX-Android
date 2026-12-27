@@ -1,5 +1,10 @@
 package com.lladlam.melox
 
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import com.lladlam.melox.core.remoteconfig.SeasonalCovers
+import kotlinx.coroutines.Dispatchers
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -145,19 +150,27 @@ class MainActivity : ComponentActivity(), MeloXDetailPageOwner {
         super.onCreate(savedInstanceState)
         @Suppress("DEPRECATION")
         savedInstanceState?.getParcelableArrayList<Intent>("melox_detail_pages")?.let(detailPaneState::restorePages)
-        val coldStart = savedInstanceState == null
-        val returnFromBackground = coldStart &&
-            System.currentTimeMillis() - MeloXAppVisibility.lastBackgroundedAtMs(this) <= RETURN_FROM_BACKGROUND_WINDOW_MS
+        // A persisted background timestamp survives force-stop. Only suppress a warm return.
+        val coldStart = firstMainLaunch.getAndSet(false)
+        android.util.Log.i("MeloXCover", "processLaunch=$coldStart restored=${savedInstanceState != null}")
         enableEdgeToEdge()
         consumePlaybackIntent(intent)
         MeloXSettingsPreferences.initializeCritical(this)
         completeAfterFirstDraw()
         MeloXFloatingLyricsPip.install(floatingLyricsPipHandler)
 
+        val cover = mutableStateOf<android.graphics.Bitmap?>(null)
+        val coverLoad = if (coldStart && !pipModeState.value) {
+            lifecycleScope.launch {
+                cover.value = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    SeasonalCovers.cached(applicationContext, BuildConfig.VERSION_CODE)
+                }
+            }
+        } else null
         setContent {
             MeloXTheme {
                 val mainPageState = rememberSaveableStateHolder()
-                var splashVisible by remember { mutableStateOf(coldStart && !returnFromBackground && !pipModeState.value) }
+                var splashVisible by remember { mutableStateOf(coldStart && !pipModeState.value) }
                 val pageAlpha by animateFloatAsState(
                     targetValue = if (splashVisible) 0f else 1f,
                     animationSpec = tween(350),
@@ -168,11 +181,12 @@ class MainActivity : ComponentActivity(), MeloXDetailPageOwner {
                     animationSpec = tween(350),
                     label = "melox-start-icon",
                 )
-                LaunchedEffect(coldStart, returnFromBackground, pipModeState.value) {
+                LaunchedEffect(coldStart, pipModeState.value) {
                     // 冷启 splash 停留 1000ms：盖住首帧组合 + 暖机（JIT/类加载/首次布局）成本，
                     // 避免迷你栏冷启后的第一次动画在暖机未完成时直接暴露给用户。不要为了「冷启更快」
                     // 缩短这里——那是把卡顿提前暴露，不是消除。要治本得修迷你栏首动画本身的卡顿。
-                    if (coldStart && !returnFromBackground && !pipModeState.value) delay(1000L)
+                    if (coldStart && !pipModeState.value) delay(1000L)
+                    coverLoad?.cancel()
                     splashVisible = false
                 }
                 Box(Modifier.fillMaxSize()) {
@@ -191,8 +205,20 @@ class MainActivity : ComponentActivity(), MeloXDetailPageOwner {
                          )
                         }
                     }
+                    LaunchedEffect(splashAlpha == 0f) {
+                        if (splashAlpha == 0f) cover.value = null
+                    }
                     if (splashAlpha > 0f) {
-                        MeloXBrandLogo(
+                        val bitmap = cover.value
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.Center,
+                                modifier = Modifier.fillMaxSize().alpha(splashAlpha),
+                            )
+                        } else MeloXBrandLogo(
                             boxSize = 104.dp,
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -366,7 +392,6 @@ class MainActivity : ComponentActivity(), MeloXDetailPageOwner {
             "com.lladlam.melox.action.OPEN_NOW_PLAYING"
         const val ACTION_OPEN_RECOGNITION =
             "com.lladlam.melox.action.OPEN_RECOGNITION"
-        /** Cold starts within this window of the last backgrounding are treated as returns, not fresh launches. */
-        private const val RETURN_FROM_BACKGROUND_WINDOW_MS = 15L * 60L * 1000L
+        private val firstMainLaunch = java.util.concurrent.atomic.AtomicBoolean(true)
     }
 }
