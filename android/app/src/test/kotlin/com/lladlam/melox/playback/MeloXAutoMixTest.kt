@@ -1,6 +1,7 @@
 package com.lladlam.melox.playback
 
 import androidx.media3.common.Player
+import com.lladlam.melox.core.diagnostics.AutoMixHistory
 import kotlin.math.sqrt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -472,5 +473,12 @@ class MeloXAutoMixTest {
             phraseBoundariesMs = beats.filterIndexed { index, _ -> index % 16 == 0 }.toLongArray(),
             frames = frames,
         )
+    }
+
+    @Test fun separateHistoryIsBoundedAndKeepsLatestDecision() {
+        repeat(120) { AutoMixHistory.record("test-$it") }
+        val lines = AutoMixHistory.snapshot().lines()
+        assertEquals(96, lines.size)
+        assertTrue(lines.first().endsWith("test-24") && lines.last().endsWith("test-119"))
     }
 }
