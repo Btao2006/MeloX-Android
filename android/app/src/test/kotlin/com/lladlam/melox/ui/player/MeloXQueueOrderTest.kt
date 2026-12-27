@@ -37,6 +37,26 @@ class MeloXQueueOrderTest {
         assertNull(resolveQueueMove(queue, 1, queue[5].rowKey, queue[2].rowKey))
     }
 
+    @Test fun releaseFinishesAMissedOrPartialMoveWithoutReversingACompletedOne() {
+        val key = queue[4].rowKey
+        assertEquals(queue[6].rowKey, queueDropTarget(queue, queue, 1, key, 2))
+        val halfway = QueueMove(4, 5).applyTo(queue)
+        assertEquals(queue[6].rowKey, queueDropTarget(queue, halfway, 1, key, 2))
+        val done = QueueMove(5, 6).applyTo(halfway)
+        assertNull(queueDropTarget(queue, done, 1, key, 2))
+        assertEquals(queue[5].rowKey, queueDropTarget(queue, done, 1, key, 0))
+        assertEquals(queue[2].rowKey, queueDropTarget(queue, queue, 1, queue[3].rowKey, -1))
+    }
+
+    @Test fun releaseRejectsAnotherSectionOrAnUnrelatedQueueChange() {
+        val key = queue[4].rowKey
+        assertNull(queueDropTarget(queue, queue, 1, key, -1))
+        assertNull(queueDropTarget(queue, queue, 1, queue[3].rowKey, 1))
+        assertNull(queueDropTarget(queue, queue.dropLast(1), 1, key, 1))
+        assertNull(queueDropTarget(queue, QueueMove(5, 6).applyTo(queue), 1, key, 2))
+        assertNull(queueDropTarget(queue, queue, 4, key, 1))
+    }
+
     @Test fun rejectsHistoryCurrentTitlesStaleAndEmptyTargets() {
         val key = queue[5].rowKey
         for (other in listOf(queue[0].rowKey, queue[1].rowKey, key, "manual-title", "upcoming-removed")) {

@@ -15,6 +15,29 @@ internal data class QueueMove(val from: Int, val to: Int) {
     }
 }
 
+// The layout may still expose the previous occupant of the drop slot. Resolve the
+// slot in the latest order, not by that occupant's key (which would undo a move).
+internal fun queueDropTarget(
+    initial: List<MeloXQueueEntry>,
+    latest: List<MeloXQueueEntry>,
+    currentIndex: Int,
+    key: String,
+    slotDelta: Int,
+): String? {
+    if (currentIndex !in initial.indices || initial.size != latest.size) return null
+    val row = initial.firstOrNull { it.rowKey == key } ?: return null
+    fun section(queue: List<MeloXQueueEntry>) = queue.asSequence().drop(currentIndex + 1)
+        .filter { it.origin == row.origin }.map { it.entryId }.toList()
+    val before = section(initial)
+    val start = before.indexOf(row.entryId)
+    if (start < 0 || start + slotDelta !in before.indices) return null
+    val now = if (latest === initial) before else section(latest)
+    // A different reorder or queue replacement during a gesture invalidates its slot.
+    if (before !== now && (row.entryId !in now || before - row.entryId != now - row.entryId)) return null
+    val target = now[start + slotDelta]
+    return if (target == row.entryId) null else "upcoming-$target"
+}
+
 internal fun resolveQueueMove(
     queue: List<MeloXQueueEntry>,
     currentIndex: Int,

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -85,6 +86,9 @@ import com.lladlam.melox.ui.meloXEdgeOverscrollHaptic
 import com.lladlam.melox.ui.meloXHaptic
 import com.lladlam.melox.ui.plugin.PluginUiEntries
 import kotlin.math.min
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import sh.calvin.reorderable.DragGestureDetector
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.ReorderableLazyListState
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -251,7 +255,7 @@ fun MeloXQueuePanel(
 
                     if (manualQueue.isNotEmpty()) {
                         item(key = "manual-title") { QueueSectionTitle(stringResource(R.string.queue_manual_title)) }
-                        upcomingRows(manualQueue, state, interactive, onInteract, reorder, activeOrigin, dragChanged)
+                        upcomingRows(manualQueue, state, interactive, onInteract, listState, reorder, activeOrigin, dragChanged)
                     }
 
                     item(key = "continue-title") { QueueSectionTitle(stringResource(R.string.queue_continue_title)) }
@@ -262,7 +266,7 @@ fun MeloXQueuePanel(
                             }
                         }
                     } else {
-                        upcomingRows(continuing, state, interactive, onInteract, reorder, activeOrigin, dragChanged)
+                        upcomingRows(continuing, state, interactive, onInteract, listState, reorder, activeOrigin, dragChanged)
                     }
                 }
             }
@@ -441,11 +445,59 @@ private fun QueueSectionTitle(title: String, subdued: Boolean = false) {
     )
 }
 
+// Reorderable schedules moves on the composition scope and discards pending moves
+// after UP. For a short fling the entire drag can arrive before that scope runs.
+// Keep its normal animation/auto-scroll and reconcile only a real release, never CANCEL.
+private fun queueDragDetector(
+    delegate: DragGestureDetector,
+    key: String,
+    state: MeloXPlaybackUiState,
+    list: LazyListState,
+    reorder: ReorderableLazyListState,
+) = DragGestureDetector { start, end, cancel, drag ->
+    val input = this
+    coroutineScope {
+        var initial = emptyList<MeloXQueueEntry>()
+        var current = -1
+        var slot = -1
+        var center = 0f
+        with(delegate) {
+            input.detect(
+                onDragStart = { position ->
+                    initial = state.queue
+                    current = state.currentIndex
+                    val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }
+                    slot = item?.index ?: -1
+                    center = if (item != null) item.offset + item.size / 2f else 0f
+                    start(position)
+                },
+                onDrag = { change, delta ->
+                    center += delta.y
+                    drag(change, delta)
+                },
+                onDragCancel = cancel,
+                onDragEnd = {
+                    val target = list.layoutInfo.visibleItemsInfo.firstOrNull {
+                        center >= it.offset && center < it.offset + it.size
+                    }
+                    // If DOWN and UP shared a frame, let Reorderable's queued start run first.
+                    if (reorder.isAnyItemDragging) end() else launch { end() }
+                    if (slot >= 0 && target != null && target.key != key && current == state.currentIndex) {
+                        queueDropTarget(initial, state.queue, current, key, target.index - slot)
+                            ?.let { state.moveQueueItem(key, it) }
+                    }
+                },
+            )
+        }
+    }
+}
+
 private fun LazyListScope.upcomingRows(
     entries: List<MeloXQueueEntry>,
     state: MeloXPlaybackUiState,
     interactive: Boolean,
     onInteract: () -> Unit,
+    listState: LazyListState,
     reorder: ReorderableLazyListState,
     activeOrigin: MeloXQueueOrigin?,
     dragChanged: (MeloXQueueOrigin?) -> Unit,
@@ -455,16 +507,24 @@ private fun LazyListScope.upcomingRows(
         ReorderableItem(reorder, entry.rowKey, enabled = enabled) { dragging ->
             val start: (Offset) -> Unit = { dragChanged(entry.origin) }
             val stop = { dragChanged(null) }
+            fun detector(delegate: DragGestureDetector) =
+                queueDragDetector(delegate, entry.rowKey, state, listState, reorder)
             val label = stringResource(R.string.queue_reorder_song, entry.title)
             val up = stringResource(R.string.player_move_up)
             val down = stringResource(R.string.player_move_down)
             QueueRow(
                 entry, state, interactive, onInteract,
                 dragging = dragging,
-                body = Modifier.longPressDraggableHandle(enabled, onDragStarted = start, onDragStopped = stop),
+                body = Modifier.draggableHandle(
+                    enabled, onDragStarted = start, onDragStopped = stop,
+                    dragGestureDetector = detector(DragGestureDetector.LongPress),
+                ),
                 handle = Modifier
                     .size(48.dp)
-                    .draggableHandle(enabled, onDragStarted = start, onDragStopped = stop)
+                    .draggableHandle(
+                        enabled, onDragStarted = start, onDragStopped = stop,
+                        dragGestureDetector = detector(DragGestureDetector.Press),
+                    )
                     .semantics {
                         contentDescription = label
                         if (enabled) customActions = buildList {
