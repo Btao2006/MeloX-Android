@@ -126,6 +126,7 @@ fun MeloXGlasmioSearchField(
      *   否则"球消失、冒出一根小框"的错觉就出来了；随进度增长放大镜滑到左边正常位置。
      */
     morphProgress: Float = 1f,
+    clearContentDescription: String = closeContentDescription,
 ) {
     val colors = LocalGlassColors.current
     val focusManager = LocalFocusManager.current
@@ -269,7 +270,7 @@ fun MeloXGlasmioSearchField(
                             .clickable(interactionSource = null, indication = null) {
                                 onQueryChange(TextFieldValue(""))
                             }
-                            .semantics { contentDescription = closeContentDescription },
+                            .semantics { contentDescription = clearContentDescription },
                         contentAlignment = Alignment.Center,
                     ) {
                         Canvas(Modifier.size(19.dp)) {
