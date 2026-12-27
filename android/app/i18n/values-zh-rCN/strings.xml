@@ -166,6 +166,7 @@
     <string name="player_rename_playlist">重命名</string>
     <string name="player_move_up">上移</string>
     <string name="player_move_down">下移</string>
+    <string name="queue_reorder_song">调整「%1$s」的播放顺序</string>
     <string name="player_delete_playlist">删除歌单</string>
     <string name="player_track_count">%1$d 首歌曲</string>
     <string name="player_no_writable_playlists">没有可写入的自建歌单。</string>

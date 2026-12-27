@@ -1,38 +1,33 @@
 package com.lladlam.melox.ui.player
 
-import androidx.compose.ui.res.stringResource
-import com.lladlam.melox.R
-
-import com.lladlam.melox.core.plugin.PluginUiSlot
-import com.lladlam.melox.ui.plugin.PluginUiEntries
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -40,11 +35,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,16 +49,22 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -74,22 +73,21 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.media3.common.Player
-import kotlinx.coroutines.flow.drop
-import kotlin.math.abs
-import kotlin.math.min
-import com.lladlam.melox.ui.glass.MeloXShapes
-import com.lladlam.melox.ui.glass.MeloXSymbol
-import com.lladlam.melox.ui.glass.MeloXSymbolIcon
-import com.lladlam.melox.ui.glass.meloXBackdropBlur
-import com.lladlam.melox.ui.meloXEdgeOverscrollHaptic
+import com.lladlam.melox.R
+import com.lladlam.melox.core.plugin.PluginUiSlot
 import com.lladlam.melox.ui.MeloXUiMotionRuntime
-import com.lladlam.melox.ui.meloXHaptic
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.semantics.contentDescription
 import com.lladlam.melox.ui.glass.HeartPulseVectorIcon
 import com.lladlam.melox.ui.glass.MeloXPlaybackModeGlyph
+import com.lladlam.melox.ui.glass.MeloXShapes
+import com.lladlam.melox.ui.glass.MeloXSymbol
+import com.lladlam.melox.ui.glass.meloXBackdropBlur
+import com.lladlam.melox.ui.meloXEdgeOverscrollHaptic
+import com.lladlam.melox.ui.meloXHaptic
+import com.lladlam.melox.ui.plugin.PluginUiEntries
+import kotlin.math.min
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.ReorderableLazyListState
+import sh.calvin.reorderable.rememberReorderableLazyListState
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -120,24 +118,29 @@ fun MeloXQueuePanel(
     //   "没有常驻控件面板"的调用点生效 ⇒ 那些地方不传即行为不变。
     fadeTop: Dp = QueueListTopFade,
     fadeBottom: Dp = QueueListBottomFade,
-    /**
-     * 底部**归零点**距列表视口的距离（0 = 归零点就在视口底沿）。
-     * 该点以下恒透明。竖屏场景传「底部控件面板的顶沿」，于是列表可以**铺满整屏**
-     * （不再用 padding 给面板让位），而面板区域内本来就没有任何内容画出 ⇒ 既没有
-     * 白白让出的空白，也不会出现"行滑进磨砂面板底下"。与歌词页 `edgeFadeBottomTerminal`
-     * 完全同一套做法（那边解决的是白色歌词从 8% 黑模糊底板渗出）。
-     */
+    // 渐隐归零点与拖动视口底沿都对齐控件面板顶边；动画时不重建拖动状态。
     fadeBottomTerminal: Dp = 0.dp,
 ) {
     val density = LocalDensity.current
     val currentEntry = state.queue.getOrNull(state.currentIndex)
-    val history = if (state.currentIndex > 0) state.queue.take(state.currentIndex) else emptyList()
-    val upcoming = if (state.currentIndex >= 0 && state.queue.isNotEmpty()) {
-        state.queue.drop(state.currentIndex + 1)
-    } else emptyList()
-    val manualQueue = upcoming.filter { it.origin == MeloXQueueOrigin.Manual }
-    val continuing = upcoming.filter { it.origin != MeloXQueueOrigin.Manual }
+    val history = remember(state.queue, state.currentIndex) { state.queue.take(state.currentIndex.coerceAtLeast(0)) }
+    val (manualQueue, continuing) = remember(state.queue, state.currentIndex) {
+        val future = if (currentEntry == null) emptyList() else state.queue.drop(state.currentIndex + 1)
+        future.partition { it.origin == MeloXQueueOrigin.Manual }
+    }
     val listState = rememberLazyListState()
+    val haptic = meloXHaptic()
+    val reorder = rememberReorderableLazyListState(listState) { from, to ->
+        if (interactive && state.moveQueueItem(from.key, to.key)) {
+            haptic(HapticFeedbackType.SegmentFrequentTick)
+        }
+    }
+    var dragOrigin by remember { mutableStateOf<MeloXQueueOrigin?>(null) }
+    val activeOrigin = if (reorder.isAnyItemDragging) dragOrigin else null
+    val dragChanged: (MeloXQueueOrigin?) -> Unit = { origin ->
+        dragOrigin = origin
+        haptic(if (origin == null) HapticFeedbackType.GestureEnd else HapticFeedbackType.GestureThresholdActivate)
+    }
     // ⚠ 2026-11-10（方案 B）：队列页滚动期间冻结流光背景（`scrollActive`）。
     MeloXUiMotionRuntime.observeScrollForBackdropNudge(listState)
     val historyItemCount = if (history.isEmpty()) 0 else history.size + 1
@@ -158,24 +161,6 @@ fun MeloXQueuePanel(
     val fadeTerminalPx = with(density) { fadeBottomTerminal.toPx() }
     val hasEdgeFade = topFadePx > 0f || bottomFadePx > 0f || fadeTerminalPx > 0f
 
-    // ⚠ 结构决定观感（2026-10-18 用户三次否掉「区域盖在歌单上」的做法后定稿）：
-    //
-    //   Column { 顶部模式区（**独立占位**）; 列表 }
-    //
-    // 模式区是列表的**兄弟**，不是盖在列表上的浮层 ⇒ 那块区域里物理上不存在歌单内容，
-    // 也就不可能「透出歌曲」。之前两版都把模式区做成 overlay 再靠背板采样去糊住下方歌曲：
-    //   ① 组合背板（场景 + 列表）⇒ 每帧两个动态层互相激励，实测闪烁；
-    //   ② 单背板（只录列表）⇒ `rememberLayerBackdrop` 录不到图层坐标，
-    //      `LayerBackdrop.drawBackdrop` 首行即 return，只剩下 12% 暗罩
-    //      ⇒ 歌曲原样清晰透出 = 用户看到的「直接透明看到歌单」。
-    //   ⇒ 不再让任何采样层去"盖住"歌单，改为让它**根本不在那里**（模式区的材质
-    //     只用来做质感，不承担遮挡职责）。
-    //
-    // 「截断」的真正来源不是模式区，而是**列表视口边缘把行切一刀**：
-    //  · 顶沿（上游原版 Column 布局就存在）⇒ 最上面那行永远半行卡着；
-    //  · 底沿 ⇒ 底部控件条收起后列表直达屏幕底，行切在小白条（手势条）区域。
-    // 两处统一用渐隐遮罩（`queueEdgeFade`，等价 Apple Music 的 container edge fade）：
-    // 行在抵达边缘之前就淡成透明，没有硬断面 —— 与歌词页 `lyricsEdgeFade` 同一手法。
     Column(modifier = modifier.fillMaxSize()) {
         if (interactive && modeControlsVisible) {
             PluginUiEntries(PluginUiSlot.Queue, resource = state.mediaId?.let(com.lladlam.melox.playback.PlaybackTrackIdentity::decode), compact = true)
@@ -202,7 +187,7 @@ fun MeloXQueuePanel(
                 // 手势（2026-10-18 用户口径）：**只有手指向下滑**才唤出底部控件条，
                 // 上滑 / 点按都不唤出。实现上仍走 Initial pass 旁听、不消费任何事件
                 // ⇒ 列表照常滚动、行照常点击、长按拖拽调序全不受影响。
-                .pointerInput(interactive) {
+                .pointerInput(interactive, reorder) {
                     if (!interactive) return@pointerInput
                     val threshold = QueueRevealDragThreshold.toPx()
                     awaitPointerEventScope {
@@ -215,7 +200,7 @@ fun MeloXQueuePanel(
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) break
-                                if (!revealed && change.position.y - originY >= threshold) {
+                                if (!revealed && !reorder.isAnyItemDragging && change.position.y - originY >= threshold) {
                                     revealed = true
                                     latestInteract.value.invoke()
                                 }
@@ -251,11 +236,10 @@ fun MeloXQueuePanel(
                     userScrollEnabled = interactive,
                     modifier = Modifier
                         .fillMaxSize()
-                        // 触顶/触底橡胶回弹触感。
+                        // Keep the actual drag/auto-scroll edge above the controls. The parent
+                        // still fades over the full screen, independently of the list viewport.
+                        .padding(bottom = fadeBottomTerminal)
                         .meloXEdgeOverscrollHaptic(listState),
-                    // ⚠ bottom 恒 0：列表底沿由渐隐**归零点**决定，不再靠 contentPadding 让位
-                    //   ⇒ 任何底部 padding 都会在归零点之下留出一条"透明但仍在滚"的死区。
-                    contentPadding = PaddingValues(top = 0.dp, bottom = 0.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (history.isNotEmpty()) {
@@ -267,9 +251,7 @@ fun MeloXQueuePanel(
 
                     if (manualQueue.isNotEmpty()) {
                         item(key = "manual-title") { QueueSectionTitle(stringResource(R.string.queue_manual_title)) }
-                        items(manualQueue, key = { "manual-${it.entryId}" }) { entry ->
-                            QueueRow(entry, state, interactive, onInteract)
-                        }
+                        upcomingRows(manualQueue, state, interactive, onInteract, reorder, activeOrigin, dragChanged)
                     }
 
                     item(key = "continue-title") { QueueSectionTitle(stringResource(R.string.queue_continue_title)) }
@@ -280,9 +262,7 @@ fun MeloXQueuePanel(
                             }
                         }
                     } else {
-                        items(continuing, key = { "continue-${it.entryId}" }) { entry ->
-                            QueueRow(entry, state, interactive, onInteract)
-                        }
+                        upcomingRows(continuing, state, interactive, onInteract, reorder, activeOrigin, dragChanged)
                     }
                 }
             }
@@ -303,9 +283,7 @@ fun MeloXQueuePanel(
  *      「一大块空白」；线性让行一直保持足够不透明度、只在末段溶解 —— 这才是
  *      Apple Music 的观感，也是歌词页一直用的曲线。
  *   ③ **归零点可上移**（`bottomTerminalPx`）：内容可以在视口底之前就淡完。竖屏据此
- *      把归零点钉在底部控件面板的**顶沿** ⇒ 列表可以**铺满整屏**（不再用 padding 给面板
- *      让位），而面板区域内本来就什么都不画：既没有白让出来的空白，也不会有行滑进
- *      磨砂面板底下。这正是歌词页解决「白歌词从 8% 黑模糊底板渗出」的同一手法。
+ *      把归零点钉在底部控件面板顶沿，列表滚动范围也止于此处。
  *
  * ⚠ 只能与 `CompositingStrategy.Offscreen` 配对使用（调用点已设），否则
  *   `BlendMode.DstIn` 会落到父级画布上、把整屏（含背景）一并挖空。
@@ -463,78 +441,110 @@ private fun QueueSectionTitle(title: String, subdued: Boolean = false) {
     )
 }
 
+private fun LazyListScope.upcomingRows(
+    entries: List<MeloXQueueEntry>,
+    state: MeloXPlaybackUiState,
+    interactive: Boolean,
+    onInteract: () -> Unit,
+    reorder: ReorderableLazyListState,
+    activeOrigin: MeloXQueueOrigin?,
+    dragChanged: (MeloXQueueOrigin?) -> Unit,
+) {
+    itemsIndexed(entries, key = { _, entry -> entry.rowKey }) { index, entry ->
+        val enabled = interactive && (activeOrigin == null || activeOrigin == entry.origin)
+        ReorderableItem(reorder, entry.rowKey, enabled = enabled) { dragging ->
+            val start: (Offset) -> Unit = { dragChanged(entry.origin) }
+            val stop = { dragChanged(null) }
+            val label = stringResource(R.string.queue_reorder_song, entry.title)
+            val up = stringResource(R.string.player_move_up)
+            val down = stringResource(R.string.player_move_down)
+            QueueRow(
+                entry, state, interactive, onInteract,
+                dragging = dragging,
+                body = Modifier.longPressDraggableHandle(enabled, onDragStarted = start, onDragStopped = stop),
+                handle = Modifier
+                    .size(48.dp)
+                    .draggableHandle(enabled, onDragStarted = start, onDragStopped = stop)
+                    .semantics {
+                        contentDescription = label
+                        if (enabled) customActions = buildList {
+                            entries.getOrNull(index - 1)?.let { previous ->
+                                add(CustomAccessibilityAction(up) { state.moveQueueItem(entry.rowKey, previous.rowKey) })
+                            }
+                            entries.getOrNull(index + 1)?.let { next ->
+                                add(CustomAccessibilityAction(down) { state.moveQueueItem(entry.rowKey, next.rowKey) })
+                            }
+                        }
+                    },
+            )
+        }
+    }
+}
+
 @Composable
 private fun QueueRow(
     entry: MeloXQueueEntry,
     state: MeloXPlaybackUiState,
     interactive: Boolean,
-    onInteract: () -> Unit = {},
+    onInteract: () -> Unit,
+    dragging: Boolean = false,
+    body: Modifier = Modifier,
+    handle: Modifier? = null,
 ) {
-    val dragOffset = remember(entry.entryId) { mutableFloatStateOf(0f) }
-    // ★ 2026-11-29：传给 Coil 的目标解码尺寸（见 `Artwork` 的注释）。
-    val rowDensity = LocalDensity.current
-    val thumbSize = remember(rowDensity) {
-        with(rowDensity) { IntSize(48.dp.roundToPx(), 48.dp.roundToPx()) }
-    }
+    val density = LocalDensity.current
+    val thumbSize = remember(density) { with(density) { IntSize(48.dp.roundToPx(), 48.dp.roundToPx()) } }
+    val lift = animateFloatAsState(if (dragging) 1f else 0f, tween(140), label = "queue-lift")
+    val shape = RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .pointerInput(interactive, entry.entryId, state.currentIndex) {
-                if (!interactive || entry.index <= state.currentIndex) return@pointerInput
-                detectDragGesturesAfterLongPress(
-                    onDragEnd = { dragOffset.floatValue = 0f },
-                    onDragCancel = { dragOffset.floatValue = 0f },
-                ) { change, amount ->
-                    change.consume()
-                    dragOffset.floatValue += amount.y
-                    val rowHeight = 52.dp.toPx()
-                    when {
-                        dragOffset.floatValue > rowHeight -> {
-                            val current = state.queue.indexOfFirst { it.entryId == entry.entryId }
-                            if (current > state.currentIndex && current < state.queue.lastIndex) {
-                                state.moveQueueItem(current, current + 1)
-                                dragOffset.floatValue -= rowHeight
-                            }
-                        }
-                        dragOffset.floatValue < -rowHeight -> {
-                            val current = state.queue.indexOfFirst { it.entryId == entry.entryId }
-                            if (current > state.currentIndex + 1) {
-                                state.moveQueueItem(current, current - 1)
-                                dragOffset.floatValue += rowHeight
-                            }
-                        }
+            .graphicsLayer {
+                scaleX = 1f - .018f * lift.value
+                scaleY = 1f + .025f * lift.value
+                this.shape = shape
+                shadowElevation = 8.dp.toPx() * lift.value
+            }
+            .clip(shape)
+            .drawWithContent {
+                // Keep the label legible while the underlying row slides past it.
+                if (lift.value > 0f) {
+                    drawRect(Color.Black.copy(alpha = .78f * lift.value))
+                    drawRect(Color.White.copy(alpha = .13f * lift.value))
+                }
+                drawContent()
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // A tap on the grip must never start playback. Keep the old long-press on the song.
+        Row(
+            modifier = Modifier.weight(1f).then(body)
+                .clickable(enabled = interactive) {
+                    onInteract()
+                    state.queue.indexOfFirst { it.entryId == entry.entryId }
+                        .takeIf { it >= 0 }?.let(state::playQueueIndex)
+                }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Artwork(entry.artworkUrl, Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)), targetSizePx = thumbSize)
+            Column(Modifier.weight(1f)) {
+                Text(entry.title, color = Color.White, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(entry.artist, color = Color.White.copy(alpha = .58f), fontSize = 14.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+        if (handle != null) {
+            Box(handle, contentAlignment = Alignment.CenterEnd) {
+                Canvas(Modifier.size(24.dp)) {
+                    val tint = Color.White.copy(alpha = .30f + .55f * lift.value)
+                    for (line in -1..1) {
+                        val y = center.y + line * 4.5.dp.toPx()
+                        drawLine(tint, Offset(3.dp.toPx(), y), Offset(size.width - 3.dp.toPx(), y),
+                            strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
                     }
                 }
             }
-            .clickable(enabled = interactive) {
-                // 点行即交互 ⇒ 唤出底部控件条（随后照旧放歌）。
-                onInteract()
-                state.queue.indexOfFirst { it.entryId == entry.entryId }
-                    .takeIf { it >= 0 }
-                    ?.let(state::playQueueIndex)
-            }
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Artwork(
-            entry.artworkUrl,
-            Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)),
-            targetSizePx = thumbSize,
-        )
-        Column(Modifier.weight(1f)) {
-            Text(entry.title, color = Color.White, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(entry.artist, color = Color.White.copy(alpha = .58f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-        }
-        if (entry.index > state.currentIndex) {
-            MeloXSymbolIcon(
-                symbol = MeloXSymbol.List,
-                modifier = Modifier.size(22.dp),
-                color = Color.White.copy(alpha = .48f),
-                iconSize = 20.sp,
-                contentDescription = "调整播放顺序",
-            )
         }
     }
 }

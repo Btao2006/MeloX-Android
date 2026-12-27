@@ -140,6 +140,7 @@
     <string name="player_rename_playlist">Yeniden adlandır</string>
     <string name="player_move_up">Yukarı taşı</string>
     <string name="player_move_down">Aşağı taşı</string>
+    <string name="queue_reorder_song">%1$s için çalma sırasını değiştir</string>
     <string name="player_delete_playlist">Çalma listesini sil</string>
     <string name="player_track_count">%1$d şarkı</string>
     <string name="player_no_writable_playlists">Ekleyebileceğiniz çalma listesi yok.</string>

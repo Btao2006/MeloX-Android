@@ -142,6 +142,7 @@
     <string name="player_rename_playlist">名前を変更</string>
     <string name="player_move_up">上へ</string>
     <string name="player_move_down">下へ</string>
+    <string name="queue_reorder_song">「%1$s」の再生順を変更</string>
     <string name="player_delete_playlist">プレイリストを削除</string>
     <string name="player_track_count">%1$d曲</string>
     <string name="player_no_writable_playlists">追加できるプレイリストがありません。</string>
