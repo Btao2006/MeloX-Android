@@ -26,7 +26,7 @@ internal object MeloXAutoMixTransportPolicy {
     ): MeloXAutoMixTransportAction {
         if (!hasPreparedMix) return MeloXAutoMixTransportAction.Allow
         return when (command) {
-            Player.COMMAND_PLAY_PAUSE -> if (playWhenReady) {
+            Player.COMMAND_PLAY_PAUSE -> if (playWhenReady && !transitionStarted) {
                 MeloXAutoMixTransportAction.PauseAndCancel
             } else {
                 MeloXAutoMixTransportAction.Allow

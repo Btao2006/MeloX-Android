@@ -140,7 +140,7 @@ class MeloXAutoMixTest {
     @Test
     fun transportCommandsHaveDistinctTransitionBehavior() {
         assertEquals(
-            MeloXAutoMixTransportAction.PauseAndCancel,
+            MeloXAutoMixTransportAction.Allow,
             transportAction(Player.COMMAND_PLAY_PAUSE),
         )
         assertEquals(
@@ -707,6 +707,11 @@ class MeloXAutoMixTest {
         assertTrue(latch.update(3000,.95,g,true,false))
     }
 
+    @Test fun pauseAndResumeAreNotStopOrSeek() {
+        for (playing in listOf(true,false)) assertEquals(MeloXAutoMixTransportAction.Allow,
+            MeloXAutoMixTransportPolicy.action(Player.COMMAND_PLAY_PAUSE,true,true,playing))
+        assertEquals(MeloXAutoMixTransportAction.PauseAndCancel,transportAction(Player.COMMAND_STOP))
+    }
     @Test fun sparseTimedVoicesCanBeatOldGlobalWindow() {
         val a=analysis(180000,120.0,false)
         val out=a.copy(frames=a.frames.map { it.copy(energy=((179300-it.timeMs)/17000f).coerceIn(.04f,.95f)) })
