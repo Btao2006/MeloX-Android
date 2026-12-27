@@ -35,8 +35,8 @@ import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
 import com.lladlam.melox.ui.glass.MeloXAlertDialog
 import com.lladlam.melox.ui.glass.MeloXGlassTextField
 import com.lladlam.melox.ui.glass.MeloXGlassToggle
-import com.lladlam.melox.ui.glass.MeloXIosGroupedList
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceGroup
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -189,8 +189,8 @@ private fun PluginAccountContent(expected: PluginManager.State, manager: PluginM
         Modifier.padding(start = 8.dp, top = 12.dp, bottom = 8.dp),
         style = MaterialTheme.typography.titleSmall,
     )
-    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-        MeloXIosListRow(
+    MeloXPreferenceGroup {
+        MeloXPreferenceRow(
             title = "当前账号",
             subtitle = selected?.let { id ->
                 accounts.firstOrNull { it.id == id }?.displayName ?: id
@@ -198,7 +198,7 @@ private fun PluginAccountContent(expected: PluginManager.State, manager: PluginM
             detail = if (selected == null) "未选择" else "已选择",
             showTopSeparator = false,
         )
-        if (!sourceAccount) MeloXIosListRow(
+        if (!sourceAccount) MeloXPreferenceRow(
             title = "凭据范围",
             subtitle = authentication.domains.joinToString(),
             subtitleMaxLines = 4,
@@ -354,7 +354,7 @@ private fun PluginAccountContent(expected: PluginManager.State, manager: PluginM
             }
         }
         accounts.forEach { account ->
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = account.displayName,
                 subtitle = if (selected == account.id) "当前账号" else null,
                 detail = if (selected == account.id) "已选择" else "切换",
@@ -371,10 +371,10 @@ private fun PluginAccountContent(expected: PluginManager.State, manager: PluginM
         }
         if (sourceAccount && accounts.isEmpty()) {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            return@MeloXIosGroupedList
+            return@MeloXPreferenceGroup
         }
         if (accounts.isEmpty()) {
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = "暂无已保存账号",
                 subtitle = "导入凭据、扫码或完成授权后会显示在这里",
                 showTopSeparator = true,

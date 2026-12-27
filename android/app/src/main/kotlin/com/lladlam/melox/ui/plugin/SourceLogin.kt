@@ -70,8 +70,8 @@ private fun SourceLoginContent(manager: PluginManager, state: PluginManager.Stat
             Text("当前插件版本暂不支持直接登录。请检查插件更新。", Modifier.padding(16.dp))
     } else {
         var show by remember { mutableStateOf(false) }
-        MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-            MeloXIosListRow(title = "登录 ${m.name}", showTopSeparator = false, onClick = { show = true })
+        MeloXPreferenceGroup {
+            MeloXPreferenceRow(title = "登录 ${m.name}", showTopSeparator = false, onClick = { show = true })
         }
         if (show) {
             val close = { show = false }

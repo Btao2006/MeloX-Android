@@ -11,8 +11,8 @@ import com.lladlam.melox.core.account.rememberNeteaseSessionStore
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.plugin.*
 import com.lladlam.melox.ui.account.*
-import com.lladlam.melox.ui.glass.MeloXIosGroupedList
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceGroup
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import kotlinx.coroutines.*
 
 /** A legacy link grant is not an independent login grant. Never copy the host session. */
@@ -57,10 +57,10 @@ internal fun LinkedSourceLogin(manager: PluginManager, state: PluginManager.Stat
             finally { working = false }
         }
     }
-    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-        MeloXIosListRow(title = "登录 $name", subtitle = "登录内置账号后，由你确认是否关联此插件", showTopSeparator = false,
+    MeloXPreferenceGroup {
+        MeloXPreferenceRow(title = "登录 $name", subtitle = "登录内置账号后，由你确认是否关联此插件", showTopSeparator = false,
             onClick = if (working) null else ({ inspect(false) }))
-        failure?.let { MeloXIosListRow(title = it) }
+        failure?.let { MeloXPreferenceRow(title = it) }
     }
     if (open) Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val close = { open = false }
