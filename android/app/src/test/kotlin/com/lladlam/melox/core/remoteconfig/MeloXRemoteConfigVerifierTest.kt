@@ -7,16 +7,15 @@ import org.junit.Test
 
 class MeloXRemoteConfigVerifierTest {
     @Test
-    fun verifiesPublishedVersionOneEnvelopeWithPinnedProductionKey() {
+    fun verifiesPublishedVersionTwoEnvelopeWithPinnedProductionKey() {
         val verified = MeloXRemoteConfigVerifier().verify(fixture())
 
         assertEquals(MeloXRemoteConfigVerifier.KeyId, verified.keyId)
-        assertEquals(7, verified.config.configVersion)
+        assertEquals(11, verified.config.configVersion)
+        assertEquals(listOf("12-25", "01-01"), verified.config.seasonalCovers.map { it.start })
         assertTrue(verified.config.appliesTo(11))
         assertTrue(verified.config.appliesTo(28))
-        val configuredSupportedOrder = listOf("qq_music", "bilibili")
-        val appendedDefaults = MeloXRemoteConfigDefaults.FallbackOrder.filterNot { it in configuredSupportedOrder }
-        assertEquals(configuredSupportedOrder + appendedDefaults, verified.config.fallback.order)
+        assertEquals("qq_music", verified.config.fallback.order.first())
     }
 
     @Test(expected = IllegalArgumentException::class)
@@ -36,6 +35,6 @@ class MeloXRemoteConfigVerifierTest {
     }
 
     private fun fixture(): String = checkNotNull(
-        javaClass.classLoader?.getResourceAsStream("remote-config-v1-envelope.json"),
+        javaClass.classLoader?.getResourceAsStream("remote-config-v2-envelope.json"),
     ).bufferedReader().use { it.readText() }
 }
