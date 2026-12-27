@@ -535,6 +535,14 @@ class MeloXAutoMixTest {
         assertEquals(listOf(400L..1800L, 5000L..5800L), d.mixIntervals())
     }
 
+    @Test fun gapIsNotDuetAndSustainedDuetCostsMore() {
+        val a=analysis(60000,120.0,false)
+        fun risk(next: LongRange) = MixVoices(a, a, listOf(50000L..52000L, 58000L..59500L),
+            listOf(next), MeloXAutoMixFadeCurve.EqualPower).risk(50000,0,10000,1f,1f,null)
+        assertEquals(0L,risk(2500L..7200L).simultaneousMs)
+        assertTrue(risk(0L..10000L).cost > risk(1800L..2300L).cost)
+    }
+
     @Test fun earlyVocalPreservesTailAndNormalizesPowerForEveryCurve() {
         val options = mixChoices(AutoMixProfile(.5,0.0,.9,.8,.5),19065,0,343,.3,.5,.9,.01,0.0,true)
         assertTrue(options.any { it.strategy == AutoMixStrategy.Outro })
@@ -557,6 +565,31 @@ class MeloXAutoMixTest {
         assertEquals(6, families.map { it.strategy }.distinct().size)
     }
 
+    @Test fun leadFollowsSingingNotJustElapsedTime() {
+        val latch=MixLeadLatch()
+        val g=MeloXAutoMixEnvelope.Gains(.60f,.65f)
+        assertTrue(!latch.update(78,.01,g,false,true))
+        assertTrue(!latch.update(800,.2,g,false,true))
+        assertTrue(!latch.update(1000,.3,g,true,true))
+        assertTrue(!latch.update(1250,.4,g,false,true))
+        assertTrue(latch.update(1550,.5,g,false,true))
+        assertTrue(latch.update(3000,.95,g,true,false))
+    }
+
+    @Test fun continuousHoleAndIdleTailLoseToRealOverlap() {
+        val t=measuredTrack()
+        val p=AutoMixProfile(.5,0.0,.7,.6,.5,spanMs=16000)
+        fun measure(a:MeloXAutoMixTrackAnalysis,b:MeloXAutoMixTrackAnalysis,profile:AutoMixProfile)=
+            MixContinuity(a,b).evaluate(44000,0,16000,1f,1f,profile,MeloXAutoMixFadeCurve.EqualPower)
+        val healthy=measure(t,t,p)
+        val silent=t.copy(blockPowers=FloatArray(600))
+        val hole=measure(silent,silent,p)
+        assertTrue(hole.hole==16000L && hole.overlap==0L && hole.cost>healthy.cost)
+        val tail=t.copy(blockPowers=FloatArray(600){if(it>490) .000001f else .01f})
+        val late=measure(tail,t,p.copy(center=.88))
+        val normal=measure(tail,t,p)
+        assertTrue(late.cost>normal.cost && late.hole>normal.hole)
+    }
     @Test fun ignoreCreditsButKeepRealZeroTimeLine() {
         val d=LyricsDocument(listOf(LyricLine(0,5000,"纯音乐，请欣赏"), LyricLine(5000,400,"作曲：A")))
         assertTrue(d.mixIntervals().isEmpty())
@@ -577,6 +610,91 @@ class MeloXAutoMixTest {
             assertEquals(1f,gain)
         }
     }
+    @Test fun rejectMeasuredEmptyDipRegardlessOfStrategyReward() {
+        val bad=MixContinuity.Result(.01,0,775,11.7,1.01,LongArray(5),LongArray(5))
+        assertEquals("empty-dip",bad.reject(2740,MixEdges(),false))
+        assertEquals("empty-dip",bad.reject(2740,MixEdges(),true))
+        assertEquals(null,bad.copy(overlap=4050,hole=0,dip=1.9).reject(9213,MixEdges(),false))
+    }
+    @Test fun clipInvalidTailsWithoutReplacingWholeSong() {
+        val track=measuredTrack().copy(lastAudibleMs=58000)
+        assertEquals(listOf(56000L..58150L),listOf(56000L..64300L,61000L..67000L).mixWithin(track))
+        assertEquals(7500L,LyricsDocument(listOf(LyricLine(1000,34000,"line"))).mixBounds()?.second)
+    }
+    @Test fun budgetDoesNotBuryMeasuredLateIntroOrOutrunPreload() {
+        assertEquals(32000L,mixBudget(53570,180000,700,true,true))
+        assertEquals(7000L,mixBudget(53570,180000,700,true,false))
+        assertEquals(21800L,mixBudget(53570,30000,7000,false,true))
+        assertEquals(8000L,mixBudget(8000,90000,0,false,true))
+        assertEquals(71L,mixWakeDelay(2000,77))
+        assertEquals(250L,mixWakeDelay(250,2500))
+        assertEquals(12L,mixWakeDelay(2000,5))
+    }
+
+    @Test fun longEntranceIsAudibleEarlierButStartsAtZero() {
+        val v5 = AutoMixProfile(.6,0.0,1.0,.4,.1,spanMs=19850,firstMs=17920,lastMs=15040)
+        val v6 = v5.protected()
+        for (curve in MeloXAutoMixFadeCurve.entries) {
+            val early = 2000.0/19850
+            assertTrue(v6.gains(early,curve).incoming > v5.gains(early,curve).incoming+.09f)
+            assertEquals(0f,v6.gains(0.0,curve).incoming)
+            assertEquals(1f,v6.gains(1.0,curve).incoming)
+            assertTrue(v6.eq(early).second.low < v6.eq(early).second.high)
+            assertTrue(v6.eq(15040.0/19850).second.mid < v5.eq(15040.0/19850).second.mid)
+        }
+    }
+
+    @Test fun loggedFallbackCannotSlipBetweenTwoDipThresholds() {
+        val bad = MixContinuity.Result(.1,575,725,9.7,.4,LongArray(5),LongArray(5))
+        assertEquals("thin-dip",bad.reject(5000,MixEdges(),false))
+        assertTrue(bad.seamPenalty(5000) > .25)
+        val brief = bad.copy(hole=100,dip=7.1,overlap=10550)
+        assertEquals(null,brief.reject(19590,MixEdges(),false))
+    }
+
+    @Test fun longerActualOverlapCanWinCloseScoreButSilentPaddingCannot() {
+        val short = MixContinuity.Result(.0,1100,0,3.2,.96,LongArray(5),LongArray(5),350,850)
+        val long = short.copy(overlap=3825,dip=3.0,firstShared=450,longestShared=3050)
+        val risk = MixVoices.Risk()
+        assertTrue(.462 + long.blendCost(7270,risk) < .426 + short.blendCost(3930,risk))
+        assertTrue(short.blendCost(18000,risk) >= short.blendCost(3930,risk))
+        assertTrue(long.blendCost(7270,MixVoices.Risk(supportedMs=900.0)) >= 0.0)
+    }
+
+    @Test fun ordinaryFadeMustBeatNaturalSeam() {
+        val a = measuredTrack()
+        val gap = a.copy(blockPowers=FloatArray(600) { if (it>575) 0f else .01f })
+        assertTrue(MixContinuity(gap,a).naturalCost() > MixContinuity(a,a).naturalCost())
+        val b = a.copy(blockPowers=FloatArray(600) { if (it<35) 0f else .01f })
+        val s = MeloXAutoMixSettings(fixedDurationMs=5000)
+        val voices = MixVoices(gap,b,emptyList(),emptyList(),s.fadeCurve)
+        var log = ""
+        val p = MixContinuity(gap,b).backup(s,setOf(59300),0,16000,voices) { log=it }
+        assertTrue(log, !p.performsTransition && log.contains("naturalCost=") && log.contains("checked=5"))
+    }
+
+    @Test fun firstSyllableIsAWindowNotAnInstant() {
+        val a = measuredTrack()
+        val c = MeloXAutoMixFadeCurve.EqualPower
+        val voice = MixVoices(a,a,emptyList(),listOf(0L..1400L),c)
+        val base = AutoMixProfile(.5,0.0,.8,.6,.3,spanMs=5000,firstMs=0)
+        fun risk(p: AutoMixProfile) = voice.risk(53000,0,5000,1f,1f,p)
+        assertEquals(0f,base.protected().gains(0.0,c).incoming)
+        assertTrue(risk(base.protected()).openingLoss < risk(base).openingLoss)
+        assertTrue(risk(base.protected()).bodyLoss < risk(base).bodyLoss)
+        val unsupported = MixVoices.Risk(1600,601.0,13.0,0.0,99.0)
+        assertEquals(null,unsupported.veto(3643))
+        assertEquals("covered-entry",unsupported.copy(supportedMs=850.0).veto(3643))
+    }
+
+    @Test fun oldLyricsStayUntilLastWordEvenWhenNewBackingLeads() {
+        assertTrue(!mixLyricsMayLead(true,false,4446,7631,.75f))
+        assertTrue(!mixLyricsMayLead(false,false,4446,7631,.75f))
+        assertTrue(mixLyricsMayLead(false,false,0,3190,.55f))
+        assertTrue(mixLyricsMayLead(false,true,300,0,.55f))
+        assertTrue(mixLyricsMayLead(true,false,800,300,.03f))
+    }
+
     @Test fun meterDoesNotConsumePcmOrInferSilenceFromStaleDecks() {
         val p = java.nio.ByteBuffer.allocateDirect(4410*2).order(java.nio.ByteOrder.nativeOrder())
         repeat(2205) { p.putShort(16384).putShort((-16384).toShort()) }
