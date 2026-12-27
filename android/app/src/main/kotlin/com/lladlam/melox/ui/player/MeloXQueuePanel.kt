@@ -6,7 +6,6 @@ import com.lladlam.melox.R
 import com.lladlam.melox.core.plugin.PluginUiSlot
 import com.lladlam.melox.ui.plugin.PluginUiEntries
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -24,12 +23,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -91,6 +84,12 @@ import com.lladlam.melox.ui.glass.meloXBackdropBlur
 import com.lladlam.melox.ui.meloXEdgeOverscrollHaptic
 import com.lladlam.melox.ui.MeloXUiMotionRuntime
 import com.lladlam.melox.ui.meloXHaptic
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import com.lladlam.melox.ui.glass.HeartPulseVectorIcon
+import com.lladlam.melox.ui.glass.MeloXPlaybackModeGlyph
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -114,11 +113,6 @@ fun MeloXQueuePanel(
      * 竖屏恒为 true（按钮常驻，不占多少纵向空间，且竖屏没有"每屏歌太少"的痛点）。
      */
     modeControlsVisible: Boolean = true,
-    /**
-     * 紧凑模式（横屏开关）：外壳内边距与按钮高度等比收窄，给列表让出约 24dp
-     * 纵向高度（横屏可视高度只有竖屏一半左右，少一行按钮 ≈ 多看到半首歌）。
-     * 竖屏恒 false ⇒ 尺寸与旧版逐像素一致。
-     */
     compact: Boolean = false,
     // ★ 上下边缘渐隐（2026-10-19 四轮，改为**歌词页同款**）：
     //   与 `MeloXIOSLyricsPanel` 的 `edgeFadeTop / edgeFadeBottom / edgeFadeBottomTerminal`
@@ -134,17 +128,6 @@ fun MeloXQueuePanel(
      * 完全同一套做法（那边解决的是白色歌词从 8% 黑模糊底板渗出）。
      */
     fadeBottomTerminal: Dp = 0.dp,
-    /**
-     * 播放页是否正在**运动**（页间切换 或 横竖屏切换，2026-10-22）。
-     *
-     * 只用来把顶部四键胶囊的背景模糊在运动期间降一档（20dp → 10dp），落定即恢复。
-     * 那块胶囊是全屏宽，且整块跟着队列层做 scale / translation —— 运动期间它每帧
-     * 都要重采背景 + 重做高斯，而这段时间人眼锁的是移动中的封面与队列行，
-     * 模糊档位差看不出来。
-     *
-     * 默认 `false` ⇒ 横屏 / 平板等调用点不传即逐像素不变。
-     */
-    motionAnimating: Boolean = false,
 ) {
     val density = LocalDensity.current
     val currentEntry = state.queue.getOrNull(state.currentIndex)
@@ -201,56 +184,15 @@ fun MeloXQueuePanel(
             QueueSongHeaderSurface(currentEntry)
         }
 
-        // 顶部模式区：独立一段，占据 64dp 实高（背板 8 + 按钮 48 + 背板 8）。
-        // 它下面同样没有列表内容 —— 列表从它下方开始。        // ★ 横屏自动显隐：可见性由 [modeControlsVisible] 驱动（= `showsLyricsControls`，
-        //   与底部三键浮层同一份计时器）。淡出时 `shrinkVertically` 把这段高度收掉，
-        //   下方列表 `weight(1f)` 顺势铺满整屏 ⇒ 沉浸态下多看到一整屏歌；
-        //   唤醒（`onInteract` → `setLyricsControlsVisible(true)`）后 `expandVertically` 回来。
-        // ⚠⚠ **竖屏不许走 AnimatedVisibility**（2026-10-20 修 bug）：
-        //   `AnimatedVisibility` 首次组合时内部 `MutableTransitionState` 的 currentState
-        //   仍是 false、targetState 才是 true ⇒ **第一帧按退出态测量**
-        //   （`shrinkVertically` + `shrinkTowards = Top` ⇒ 高度 0、内容贴顶），
-        //   之后才播 enter 动画。
-        //   竖屏 `modeControlsVisible` 恒 true、本不该有任何动画，但只要这棵 Column
-        //   被重建（切页 / `npMorphElement` 重新配对 / `showResidentLayers` 翻转），
-        //   就会重新走一次首次组合 ⇒ 那一帧按钮栏"偏上且被压扁"，观感就是**偶发错位**，
-        //   再进一次页面时组件已在树中、不再复现（用户口径：「偶发四个按钮偏上，
-        //   再进一次就没了」）。
-        //   ⇒ 竖屏（visible 恒 true）直接渲染，从结构上消掉那一帧；
-        //     只有横屏才需要显隐动画。
-        // ⚠ 竖屏还必须在按钮栏**上方**显式补一段间距（2026-10-20 用户报障
-        //   「那四个按钮直接过于靠上」）：
-        //   之前走 AnimatedVisibility 时，enter = expandVertically(Top) + fadeIn(180ms)
-        //   —— 按钮栏是「晚 180ms 出现、且从上往下展开」的，主观上不会读成"贴顶"。
-        //   改成直接渲染后同一帧就位，调用点给的 `padding(top = 80dp)` 就不够了
-        //   （那 80dp 本来是给场景曲名栏让位的，不是给按钮栏的呼吸感）。
-        //   歌词页同位置用 88dp（见 MeloXIOSNowPlayingScene.kt 的 `.padding(top = 88.dp)`），
-        //   按钮栏是实心磨砂块、比文字更"重"，取 96dp 与顶部那一行拉开。
-        //   横屏不受影响：它的间距由自己的紧凑档与显隐动画共同决定。
-        val modeControlsTopGap = if (compact) 0.dp else 24.dp
+        // 四个独立胶囊直接叠在播放器流光上，不再采样或压暗整条背景。
         if (modeControlsVisible) {
             QueueModeControlsSurface(
                 state = state,
                 interactive = interactive,
                 onInteract = onInteract,
                 compact = compact,
-                motionAnimating = motionAnimating,
-                modifier = Modifier.padding(top = modeControlsTopGap),
+                modifier = Modifier.padding(top = if (compact) 0.dp else 16.dp, bottom = if (compact) 0.dp else 10.dp),
             )
-        } else {
-            AnimatedVisibility(
-                visible = false,
-                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(tween(180, easing = FastOutSlowInEasing)),
-                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(tween(160, easing = FastOutSlowInEasing)),
-            ) {
-                QueueModeControlsSurface(
-                    state = state,
-                    interactive = interactive,
-                    onInteract = onInteract,
-                    compact = compact,
-                    motionAnimating = motionAnimating,
-                )
-            }
         }
 
         Box(
@@ -442,101 +384,69 @@ private fun QueueModeControlsSurface(
     interactive: Boolean,
     onInteract: () -> Unit,
     modifier: Modifier = Modifier,
-    // ★ 横屏紧凑：外壳内边距与按钮间距等比收窄。四边仍等值（圆角法则），
-    //   只是整体压薄 —— 横屏可视高度只有竖屏一半，少一段 ≈ 多看到近半首歌。
     compact: Boolean = false,
-    // ★ 运动期间模糊降档（见 [MeloXQueuePanel] 的 `motionAnimating`）。
-    motionAnimating: Boolean = false,
 ) {
-    // 运动期间(页间切换 / 横竖屏)彻底关模糊：运动画面里胶囊模糊档位差不可辨，落定瞬时回满档；
-    // 直接削掉这块全屏玻璃的离屏高斯 pass。转屏时竖横两套同场，收益乘二。
-    val blurRadius = if (motionAnimating) 0.dp else QueueControlsBlurRadius
-    val surfacePadding = if (compact) QueueModeSurfacePaddingCompact else QueueModeSurfacePadding
-    val rowSpacing = if (compact) 8.dp else 12.dp
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            // 材质是**平滑圆角胶囊**（不是直角矩形，也不是小圆角卡片）：
-            // 直接用设计系统里那个胶囊 token（kyant 连续曲率 Capsule，迷你播放器 /
-            // 底栏胶囊同一个 Shape），所以外框与全 app 胶囊件曲率完全一致。
-            // 采样的是**场景背板**（artwork 层，与上方曲名栏同一条链路）——
-            // 它一定是不透明内容 ⇒ 这块只会是磨砂材质，不会透出任何歌单内容。
-            //
-            // ★ 圆角法则（2026-10-18 用户指定）：**外圆角 = 内圆角 + 内边距**。
-            //   内按钮也是同一个胶囊 token（48dp 高 ⇒ 半径 24dp），外壳高度
-            //   48 + 8×2 = 64dp ⇒ 胶囊半径 32dp = 24 + 8 ✓ 两层曲率同心。
-            //   ⚠ 内边距必须**四边等值**：横竖 padding 不一致时，单个外圆角
-            //     不可能同时满足两个方向的「+padding」，视觉上就会出现
-            //     「四角对不齐、蛋壳状」——这正是这条法则容易被破坏的地方。
-            .meloXBackdropBlur(
-                shape = MeloXShapes.capsule,
-                blurRadius = blurRadius,
-                surfaceColor = Color.Black.copy(alpha = QueueControlsTintAlpha),
-            )
-            .padding(surfacePadding),
-    ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(rowSpacing)) {
-            // 长按不松手 = 气泡显示当前档位的简略介绍（随状态变化），松手即消失。
-            QueueModeButton(
-                MeloXSymbol.Shuffle,
-                state.shuffleEnabled,
-                enabled = interactive,
-                hint = if (state.shuffleEnabled) "随机播放已开：歌单乱序播放" else "随机播放已关：按歌单顺序播放",
-                onClick = state::toggleShuffle,
-                onInteract = onInteract,
-                modifier = Modifier.weight(1f),
-                compact = compact,
-            )
-            QueueModeButton(
-                if (state.repeatMode == Player.REPEAT_MODE_ONE) MeloXSymbol.RepeatOne else MeloXSymbol.Repeat,
-                state.repeatMode != Player.REPEAT_MODE_OFF,
-                enabled = interactive,
-                hint = when (state.repeatMode) {
-                    Player.REPEAT_MODE_ONE -> "单曲循环：反复播放当前歌曲"
-                    Player.REPEAT_MODE_ALL -> "列表循环：播完歌单从头再放"
-                    else -> "循环已关：播完歌单即停"
-                },
-                onClick = state::cycleRepeatMode,
-                onInteract = onInteract,
-                modifier = Modifier.weight(1f),
-                compact = compact,
-            )
-            // 无尽播放按钮：仅在网易云提供「心动模式」档，非网易云退化为二态
-            // （关 → 无尽播放(∞) → 关），不出现心动档。图标随状态切换：
-            // 心动模式显 HeartPulse，其余显 Infinity；selected 覆盖两种「开」语义；
-            // 长按气泡说明当前档位与下一步去向。自动过渡是独立按钮（见下），不参与本循环。
-            val heartModeAvailable = state.heartModeAvailable
-            QueueModeButton(
-                if (heartModeAvailable && state.heartModeEnabled) MeloXSymbol.HeartPulse else MeloXSymbol.Infinity,
-                if (heartModeAvailable) state.autoplayEnabled || state.heartModeEnabled else state.autoplayEnabled,
-                enabled = interactive && !state.heartModeLoading,
-                hint = when {
-                    state.heartModeLoading -> "正在向网易云索取心动推荐…"
-                    heartModeAvailable && state.heartModeEnabled -> "心动模式已开：队列已换成心动推荐（再次点击关闭）"
-                    state.autoplayEnabled ->
-                        if (heartModeAvailable) "无尽播放已开：播完自动续播相似歌曲（再次点击切换心动模式）"
-                        else "无尽播放已开：播完自动续播相似歌曲（再次点击关闭）"
-                    else ->
-                        if (heartModeAvailable) "播放模式已关：点击开启无尽播放，再点切换心动模式"
-                        else "播放模式已关：点击开启无尽播放"
-                },
-                onClick = state::cyclePlayMode,
-                onInteract = onInteract,
-                modifier = Modifier.weight(1f),
-                compact = compact,
-                loading = state.heartModeLoading,
-            )
-            QueueModeButton(
-                MeloXSymbol.AutoMix,
-                state.autoMixEnabled,
-                enabled = interactive,
-                hint = if (state.autoMixEnabled) "自动过渡已开：歌曲间平滑衔接、智能重排队列" else "自动过渡已关：按队列顺序播放",
-                onClick = state::toggleAutoMix,
-                onInteract = onInteract,
-                modifier = Modifier.weight(1f),
-                compact = compact,
-            )
-        }
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 长按不松手 = 气泡显示当前档位的简略介绍（随状态变化），松手即消失。
+        QueueModeButton(
+            MeloXSymbol.Shuffle,
+            state.shuffleEnabled,
+            enabled = interactive,
+            hint = if (state.shuffleEnabled) "随机播放已开：歌单乱序播放" else "随机播放已关：按歌单顺序播放",
+            onClick = state::toggleShuffle,
+            onInteract = onInteract,
+            modifier = Modifier.weight(1f),
+            compact = compact,
+        )
+        QueueModeButton(
+            if (state.repeatMode == Player.REPEAT_MODE_ONE) MeloXSymbol.RepeatOne else MeloXSymbol.Repeat,
+            state.repeatMode != Player.REPEAT_MODE_OFF,
+            enabled = interactive,
+            hint = when (state.repeatMode) {
+                Player.REPEAT_MODE_ONE -> "单曲循环：反复播放当前歌曲"
+                Player.REPEAT_MODE_ALL -> "列表循环：播完歌单从头再放"
+                else -> "循环已关：播完歌单即停"
+            },
+            onClick = state::cycleRepeatMode,
+            onInteract = onInteract,
+            modifier = Modifier.weight(1f),
+            compact = compact,
+        )
+        // 无尽播放按钮：仅在网易云提供「心动模式」档，非网易云退化为二态
+        // （关 → 无尽播放(∞) → 关），不出现心动档。图标随状态切换：
+        // 心动模式显 HeartPulse，其余显 Infinity；selected 覆盖两种「开」语义；
+        // 长按气泡说明当前档位与下一步去向。自动过渡是独立按钮（见下），不参与本循环。
+        val heartModeAvailable = state.heartModeAvailable
+        QueueModeButton(
+            if (heartModeAvailable && state.heartModeEnabled) MeloXSymbol.HeartPulse else MeloXSymbol.Infinity,
+            if (heartModeAvailable) state.autoplayEnabled || state.heartModeEnabled else state.autoplayEnabled,
+            enabled = interactive && !state.heartModeLoading,
+            hint = when {
+                state.heartModeLoading -> "正在向网易云索取心动推荐…"
+                heartModeAvailable && state.heartModeEnabled -> "心动模式已开：队列已换成心动推荐（再次点击关闭）"
+                state.autoplayEnabled ->
+                    if (heartModeAvailable) "无尽播放已开：播完自动续播相似歌曲（再次点击切换心动模式）"
+                    else "无尽播放已开：播完自动续播相似歌曲（再次点击关闭）"
+                else ->
+                    if (heartModeAvailable) "播放模式已关：点击开启无尽播放，再点切换心动模式"
+                    else "播放模式已关：点击开启无尽播放"
+            },
+            onClick = state::cyclePlayMode,
+            onInteract = onInteract,
+            modifier = Modifier.weight(1f),
+            compact = compact,
+            loading = state.heartModeLoading,
+        )
+        QueueModeButton(
+            MeloXSymbol.AutoMix,
+            state.autoMixEnabled,
+            enabled = interactive,
+            hint = if (state.autoMixEnabled) "自动过渡已开：歌曲间平滑衔接、智能重排队列" else "自动过渡已关：按队列顺序播放",
+            onClick = state::toggleAutoMix,
+            onInteract = onInteract,
+            modifier = Modifier.weight(1f),
+            compact = compact,
+        )
     }
 }
 
@@ -639,21 +549,20 @@ private fun QueueModeButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onInteract: () -> Unit = {},
-    // ★ 横屏紧凑：按钮高度收窄（48 → 24dp），圆角法则仍成立（内 12 + 内边距 3 = 外 15）。
-    // 图标同比例缩（24 → 14dp / iconSize 22 → 13sp）。占用高度从 64dp 降到 30dp。
     compact: Boolean = false,
-    /**
-     * 该档位的动作正在后台取数据（目前只有「进心动模式」：要先去网易云拉推荐队列）。
-     *
-     * 视觉是**图标呼吸**而不是置灰：置灰会被读成"按钮坏了"，而这里只是等一两秒。
-     * 呼吸走 `graphicsLayer { alpha }`（绘制相位读值），不触发重组 —— 与播放页
-     * 「组合期禁读动画值」同一口径。
-     */
     loading: Boolean = false,
 ) {
-    val buttonHeight = if (compact) QueueModeButtonHeightCompact else QueueModeButtonHeight
-    val iconSizeDp = if (compact) 14.dp else 24.dp
-    val iconFontSize = if (compact) 13.sp else 22.sp
+    val buttonHeight = if (compact) 30.dp else 36.dp
+    val iconSize = if (compact) 18.dp else 22.dp
+    val label = when (symbol) {
+        MeloXSymbol.Shuffle -> "随机播放"
+        MeloXSymbol.Repeat -> "列表循环"
+        MeloXSymbol.RepeatOne -> "单曲循环"
+        MeloXSymbol.Infinity -> "无尽播放"
+        MeloXSymbol.HeartPulse -> "心动模式"
+        MeloXSymbol.AutoMix -> "自动过渡"
+        else -> null
+    }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     var showHint by remember { mutableStateOf(false) }
@@ -684,14 +593,17 @@ private fun QueueModeButton(
     Box(
         modifier = modifier
             .height(buttonHeight)
-            // 内圆角 = 胶囊（48dp 高 ⇒ 24dp），与外壳同一个 `MeloXShapes.capsule`
-            // token ⇒ 内 24 + 内边距 8 = 外 32，两层曲率同心（见外壳处的法则注释）。
+            // Isolate just this button: DstOut cuts the glyph out of the capsule, not the backdrop.
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+                blendMode = BlendMode.Plus
+            }
             .clip(MeloXShapes.capsule)
-            .background(Color.White.copy(alpha = if (selected) .70f else .12f))
+            .background(Color.White.copy(alpha = if (selected) .45f else .10f))
             .combinedClickable(
                 enabled = enabled,
                 interactionSource = interaction,
-                indication = LocalIndication.current,
+                indication = null,
                 role = Role.Button,
                 onClick = {
                     // 点按钮即交互 ⇒ 唤出底部控件条（此刻它多半是显出的）。
@@ -705,38 +617,44 @@ private fun QueueModeButton(
                     haptic(HapticFeedbackType.LongPress)
                 },
             )
-            .semantics { this.selected = selected },
+            .semantics {
+                this.selected = selected
+                if (label != null) contentDescription = label
+            },
         contentAlignment = Alignment.Center,
     ) {
-        MeloXSymbolIcon(
-            symbol = symbol,
-            modifier = Modifier
-                .size(iconSizeDp)
-                // 呼吸只在绘制相位读值：不重建、不触发本按钮重组。
-                .graphicsLayer { alpha = loadingAlpha?.value ?: 1f },
-            color = when {
-                // loading 期间按钮是禁用的，但那只是防重入 —— 视觉上不该跟着置灰，
-                // 否则"等一秒"会被读成"这个档位也不可用"。
-                !enabled && !loading -> Color.White.copy(alpha = .25f)
-                selected -> Color.Black.copy(alpha = .62f)
-                else -> Color.White.copy(alpha = .86f)
-            },
-            iconSize = iconFontSize,
-            contentDescription = when (symbol) {
-                MeloXSymbol.Shuffle -> "随机播放"
-                MeloXSymbol.Repeat -> "列表循环"
-                MeloXSymbol.RepeatOne -> "单曲循环"
-                MeloXSymbol.Infinity -> "无尽播放"
-                MeloXSymbol.AutoMix -> "自动过渡"
-                MeloXSymbol.HeartPulse -> "心动模式"
-                else -> null
-            },
-        )
+        val icon = Modifier.size(iconSize).graphicsLayer {
+            alpha = loadingAlpha?.value ?: 1f
+            if (selected) {
+                compositingStrategy = CompositingStrategy.Offscreen
+                blendMode = BlendMode.DstOut
+            }
+        }
+        val tint = Color.White.copy(alpha = when {
+            selected -> 1f
+            enabled || loading -> .8f
+            else -> .3f
+        })
+        // Use the same normalized vector paths as the playback badge. A font glyph can
+        // overflow its offscreen layer; this is particularly visible on the selected ∞.
+        when (symbol) {
+            MeloXSymbol.AutoMix -> Canvas(icon) {
+                val d = size.minDimension
+                val radius = d * .28f
+                val stroke = Stroke(d * .078f, cap = StrokeCap.Round)
+                drawCircle(tint, radius, Offset(.367f * d, center.y), style = stroke)
+                drawArc(
+                    tint, -119f, 238f, false, Offset(.353f * d, center.y - radius),
+                    Size(radius * 2, radius * 2), style = stroke,
+                )
+            }
+            MeloXSymbol.HeartPulse -> HeartPulseVectorIcon(icon, tint, null)
+            else -> MeloXPlaybackModeGlyph(symbol, iconSize, icon, tint, inkInset = .065f)
+        }
         if (showHint) {
             Popup(
                 alignment = Alignment.TopStart,
                 // 气泡悬在按钮上方，间距 8dp ⇒ offset = -(按钮高 + 8dp)。
-                // 竖屏档按钮 48dp ⇒ 56dp；横屏紧凑档 32dp ⇒ 40dp。
                 offset = IntOffset(0, with(density) { -(buttonHeight + 8.dp).roundToPx() }),
                 onDismissRequest = { showHint = false },
                 properties = PopupProperties(focusable = false),
@@ -788,38 +706,6 @@ private val QueueListTopFade = 24.dp
  *   探出来一半、末梢化开"（Apple Music 队列页的观感），而不是"切一刀"或"空一块"。
  */
 private val QueueListBottomFade = 32.dp
-
-/** 模式区模糊半径：与上方曲名栏（20dp）同档，顶部两块材质观感一致。 */
-private val QueueControlsBlurRadius = 20.dp
-
-/**
- * 模式按钮高度。内圆角 = 本值 ÷ 2（胶囊形），是「外圆角 = 内圆角 + 内边距」的**内**项。
- */
-private val QueueModeButtonHeight = 48.dp
-
-/**
- * ★ 横屏紧凑模式按钮高度：24dp ⇒ 内胶囊半径 12 + 内边距 3 = 外 15，圆角法则仍成立。
- *
- * 2026-10-20 用户两轮反馈「没感觉有任何变化」后定档：
- * 前两档（48→40→32）在 4x 密度（density=640）下只差 12dp=48px / 8dp=32px，
- * 横屏视口仅 360dp 高，肉眼看不出。这里一次压到 24dp（外壳总高 30dp），
- * 相对竖屏 64dp 省 34dp ≈ 136px ≈ 一整首歌（行步长 56dp）的六成，观感明确。
- * 图标同比例缩到 14dp，仍大于 comfortable touch target 的视觉下限。
- */
-private val QueueModeButtonHeightCompact = 24.dp
-
-/**
- * 模式区外壳的内边距。**必须四边等值**，否则「外圆角 = 内圆角 + 内边距」在横竖两个
- * 方向对不上（单个外圆角只有一个值）⇒ 四角视觉不齐。
- * 现值 8dp：外壳高 48 + 8×2 = 64 ⇒ 外胶囊半径 32 = 内胶囊 24 + 8 ✓
- */
-private val QueueModeSurfacePadding = 8.dp
-
-/** ★ 横屏紧凑模式外壳内边距：3dp ⇒ 外壳高 24 + 3×2 = 30 ⇒ 外胶囊半径 15 = 内胶囊 12 + 3 ✓ */
-private val QueueModeSurfacePaddingCompact = 3.dp
-
-/** 模式区暗色罩：只压一点，保证四键可读，同时保留 artwork 的层次。 */
-private const val QueueControlsTintAlpha = 0.10f
 
 /**
  * 唤出底部控件条的「向下滑」判定阈值：手指相对按下点**向下**位移超过这个值，
