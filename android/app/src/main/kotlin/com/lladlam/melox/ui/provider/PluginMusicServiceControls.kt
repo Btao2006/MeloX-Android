@@ -77,15 +77,20 @@ internal fun PluginMusicServiceControls(
 
 /** Settings points to music services; it never lists/install-switches unrelated plugins. */
 @Composable
-internal fun SelectedPluginServicesCard(source: SourceId, onOpenServices: (() -> Unit)?) {
+internal fun selectedPluginServiceSubtitle(source: SourceId): String {
     val context = LocalContext.current
     val manager = remember(context) { MeloXPlugins.get(context) }
     val plugins by manager.plugins.collectAsState()
-    val manifest = plugins[source]?.manifest?.takeIf { it.isMusicSource }
+    return plugins[source]?.manifest?.takeIf { it.isMusicSource }?.name
+        ?: stringResource(R.string.provider_plugin_source_unavailable)
+}
+
+@Composable
+internal fun SelectedPluginServicesCard(subtitle: String, onOpenServices: (() -> Unit)?) {
     MeloXPreferenceGroup {
         MeloXPreferenceRow(
             title = stringResource(R.string.tab_services),
-            subtitle = manifest?.name ?: stringResource(R.string.provider_plugin_source_unavailable),
+            subtitle = subtitle,
             leading = { MeloXSymbolIcon(MeloXSymbol.MusicNote, Modifier.size(30.dp), MeloXSystemColors.Red) },
             onClick = onOpenServices,
             showTopSeparator = false,

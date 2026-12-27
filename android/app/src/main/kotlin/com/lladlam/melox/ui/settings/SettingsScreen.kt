@@ -428,9 +428,21 @@ fun SettingsScreen(
         if (session.isLoggedIn) session.refreshProfile()
     }
 
-    val normalized = search.text.trim().lowercase()
-    val hasPluginExtensions = hasPluginUiEntries(PluginUiSlot.Extensions, normalized)
-    val lyricsSearchItems = if (normalized.isBlank()) emptyList() else listOf(
+    val filter = remember(search.text) { SettingsHomeFilter(search.text) }
+    val builtIn = sourceId.builtIn
+    val pluginSubtitle = if (builtIn == null) com.lladlam.melox.ui.provider.selectedPluginServiceSubtitle(sourceId) else null
+    val serviceVisible = onOpenServices != null || pluginSubtitle != null
+    val showAccountCard = filter.showsCard(
+        source = builtIn,
+        serviceTitle = if (serviceVisible) stringResource(R.string.tab_services) else null,
+        pluginSubtitle = pluginSubtitle,
+        accountTitle = stringResource(R.string.accessibility_account),
+        loginTitle = stringResource(R.string.account_login_service,
+            if (builtIn == MusicSource.Netease) stringResource(R.string.account_netease) else sourceId.displayName),
+        neteaseKeywords = stringResource(R.string.settings_account_keywords),
+    )
+    val hasPluginExtensions = hasPluginUiEntries(PluginUiSlot.Extensions, filter.query)
+    val lyricsSearchItems = if (!filter.active) emptyList() else listOf(
         SettingsItem(SettingsRoute.SystemPlayback, stringResource(R.string.settings_route_system_playback), "▣", "系统歌词显示 通知 锁屏 system lyrics"),
         SettingsItem(SettingsRoute.FloatingLyrics, stringResource(R.string.settings_route_floating), "▤", "悬浮窗歌词 悬浮歌词 floating lyrics"),
     )
@@ -442,8 +454,7 @@ fun SettingsScreen(
                 SettingsRoute.KugouLiteVip -> sourceId.builtIn == MusicSource.KugouLite
                 else -> true
             }
-            supported && (normalized.isBlank() || listOf(item.route.title, item.subtitle, item.keywords)
-                .joinToString(" ").lowercase().contains(normalized))
+            supported && (!filter.active || filter.matches(item.route.title, item.subtitle, item.keywords))
         }
         filtered.takeIf { it.isNotEmpty() || (section.title == "扩展" && hasPluginExtensions) }?.let { SettingsSection(section.title, it) }
     }
@@ -494,9 +505,11 @@ fun SettingsScreen(
         MeloXLocalFilterField(search, { search = it }, stringResource(R.string.settings_search_placeholder))
         Spacer(Modifier.height(20.dp))
 
-        if (normalized.isBlank() || stringResource(R.string.settings_account_keywords).contains(normalized)) {
-            if (sourceId.builtIn == null) com.lladlam.melox.ui.provider.SelectedPluginServicesCard(sourceId, onOpenServices) else SettingsAccountCard(
-                source = sourceId.builtIn ?: source,
+        if (showAccountCard) {
+            if (pluginSubtitle != null) {
+                com.lladlam.melox.ui.provider.SelectedPluginServicesCard(pluginSubtitle, onOpenServices)
+            } else SettingsAccountCard(
+                source = builtIn ?: source,
                 revision = accountRevision,
                 session = session,
                 onLogin = onLogin,
@@ -516,15 +529,17 @@ fun SettingsScreen(
                 else -> R.string.settings_section_about
             })
             // Search results must stay visible even when their section is collapsed.
-            val expanded = normalized.isNotBlank() || section.title !in collapsed
+            val expanded = filter.active || section.title !in collapsed
+            // A search temporarily expands matches. Its headings must not alter saved preferences.
+            val toggle = if (filter.active) Modifier else Modifier.clickable {
+                val next = if (expanded) collapsed + section.title else collapsed - section.title
+                collapsedSections = next.joinToString("|")
+                MeloXSettingsPreferences.setString(context, "settings_collapsed_sections", collapsedSections)
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        val next = if (section.title in collapsed) collapsed - section.title else collapsed + section.title
-                        collapsedSections = next.joinToString("|")
-                        MeloXSettingsPreferences.setString(context, "settings_collapsed_sections", collapsedSections)
-                    }
+                    .then(toggle)
                     .padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -535,14 +550,14 @@ fun SettingsScreen(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                 )
-                MeloXSymbolIcon(
+                if (!filter.active) MeloXSymbolIcon(
                     symbol = MeloXSymbol.ChevronRight,
                     modifier = Modifier.size(18.dp).rotate(if (expanded) 90f else 0f),
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.38f),
                 )
             }
             if (expanded) {
-                if (section.title == "扩展") PluginUiEntries(PluginUiSlot.Extensions, filter = normalized)
+                if (section.title == "扩展") PluginUiEntries(PluginUiSlot.Extensions, filter = filter.query)
                 if (section.items.isNotEmpty()) SettingsSectionCard(section) { selected ->
                     if (selected == SettingsRoute.Messages && onOpenMessages != null) {
                         onOpenMessages()
@@ -556,7 +571,7 @@ fun SettingsScreen(
             }
         }
 
-        if (visibleSections.isEmpty() && normalized.isNotBlank()) {
+        if (filter.showEmpty(hasCard = showAccountCard, hasSections = visibleSections.isNotEmpty())) {
             Text(
                 stringResource(R.string.settings_search_empty),
                 modifier = Modifier.padding(vertical = 36.dp),
@@ -564,7 +579,7 @@ fun SettingsScreen(
             )
         }
 
-        if (normalized.isBlank()) {
+        if (!filter.active) {
             SettingsResetCard()
             Spacer(Modifier.height(18.dp))
             if (session.isLoggedIn) {
