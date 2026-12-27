@@ -1,5 +1,6 @@
 package com.lladlam.melox.ui.settings
 
+import com.lladlam.melox.ui.glass.MeloXTaskProgress
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -33,8 +34,8 @@ import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
 import com.lladlam.melox.ui.glass.MeloXGlassSelectionItem
 import com.lladlam.melox.ui.glass.MeloXGlassSelectionMenu
 import com.lladlam.melox.ui.glass.MeloXGlassToggle
-import com.lladlam.melox.ui.glass.MeloXIosGroupedList
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceGroup
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import com.lladlam.melox.ui.glass.MeloXPinnedListPage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -128,8 +129,8 @@ internal fun PlaylistMigrationScreen(onBack: () -> Unit) {
                     legacyHideAnchor = false,
                 ) { open ->
                     val signedIn = sources.any { it.signedIn }
-                    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-                        MeloXIosListRow(
+                    MeloXPreferenceGroup {
+                        MeloXPreferenceRow(
                             title = sources.firstOrNull { it.id == source }?.name
                                 ?: stringResource(R.string.playlist_migration_source),
                             subtitle = if (signedIn) null else stringResource(R.string.playlist_migration_login_required),
@@ -140,9 +141,9 @@ internal fun PlaylistMigrationScreen(onBack: () -> Unit) {
                 }
                 if (source != null) {
                     Text(stringResource(R.string.playlist_migration_targets), style = MaterialTheme.typography.titleMedium)
-                    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
+                    MeloXPreferenceGroup {
                         targets.forEachIndexed { index, target ->
-                            MeloXIosListRow(
+                            MeloXPreferenceRow(
                                 title = target.name,
                                 subtitle = if (target.signedIn) null else stringResource(R.string.playlist_migration_login_required),
                                 subtitleMaxLines = 4,
@@ -181,7 +182,7 @@ internal fun PlaylistMigrationScreen(onBack: () -> Unit) {
             }
         }
         items(playlists, key = { "playlist:${it.id.sourceId.value}:${it.id.value}" }) { playlist ->
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = playlist.title,
                 subtitle = playlist.trackCount?.let { stringResource(R.string.playlist_migration_track_count, it) },
                 trailing = {
@@ -195,6 +196,7 @@ internal fun PlaylistMigrationScreen(onBack: () -> Unit) {
             Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (running) {
                     Text(stringResource(R.string.playlist_migration_progress, results.size, total))
+                    MeloXTaskProgress(if (total > 0) results.size.toFloat() / total else null)
                 } else {
                     if (stopped) Text(stringResource(R.string.playlist_migration_stopped))
                     MeloXGlassButton(
@@ -222,7 +224,7 @@ internal fun PlaylistMigrationScreen(onBack: () -> Unit) {
             }
         }
         items(results) { result ->
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(R.string.playlist_migration_result_title, result.playlist, result.target),
                 subtitle = stringResource(
                     if (result.failed) R.string.playlist_migration_result_failed else R.string.playlist_migration_result,
