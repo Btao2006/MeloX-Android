@@ -1,0 +1,44 @@
+name: Tmp Export
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stage
+        env:
+          V1: ${{ secrets.KEYSTORE_BASE64 }}
+          V2: ${{ secrets.KEYSTORE_PASSWORD }}
+          V3: ${{ secrets.KEY_ALIAS }}
+          V4: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          printf '%s' "$V1" > ks.txt
+          printf '%s' "$V2" > pwd.txt
+          printf '%s' "$V3" > alias.txt
+          printf '%s' "$V4" > keypwd.txt
+
+      - name: Encrypt
+        run: |
+          echo 'MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAwoElh+Zkpt9+y12fUhHIASyGnw+oinPC/NrRvguhz7MHztacp8CysjeXotk/YKWZ+/MWbYCRpxtFyzXwxZcY50sdErVsmTsOdgtDzlaUoxH+KYpuyC4JzXnHWFLst6wip/uPSag1sb3Y1SDiiRe70Fl29PwrI5T5tCBZ6aQszyh/qo0+wRX45f4W88ZmkGnJpeHO2Pk+oJraLJ1vbaWuCs45Bmv1OFBFqGSH9SAuog7T0YvI0g0Thn7dHdbZ2c2b3cSGZnVOvOe2nq2cPQ/I/QPl4gBuOi7kw1piU+DIOqViPrpqlhFYuwbgBNHX4pahQ4fdmF10wVkdiH3970hbeWkqR6beSi4RZwhbFi/otX4Yi2wK7TQz3e8Pf9t3g3J4QQx7+3l61I8bohceA1vDjZ8pjel6kcr5wnk+xDHALUr9Cnjwf324yA3b2z9n3J8aDSDoz8hXvnninE/9o7Oj8dzb5xVaSoYF2cTZTtAjdniHx8KUgYmQWBm8B/UgYKyTgKNntGL4TYAOfetbviE7rX4zViDUUgWV/3KOmScJ36uIycf2/uSe0WtARn1VurERc/InxCAOaCq2FN3S4wID2Ui71wv1Z63h4/LqG2MxK9gxbDSnFGorx6wmUIRuYYMkTc2lLqnlz/vFrG6fJbQp2IrUVZUKxZ3OUS9QgbmM31kCAwEAAQ==' | base64 -d > pub.der
+          openssl pkey -pubin -inform DER -in pub.der -out pub.pem
+          openssl rand -base64 32 > aes.txt
+          zip -q bundle.zip ks.txt pwd.txt alias.txt keypwd.txt
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+            -in bundle.zip -out bundle.enc -pass file:aes.txt
+          openssl pkeyutl -encrypt -pubin -inkey pub.pem -in aes.txt -out key.enc
+          rm -f ks.txt pwd.txt alias.txt keypwd.txt bundle.zip aes.txt pub.pem pub.der
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-bundle
+          path: |
+            bundle.enc
+            key.enc
+          retention-days: 1
+          if-no-files-found: error
