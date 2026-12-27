@@ -7,9 +7,27 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Shader
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import kotlin.math.roundToInt
+
+/** Restore straight onto the already painted backdrop, OUTSIDE reveal and edge fade.
+ * ADD is the pre-29 spelling of Plus. Never apply this to the plugin/menu siblings. */
+internal fun Modifier.lyricLight(enabled: Boolean): Modifier = if (!enabled) this else drawWithCache {
+    val add = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD) }
+    onDrawWithContent {
+        val canvas = drawContext.canvas.nativeCanvas
+        val checkpoint = canvas.saveLayer(0f, 0f, size.width, size.height, add)
+        try {
+            drawContent()
+        } finally {
+            canvas.restoreToCount(checkpoint)
+        }
+    }
+}
 
 internal class SweepMask(
     val sweep: LyricSweep,

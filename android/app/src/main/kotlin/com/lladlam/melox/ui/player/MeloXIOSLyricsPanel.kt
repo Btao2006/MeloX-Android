@@ -135,6 +135,7 @@ import com.lladlam.melox.MeloXAppVisibility
 import com.lladlam.melox.ui.settings.MeloXLyricsStyle
 import com.lladlam.melox.ui.theme.MeloXPingFangFont
 import com.lladlam.melox.R
+import com.lladlam.melox.ui.settings.MeloXPlayerBackgroundMode
 import com.lladlam.melox.ui.settings.MeloXLyricsRenderingQuality
 import com.lladlam.melox.ui.settings.MeloXLyricAnnotationDisplayMode
 import com.lladlam.melox.ui.settings.MeloXLyricsGroupingMode
@@ -1596,10 +1597,15 @@ private fun MeloXAppleMusicLyricsPanel(
                 //   我们这里先整块关掉渐隐，观感差异只在最上/最下几行）。
                 val hasEdgeFade = (edgeFadeTopPx > 0f || edgeFadeBottomPx > 0f ||
                     edgeFadeTerminalPx > 0f) && hdrBoost <= 1.001f
+                val addLight = hdrBoost <= 1.001f && when (MeloXSettingsRuntime.playerBackgroundMode) {
+                    MeloXPlayerBackgroundMode.FlowingLight, MeloXPlayerBackgroundMode.AppleLyrics -> true
+                    else -> false
+                }
                 Layout(
                     modifier = Modifier
                         .fillMaxSize()
                         .clipToBounds()
+                        .lyricLight(addLight)
                         // 上下边缘渐隐（替换此前"留空让位"的做法）。所有 fade 参数都是默认值
                         // （0 / 0 / 0）时不建离屏层、修饰符内部短路 ⇒ 旧调用点逐字节一致。
                         .graphicsLayer {
@@ -1619,11 +1625,11 @@ private fun MeloXAppleMusicLyricsPanel(
                             //   观感是「加载好了又整体上滑一下再落位」。reveal 现在只做淡入，
                             //   第一帧即最终位置。
                             alpha = lyricsReveal.value
-                            if (hasEdgeFade) {
+                            if (hasEdgeFade && !addLight) {
                                 compositingStrategy = CompositingStrategy.Offscreen
                             }
                         }
-                        .lyricsEdgeFade(edgeFadeTopPx, edgeFadeBottomPx, edgeFadeTerminalPx),
+                        .then(if (hasEdgeFade) Modifier.lyricsEdgeFade(edgeFadeTopPx, edgeFadeBottomPx, edgeFadeTerminalPx) else Modifier),
                     content = {
                         LazyColumn(
                             state = listState,
@@ -3212,7 +3218,7 @@ private fun sourceEdgeProximityBlur(
  * 行不是"被切掉"，而是在抵达边界之前就淡成透明。
  *
  * ⚠ `BlendMode.DstIn` 只对**离屏图层内部**有意义，必须与
- * `CompositingStrategy.Offscreen` 配对使用 —— 否则 DstIn 会落到父级画布上、
+ * `lyricLight` 或 `CompositingStrategy.Offscreen` 配对使用 —— 否则 DstIn 会落到父级画布上、
  * 把整屏（含左侧大封面）一并挖空。调用点已按此设置 `compositingStrategy`。
  *
  * @param topFadePx 顶部渐隐带高度：0 = 面板顶，topFadePx = 完全显形处。
