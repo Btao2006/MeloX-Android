@@ -110,8 +110,6 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
@@ -122,7 +120,6 @@ import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.LayoutDirection
 import com.lladlam.melox.core.lyrics.LyricAccompaniment
 import com.lladlam.melox.core.lyrics.LyricHighlightStrategy
 import com.lladlam.melox.core.lyrics.LyricLine
@@ -247,9 +244,6 @@ private object UpstreamLyrics {
     const val LONG_TONE_THRESHOLD_MS = 950f
     const val LONG_TONE_MAX_SCALE = 1.0625f
     const val GLOW_TAIL_MS = 550f
-    const val HIGHLIGHT_GRADIENT_WIDTH = 0.7f
-    const val HIGHLIGHT_GRADIENT_REDUCTION = 0.65f
-    const val UNPLAYED_OPACITY = 0.3f
     const val UNPLAYED_BLUR_LEAD_MS = 2400f
     const val MIN_UNPLAYED_BLUR_FRACTION = 0.12f
     const val LIFT_CONTINUATION_MS = 320f
@@ -1745,30 +1739,13 @@ private fun MeloXAppleMusicLyricsPanel(
                         } else {
                             0f
                         }) * (1f - scrubFlat)
-                        val distanceOpacity = sourceDistanceOpacity(
-                            distance,
-                            lyricStridePx,
-                            MeloXSettingsRuntime.lyricDimAmount,
-                            effectiveFocus,
-                        )
-                        val emphasis = sourceEmphasis(effectiveFocus, MeloXSettingsRuntime.lyricDimAmount)
-                        val rowAlphaRaw = (distanceOpacity * emphasis * disappearAlpha).coerceIn(0f, 1f)
-                        // 拖动预览时的「同层」目标：预览行保持全亮，其余行统一到固定浅灰
-                        //（不是随距离连续衰减的层级）⇒ 整篇一样清晰，只有对应位置亮。
-                        val flatLineAlpha = if (index == scrubActiveIndex) 1f else .62f
+                        // Row gain and the word mask are separate. In an additive layer
+                        // alpha scales premultiplied RGB without darkening the destination.
+                        val dim = MeloXSettingsRuntime.lyricDimAmount
+                        val idle = 1f - dim * (if (isBrowsingLyrics) .28f else .60f)
+                        val rowAlphaRaw = (idle + (1f - idle) * effectiveFocus) * disappearAlpha
+                        val flatLineAlpha = if (index == scrubActiveIndex) 1f else .72f
                         val rowAlpha = rowAlphaRaw + (flatLineAlpha - rowAlphaRaw) * scrubFlat
-                        val followingLineAlpha = sourceDistanceOpacity(
-                            lyricStridePx,
-                            lyricStridePx,
-                            MeloXSettingsRuntime.lyricDimAmount,
-                            0f,
-                        ) * sourceEmphasis(0f, MeloXSettingsRuntime.lyricDimAmount)
-                        val timedUnplayedRaw = (followingLineAlpha / rowAlphaRaw.coerceAtLeast(.001f))
-                            .coerceIn(0f, 1f)
-                        // ⚠ 扁平化后行 alpha 已统一到 1，未播放字必须换成**绝对**透明度：
-                        //   再乘相对比值会 clamp 到 1 ⇒ 整行全白，"逐字亮到哪"就看不出来了。
-                        val timedUnplayedAlpha = timedUnplayedRaw +
-                            (followingLineAlpha - timedUnplayedRaw) * scrubFlat
                         val scaleRaw = focusScaleOverride ?: (
                             1f + (MeloXSettingsRuntime.lyricFocusScale - 1f) *
                                 max(scaleProgress[index].value, fp)
@@ -1812,12 +1789,6 @@ private fun MeloXAppleMusicLyricsPanel(
                             reduceMotion = MeloXSettingsRuntime.lyricReduceMotion,
                             focusProgress = effectiveFocus,
                             timingEffectsStrength = if (plainHighlight) 0f else if (lineInFocus) 1f else effectiveFocus,
-                            // `plainHighlight` 只关「弹跳 / 发光」这类时间特效，不能连逐字揭示一起关掉：
-                            // 否则 Apple Music 外观只剩行级高亮（用户报「弥乐有逐字、Apple Music 没有」）。
-                            keepWordReveal = plainHighlight &&
-                                MeloXSettingsRuntime.lyricWordByWordEnabled &&
-                                line.syllables.isNotEmpty(),
-                            timedUnplayedAlpha = timedUnplayedAlpha,
                             visualScale = quantizedScale,
                             visualOffsetPx = visualOffset,
                             // 伴唱在唱时整行常亮，不再跟着主歌词的时间窗变暗。
@@ -1979,13 +1950,11 @@ private fun MeloXUpstreamLyricLine(
     playbackTimeProvider: () -> Long,
     sungColor: Color = Color.White,
     hdrBoost: Float = 1f,
-    keepWordReveal: Boolean = false,
     supportsTimedLyrics: Boolean,
     fontScale: Float,
     reduceMotion: Boolean,
     focusProgress: Float,
     timingEffectsStrength: Float,
-    timedUnplayedAlpha: Float,
     visualScale: Float,
     visualOffsetPx: Float,
     rowAlpha: Float,
@@ -2054,7 +2023,7 @@ private fun MeloXUpstreamLyricLine(
         horizontalAlignment = lineAlignment,
     ) {
         accompanimentBefore.forEach { vocal ->
-            MeloXTimedAccompaniment(vocal, playbackTimeProvider, fontScale, reduceMotion, renderingQuality, quantizedBlur)
+            MeloXTimedAccompaniment(vocal, playbackTimeProvider, fontScale, reduceMotion, renderingQuality, quantizedBlur, sungColor)
         }
         if (reserveRomanization) {
             MeloXRubyLyricText(
@@ -2067,9 +2036,9 @@ private fun MeloXUpstreamLyricLine(
                 fontScale = fontScale,
                 reduceMotion = reduceMotion,
                 timingEffectsStrength = timingEffectsStrength,
-                unplayedAlpha = timedUnplayedAlpha,
                 renderingQuality = renderingQuality,
                 softBlurDp = quantizedBlur,
+                sungColor = sungColor,
                 showRuby = showRomanization,
                 modifier = leadOpacity.fillMaxWidth(),
             )
@@ -2084,18 +2053,16 @@ private fun MeloXUpstreamLyricLine(
                 // merely reveal and lift according to the selected mode.
                 reduceMotion = reduceMotion,
                 timingEffectsStrength = timingEffectsStrength,
-                unplayedAlpha = timedUnplayedAlpha,
                 renderingQuality = renderingQuality,
                 softBlurDp = quantizedBlur,
                 modifier = leadOpacity.fillMaxWidth(),
                 sungColor = sungColor,
                 hdrBoost = hdrBoost,
-                keepWordReveal = keepWordReveal,
             )
         }
 
         accompanimentAfter.forEach { vocal ->
-            MeloXTimedAccompaniment(vocal, playbackTimeProvider, fontScale, reduceMotion, renderingQuality, quantizedBlur)
+            MeloXTimedAccompaniment(vocal, playbackTimeProvider, fontScale, reduceMotion, renderingQuality, quantizedBlur, sungColor)
         }
 
         val translationSize = max(
@@ -2152,6 +2119,7 @@ private fun MeloXTimedAccompaniment(
     reduceMotion: Boolean,
     renderingQuality: MeloXLyricsRenderingQuality,
     softBlurDp: Float,
+    sungColor: Color,
 ) {
     val end = remember(vocal) { LyricTimelineProcessor.accompanimentEndMs(vocal) }
     // ⚠ 两件事要分开：
@@ -2191,7 +2159,8 @@ private fun MeloXTimedAccompaniment(
             MeloXGlyphLyricText(
                 line = vocalLine,
                 playbackTimeProvider = playbackTimeProvider,
-                supportsTimedLyrics = vocal.syllables.isNotEmpty(),
+                supportsTimedLyrics = vocalSyllables.isNotEmpty() && MeloXSettingsRuntime.lyricWordByWordEnabled,
+                sungColor = sungColor,
                 fontScale = fontScale * .68f,
                 reduceMotion = reduceMotion,
                 timingEffectsStrength = 1f,
@@ -2221,9 +2190,9 @@ private fun MeloXRubyLyricText(
     fontScale: Float,
     reduceMotion: Boolean,
     timingEffectsStrength: Float,
-    unplayedAlpha: Float,
     renderingQuality: MeloXLyricsRenderingQuality,
     softBlurDp: Float = 0f,
+    sungColor: Color,
     showRuby: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -2247,7 +2216,7 @@ private fun MeloXRubyLyricText(
     )
     BoxWithConstraints(modifier = modifier) {
         val widthPx = with(density) { maxWidth.roundToPx().coerceAtLeast(1) }
-        val layout = remember(line.text, widthPx, measureStyle) {
+        val layout = remember(line.text, widthPx, measureStyle, textMeasurer, density, LocalLayoutDirection.current, MeloXPingFangFont.revision) {
             textMeasurer.measure(
                 text = AnnotatedString(line.text),
                 style = measureStyle,
@@ -2264,12 +2233,12 @@ private fun MeloXRubyLyricText(
             segments.forEach { segment ->
                 MeloXGlyphLyricText(
                     line = segment.line,
+                    sungColor = sungColor,
                     playbackTimeProvider = playbackTimeProvider,
                     supportsTimedLyrics = supportsTimedLyrics,
                     fontScale = fontScale,
                     reduceMotion = reduceMotion,
                     timingEffectsStrength = timingEffectsStrength,
-                    unplayedAlpha = unplayedAlpha,
                     renderingQuality = renderingQuality,
                     softBlurDp = softBlurDp,
                     modifier = Modifier.fillMaxWidth(),
@@ -2499,14 +2468,14 @@ private fun splitRomanizedSegments(
     }
 }
 
-private data class MeloXGlyphVisual(
-    val reveal: Float,
-    val liftPx: Float,
-    val scale: Float,
-    val glow: Float,
-    val shakeXPx: Float,
-    val shakeYPx: Float,
-)
+// Scratch owned by one Canvas. No per-glyph allocations in the animation loop.
+private class MeloXGlyphVisual {
+    var liftPx = 0f
+    var scale = 1f
+    var glow = 0f
+    var shakeXPx = 0f
+    var shakeYPx = 0f
+}
 
 private data class MeloXGlyphTiming(
     val textOffset: Int,
@@ -2539,7 +2508,7 @@ private data class MeloXDrawableGlyph(
     val baseline: Float,
 )
 
-private val InactiveGlyphVisual = MeloXGlyphVisual(0f, 0f, 1f, 0f, 0f, 0f)
+private val InactiveGlyphVisual = MeloXGlyphVisual()
 
 private data class MeloXLyricInterlude(
     val startTimeMs: Long,
@@ -2654,7 +2623,6 @@ private fun MeloXGlyphLyricText(
     fontScale: Float,
     reduceMotion: Boolean,
     timingEffectsStrength: Float,
-    unplayedAlpha: Float = MeloXSettingsRuntime.lyricInactiveOpacity,
     followOwnTiming: Boolean = false,
     renderingQuality: MeloXLyricsRenderingQuality,
     softBlurDp: Float = 0f,
@@ -2662,10 +2630,7 @@ private fun MeloXGlyphLyricText(
     // A：已唱字的颜色（白 / 封面混色）；C：>1 时用 HDR shader 画超出 SDR 白的高光。
     sungColor: Color = Color.White,
     hdrBoost: Float = 1f,
-    // 只做逐字揭示、不做弹跳 / 发光（Apple Music 外观的 plainHighlight 档）。
-    keepWordReveal: Boolean = false,
 ) {
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val flipped = line.agent?.alignment == com.lladlam.melox.core.lyrics.LyricAgentAlignment.Flipped
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -2686,7 +2651,7 @@ private fun MeloXGlyphLyricText(
             fontWeight = lyricWeight,
             textAlign = if (flipped) TextAlign.End else TextAlign.Start,
         )
-        val layout = remember(line.text, widthPx, style) {
+        val layout = remember(line.text, widthPx, style, textMeasurer, density, LocalLayoutDirection.current, MeloXPingFangFont.revision) {
             textMeasurer.measure(
                 text = AnnotatedString(line.text),
                 style = style,
@@ -2695,41 +2660,31 @@ private fun MeloXGlyphLyricText(
             )
         }
         val height = with(density) { layout.size.height.toDp() }
+        // Only independently shaped cells can move separately. Never paint contextual
+        // scripts, surrogate halves or combining marks from substring glyphs.
+        val independent = remember(line.text) {
+            line.text.all { it in '\u4e00'..'\u9fff' || it in '\u3041'..'\u3096' ||
+                it in '\u30a1'..'\u30ff' || it in '\u3000'..'\u303f' ||
+                it in '\uff01'..'\uff60' || it.isWhitespace() } &&
+                lyricBoundaries(line.text).size == line.text.length + 1
+        }
         val drawableGlyphs = remember(layout, line.text) {
+            if (!independent) return@remember emptyList<MeloXDrawableGlyph>()
             buildList {
-                var offset = 0
-                while (offset < line.text.length) {
-                    val character = line.text[offset]
-                    val codeUnitCount = if (
-                        Character.isHighSurrogate(character) &&
-                        offset + 1 < line.text.length &&
-                        Character.isLowSurrogate(line.text[offset + 1])
-                    ) 2 else 1
-                    if (character != '\n' && character != '\r' && !Character.isLowSurrogate(character)) {
-                        val bounds = runCatching { layout.getBoundingBox(offset) }.getOrNull()?.takeIf { box ->
-                            box.width.isFinite() && box.height.isFinite() && box.width > 0f && box.height > 0f
-                        }
-                        if (bounds != null) {
-                            val lineIndex = layout.getLineForOffset(offset)
-                            val baseline = layout.getLineBaseline(lineIndex)
-                            add(
-                                MeloXDrawableGlyph(
-                                    textOffset = offset,
-                                    text = line.text.substring(offset, offset + codeUnitCount),
-                                    bounds = bounds,
-                                    baseline = baseline,
-                                ),
-                            )
-                        }
-                    }
-                    offset += codeUnitCount
+                for (offset in line.text.indices) {
+                    if (line.text[offset].isWhitespace()) continue
+                    val bounds = layout.getBoundingBox(offset)
+                    if (bounds.width <= 0f || bounds.height <= 0f) continue
+                    add(MeloXDrawableGlyph(offset, line.text[offset].toString(), bounds,
+                        layout.getLineBaseline(layout.getLineForOffset(offset))))
                 }
             }
         }
         val liftMode = MeloXSettingsRuntime.lyricLiftMode
         val longToneDetectionMode = MeloXSettingsRuntime.lyricLongToneDetectionMode
         val longToneThresholdMs = MeloXSettingsRuntime.lyricLongToneThresholdMs
-        val glyphTimings = remember(line, liftMode, longToneDetectionMode, longToneThresholdMs) {
+        val glyphTimings = remember(line, liftMode, longToneDetectionMode, longToneThresholdMs, supportsTimedLyrics) {
+            if (!supportsTimedLyrics || !independent) return@remember emptyList<MeloXGlyphTiming?>()
             sourceGlyphTimings(
                 line = line,
                 liftMode = liftMode,
@@ -2784,240 +2739,87 @@ private fun MeloXGlyphLyricText(
             glowRadiusPx.takeIf { it > 0f }?.let { BlurMaskFilter(it, BlurMaskFilter.Blur.NORMAL) }
         }
 
-        val animatesTiming = supportsTimedLyrics &&
-            timingEffectsStrength > 0.001f &&
-            line.text.isNotEmpty()
-        if (!animatesTiming) {
-            Canvas(Modifier.fillMaxWidth().height(height)) {
-                val staticAlpha = 1f
-                if (blurMask == null) {
-                    drawText(layout, color = Color.White.copy(alpha = staticAlpha))
+        val clusters = remember(line, supportsTimedLyrics) {
+            if (supportsTimedLyrics) lyricClusters(line) else emptyList()
+        }
+        val gradientWidth = MeloXSettingsRuntime.lyricHighlightGradientWidth
+        val reduction = MeloXSettingsRuntime.lyricHighlightGradientReduction
+        val padding = glyphPaint.textSize * .6f
+        val rows = remember(layout, clusters, gradientWidth, reduction, padding) {
+            if (clusters.isEmpty()) return@remember emptyList<SweepRow>()
+            val em = textMeasurer.measure(AnnotatedString("M"), style = style, softWrap = false)
+            layout.sweepRows(clusters, sweepWidth(em.size.width.toFloat(), gradientWidth), reduction, padding)
+        }
+        val visual = remember { MeloXGlyphVisual() }
+        Canvas(Modifier.fillMaxWidth().height(height)) {
+            val canvas = drawContext.canvas.nativeCanvas
+            if (!supportsTimedLyrics || clusters.isEmpty()) {
+                if (!independent || blurMask == null) {
+                    drawText(layout, color = Color.White)
                 } else {
-                    // Blur glyph masks directly. Unlike RenderEffect this does
-                    // not allocate a screen-sized offscreen texture per lyric
-                    // row, and the positions still come from Compose's layout.
-                    glyphPaint.alpha = (staticAlpha * 255f).roundToInt()
+                    glyphPaint.color = android.graphics.Color.WHITE
+                    glyphPaint.shader = null
                     glyphPaint.maskFilter = blurMask
                     drawableGlyphs.forEach { glyph ->
-                        drawContext.canvas.nativeCanvas.drawText(
-                            glyph.text,
-                            glyph.bounds.left,
-                            glyph.baseline,
-                            glyphPaint,
-                        )
+                        canvas.drawText(glyph.text, glyph.bounds.left, glyph.baseline, glyphPaint)
                     }
                     glyphPaint.maskFilter = null
                 }
-            }
-        } else {
-        Canvas(Modifier.fillMaxWidth().height(height)) {
-            val playbackTimeMs = playbackTimeProvider()
-            val effectsStrength = if (followOwnTiming) {
-                timingEffectsStrength.coerceIn(0f, 1f)
-            } else {
-                sourceTimingEffectsStrength(
-                    line = line,
-                    playbackTimeMs = playbackTimeMs,
-                    focusProgress = timingEffectsStrength,
-                )
-            }
-            if (effectsStrength <= 0.0001f && !keepWordReveal) {
-                drawText(
-                    layout,
-                    color = Color.White.copy(alpha = unplayedAlpha),
-                )
                 return@Canvas
             }
-
-            // The unrevealed layer must remain at the ordinary unplayed lyric
-            // opacity. Interpolating it from fully white made the whole next
-            // line flash before the first syllable started revealing.
-            val unplayedAlpha = unplayedAlpha.coerceIn(0f, 1f)
-
-            if ((renderingQuality != MeloXLyricsRenderingQuality.High || reduceMotion) &&
-                (!MeloXSettingsRuntime.lyricWordByWordEnabled || reduceMotion)
-            ) {
-                // Low/Balanced render the complete shaped row twice and reveal
-                // it with one row mask. This preserves ligatures and reduces a
-                // CJK line from dozens of native drawText/clip calls to two.
-                drawText(layout, color = Color.White.copy(alpha = unplayedAlpha))
-                val first = line.syllables.minOfOrNull { it.startTimeMs } ?: line.timeMs
-                val last = line.syllables.maxOfOrNull { it.endTimeMs }
-                    ?: (line.timeMs + (line.durationMs ?: 2_000L))
-                val rowReveal = ((playbackTimeMs - first).toFloat() / (last - first).coerceAtLeast(1L))
-                    .coerceIn(0f, 1f)
-                if (rowReveal > 0f) {
-                    if (isRtl) {
-                        clipRect(left = size.width * (1f - rowReveal)) {
-                            drawText(layout, color = sungColor)
-                        }
+            val time = playbackTimeProvider()
+            val strength = when {
+                reduceMotion -> 0f
+                followOwnTiming -> timingEffectsStrength
+                else -> sourceTimingEffectsStrength(line, time, timingEffectsStrength)
+            }
+            rows.forEach { row ->
+                val top = row.top - padding
+                val bottom = row.bottom + padding
+                // Wrapped lines outside the current time window need no isolation.
+                if (time <= row.startTime) {
+                    clipRect(top = row.top, bottom = row.bottom) { drawText(layout, color = sungColor, alpha = .2f) }
+                    return@forEach
+                }
+                val masking = time < row.endTime
+                val checkpoint = if (masking) canvas.saveLayer(-padding, top, size.width + padding, bottom, null) else 0
+                try {
+                    if (!independent || strength <= .001f) {
+                        clipRect(top = row.top, bottom = row.bottom) { drawText(layout, color = sungColor) }
                     } else {
-                        clipRect(right = size.width * rowReveal) {
-                            drawText(layout, color = sungColor)
-                        }
-                    }
-                }
-                return@Canvas
-            }
-
-            for (glyph in drawableGlyphs) {
-                val bounds = glyph.bounds
-                val fx = glyphTimings.getOrNull(glyph.textOffset)?.let { timing ->
-                    sourceGlyphVisual(
-                        timing = timing,
-                        playbackTimeMs = playbackTimeMs,
-                        density = density.density,
-                        reduceMotion = reduceMotion,
-                        fontScale = fontScale,
-                    )
-                } ?: InactiveGlyphVisual
-
-                withTransform({
-                    translate(
-                        left = fx.shakeXPx * effectsStrength,
-                        top = -fx.liftPx * effectsStrength + fx.shakeYPx * effectsStrength,
-                    )
-                    val presentationScale = 1f + (fx.scale - 1f) * effectsStrength
-                    scale(
-                        scaleX = presentationScale,
-                        scaleY = presentationScale,
-                        pivot = bounds.center,
-                    )
-                }) {
-                    fun drawGlyph(alpha: Float, lifted: Boolean = false) {
-                        // The measured position and baseline come from the
-                        // complete Compose layout, but only this glyph is
-                        // rasterized. Both layers share this transformed
-                        // coordinate space, matching MeloX iOS's runContext.
-                        glyphPaint.color = sungArgb
-                        // 只有「已唱」那一层走高光；未唱底字保持普通白，避免整行发亮。
-                        glyphPaint.shader = if (lifted) hdrShader else null
-                        glyphPaint.alpha = (alpha.coerceIn(0f, 1f) * 255f).roundToInt()
-                        drawContext.canvas.nativeCanvas.drawText(
-                            glyph.text,
-                            glyph.bounds.left,
-                            glyph.baseline,
-                            glyphPaint,
-                        )
-                    }
-
-                    // Draw the unplayed layer after applying the glyph's lift
-                    // and expansion. Keeping it at the original line position
-                    // left a gray duplicate below every lifted white glyph.
-                    drawGlyph(unplayedAlpha)
-
-                    val reveal = fx.reveal.coerceIn(0f, 1f)
-                    // ★ 2026-10-24：`fx.glow` 已归一到「满档 = 1.0」，这里只乘设置值，
-                    //   不再有额外的 `.648` 衰减 —— 设置显示 100% 时峰值就是满白。
-                    val glow = (fx.glow * effectsStrength * MeloXSettingsRuntime.lyricGlowStrength)
-                        .coerceIn(0f, 1f)
-                    if (
-                        reveal > 0f &&
-                        glow > 0.001f &&
-                        glowBlurMask != null &&
-                        !reduceMotion
-                    ) {
-                        val glowRadius = glowRadiusPx
-                        val revealFront = if (isRtl) {
-                            bounds.right - bounds.width * reveal
-                        } else {
-                            bounds.left + bounds.width * reveal
-                        }
-                        clipRect(
-                            left = if (isRtl) revealFront - glowRadius else bounds.left - glowRadius,
-                            top = bounds.top - glowRadius,
-                            right = if (isRtl) bounds.right + glowRadius else revealFront + glowRadius,
-                            bottom = bounds.bottom + glowRadius,
-                        ) {
-                            glyphPaint.alpha = (glow * 255f).roundToInt()
-                            glyphPaint.maskFilter = glowBlurMask
-                            drawContext.canvas.nativeCanvas.drawText(
-                                glyph.text,
-                                glyph.bounds.left,
-                                glyph.baseline,
-                                glyphPaint,
-                            )
-                            glyphPaint.maskFilter = null
-                        }
-                    }
-
-                    clipRect(
-                        left = bounds.left,
-                        top = bounds.top,
-                        right = bounds.right,
-                        bottom = bounds.bottom,
-                    ) {
-                        if (reveal <= 0f) return@clipRect
-
-                        val feather = max(
-                            bounds.width * MeloXSettingsRuntime.lyricHighlightGradientWidth,
-                            1.5f * density.density,
-                        )
-                        val front = if (isRtl) {
-                            bounds.right + feather - (bounds.width + feather) * reveal
-                        } else {
-                            bounds.left - feather + (bounds.width + feather) * reveal
-                        }
-                        val solidLeft = if (isRtl) max(front, bounds.left) else bounds.left
-                        val solidRight = if (isRtl) bounds.right else min(front, bounds.right)
-                        fun drawRevealed(alpha: Float) {
-                            if (solidRight > solidLeft) {
-                                clipRect(
-                                    left = solidLeft,
-                                    top = bounds.top,
-                                    right = solidRight,
-                                    bottom = bounds.bottom,
-                                ) {
-                                    // 已唱层走高光（HDR 时用扩展亮度 shader）。
-                                    drawGlyph(alpha, lifted = true)
+                        drawableGlyphs.forEach cell@{ glyph ->
+                            if (glyph.textOffset !in row.start until row.end) return@cell
+                            val fx = glyphTimings.getOrNull(glyph.textOffset)?.let {
+                                sourceGlyphVisual(it, time, density.density, reduceMotion, fontScale, visual)
+                            } ?: InactiveGlyphVisual
+                            val scale = 1f + (fx.scale - 1f) * strength
+                            val bounds = glyph.bounds
+                            withTransform({
+                                translate(fx.shakeXPx * strength, (fx.shakeYPx - fx.liftPx) * strength)
+                                scale(scale, scale, bounds.center)
+                            }) {
+                                glyphPaint.color = sungArgb
+                                glyphPaint.shader = hdrShader
+                                val glow = fx.glow * strength * MeloXSettingsRuntime.lyricGlowStrength
+                                if (glowBlurMask != null && glow > .001f) {
+                                    glyphPaint.maskFilter = glowBlurMask
+                                    glyphPaint.alpha = (255 * glow.coerceAtMost(1f)).roundToInt()
+                                    canvas.drawText(glyph.text, bounds.left, glyph.baseline, glyphPaint)
+                                    glyphPaint.maskFilter = null
+                                    glyphPaint.alpha = 255
                                 }
-                            }
-
-                            val stopCount = when (renderingQuality) {
-                                MeloXLyricsRenderingQuality.Low -> 1
-                                MeloXLyricsRenderingQuality.Balanced -> 2
-                                MeloXLyricsRenderingQuality.High -> 3
-                            }
-                            for (step in 0 until stopCount) {
-                                val a = step.toFloat() / stopCount.toFloat()
-                                val b = (step + 1).toFloat() / stopCount.toFloat()
-                                val mid = (a + b) * .5f
-                                val remaining = 1f - mid
-                                val baseMask = remaining *
-                                    (1f - MeloXSettingsRuntime.lyricHighlightGradientReduction * mid)
-                                val maskAlpha = baseMask +
-                                    (1f - baseMask) * glow.coerceIn(0f, 1f) * .14f
-                                val left = if (isRtl) {
-                                    max(front - feather * b, bounds.left)
-                                } else {
-                                    max(front + feather * a, bounds.left)
-                                }
-                                val right = if (isRtl) {
-                                    min(front - feather * a, bounds.right)
-                                } else {
-                                    min(front + feather * b, bounds.right)
-                                }
-                                if (right > left) {
-                                    clipRect(
-                                        left = left,
-                                        top = bounds.top,
-                                        right = right,
-                                        bottom = bounds.bottom,
-                                    ) {
-                                        drawGlyph(alpha * maskAlpha.coerceIn(0f, 1f))
-                                    }
-                                }
+                                canvas.drawText(glyph.text, bounds.left, glyph.baseline, glyphPaint)
                             }
                         }
-
-                        drawRevealed(1f)
                     }
+                    if (masking) row.masks.forEach { it.apply(canvas, time, top, bottom) }
+                } finally {
+                    if (masking) canvas.restoreToCount(checkpoint)
                 }
             }
-        }
-        }
         }
     }
+}
 
 private fun sourceGlyphTimings(
     line: LyricLine,
@@ -3125,6 +2927,7 @@ private fun sourceGlyphVisual(
     density: Float,
     reduceMotion: Boolean,
     fontScale: Float,
+    result: MeloXGlyphVisual,
 ): MeloXGlyphVisual {
     val duration = max(timing.end - timing.start, 0f)
     val raw = when {
@@ -3133,13 +2936,6 @@ private fun sourceGlyphVisual(
         duration <= 0f -> 1f
         else -> ((playbackTimeMs - timing.start) / duration).coerceIn(0f, 1f)
     }
-    val reveal = sourceHighlightRevealProgress(
-        playbackTimeMs.toFloat(),
-        timing.start,
-        timing.end,
-        raw,
-        timing.isLongTone,
-    )
     val lift = if (playbackTimeMs <= timing.liftStart) 0f else sourceSmootherStep(
         (playbackTimeMs - timing.liftStart) / max(timing.liftEnd - timing.liftStart, 1f),
     )
@@ -3188,14 +2984,12 @@ private fun sourceGlyphVisual(
     val shakePhase = (playbackTimeMs - timing.longToneStart).coerceAtLeast(0f)
     val shakeX = sin(shakePhase * .016f + timing.longToneCharacterIndex * 1.73f) * shakeAmplitude
     val shakeY = sin(shakePhase * .021f + timing.longToneCharacterIndex * .91f) * shakeAmplitude * .42f
-    return MeloXGlyphVisual(
-        reveal = reveal,
-        liftPx = risePx * lift,
-        scale = scale,
-        glow = glow,
-        shakeXPx = shakeX,
-        shakeYPx = shakeY,
-    )
+    result.liftPx = risePx * lift
+    result.scale = scale
+    result.glow = glow
+    result.shakeXPx = shakeX
+    result.shakeYPx = shakeY
+    return result
 }
 
 private fun sourceOrdinaryGlowStrength(
@@ -3268,112 +3062,6 @@ private fun sourceTimingEffectsStrength(
             UpstreamLyrics.FOCUS_COLOR_DURATION_MS.toFloat(),
     )
     return min(focus, activation)
-}
-
-private fun sourceTimedAnnotatedString(line: LyricLine, playbackTimeMs: Long) =
-    buildAnnotatedString {
-        line.syllables.forEach { syllable ->
-            val characters = syllable.text.toCharArray()
-            if (characters.isEmpty()) return@forEach
-            val syllableDuration = max(syllable.endTimeMs - syllable.startTimeMs, 0L).toFloat()
-            val characterDuration = syllableDuration / characters.size.toFloat()
-            characters.forEachIndexed { index, character ->
-                val start = syllable.startTimeMs + characterDuration * index
-                val end = if (index == characters.lastIndex) {
-                    max(syllable.endTimeMs.toFloat(), start)
-                } else {
-                    start + characterDuration
-                }
-                val duration = max(end - start, 0f)
-                val rawProgress = when {
-                    playbackTimeMs < start -> 0f
-                    playbackTimeMs >= end -> 1f
-                    duration <= 0f -> 1f
-                    else -> ((playbackTimeMs - start) / duration).coerceIn(0f, 1f)
-                }
-                val isLongTone = syllableDuration >= UpstreamLyrics.LONG_TONE_THRESHOLD_MS && !character.isWhitespace()
-                val revealProgress = sourceHighlightRevealProgress(
-                    playbackTimeMs.toFloat(), start, end, rawProgress, isLongTone,
-                )
-                val liftEnd = end + UpstreamLyrics.LIFT_CONTINUATION_MS
-                val liftProgress = if (playbackTimeMs <= start) 0f else {
-                    sourceSmootherStep((playbackTimeMs - start) / max(liftEnd - start, 1f))
-                }
-                val playedRise = min(max(UpstreamLyrics.FONT_SIZE_SP * 0.1f, 1.5f), 6f)
-                val longEnvelope = if (isLongTone) {
-                    sourceLongToneEnvelope(
-                        playbackTimeMs.toFloat(),
-                        syllable.startTimeMs.toFloat(),
-                        syllableDuration,
-                        index,
-                        characters.size,
-                    )
-                } else 0f
-                val expansionAmount = if (isLongTone) {
-                    0.7f + 0.3f * sourceSmootherStep(
-                        (syllableDuration - UpstreamLyrics.LONG_TONE_THRESHOLD_MS) /
-                            (2800f - UpstreamLyrics.LONG_TONE_THRESHOLD_MS),
-                    )
-                } else 0f
-                val glyphScale = 1f +
-                    (UpstreamLyrics.LONG_TONE_MAX_SCALE - 1f) * longEnvelope * expansionAmount *
-                        MeloXSettingsRuntime.lyricLongToneStrength
-                val glowAmount = if (isLongTone) {
-                    0.32f + 0.38f * sourceSmootherStep(
-                        (syllableDuration - UpstreamLyrics.LONG_TONE_THRESHOLD_MS) /
-                            (2800f - UpstreamLyrics.LONG_TONE_THRESHOLD_MS),
-                    )
-                } else 0f
-                val glowStrength = if (MeloXSettingsRuntime.lyricGlowEnabled) {
-                    // 与 Canvas 路径同口径：满档归一（去掉旧的 `.7425` 额外衰减），
-                    // 设置显示 100% 即满强度，60%/140% 线性缩放。
-                    longEnvelope * glowAmount / UpstreamLyrics.LONG_TONE_GLOW_PEAK *
-                        MeloXSettingsRuntime.lyricGlowStrength
-                } else 0f
-                val opacity = MeloXSettingsRuntime.lyricInactiveOpacity +
-                    (1f - MeloXSettingsRuntime.lyricInactiveOpacity) * revealProgress
-
-                val startOffset = length
-                append(character)
-                addStyle(
-                    SpanStyle(
-                        color = Color.White.copy(alpha = opacity.coerceIn(0f, 1f)),
-                        fontSize = (UpstreamLyrics.FONT_SIZE_SP * glyphScale).sp,
-                        fontWeight = MeloXSettingsRuntime.lyricFontWeight.composeWeight,
-                        baselineShift = BaselineShift(
-                            (playedRise / UpstreamLyrics.FONT_SIZE_SP) * liftProgress,
-                        ),
-                        shadow = if (glowStrength > 0f) {
-                            // ★ 2026-10-24：半径与 [MeloXGlyphLyricText] 的 glowRadiusPx 同口径
-                            //   收紧到字号 12%（原 30% 会糊成包住字的白色方块，见那边的长注释）。
-                            Shadow(
-                                color = Color.White.copy(alpha = glowStrength.coerceIn(0f, 1f)),
-                                blurRadius = UpstreamLyrics.FONT_SIZE_SP * 0.12f,
-                            )
-                        } else null,
-                    ),
-                    startOffset,
-                    length,
-                )
-            }
-        }
-    }
-
-private fun sourceHighlightRevealProgress(
-    playbackTimeMs: Float,
-    startMs: Float,
-    endMs: Float,
-    rawProgress: Float,
-    isLongTone: Boolean,
-): Float {
-    val regular = sourceSmootherStep(rawProgress)
-    val duration = endMs - startMs
-    if (!isLongTone || duration <= 460f) return regular
-    val elapsed = max(playbackTimeMs - startMs, 0f)
-    val attack = sourceSmootherStep(elapsed / 300f)
-    val releaseStart = endMs - 160f
-    val release = sourceSmootherStep((playbackTimeMs - releaseStart) / 160f)
-    return (0.82f * attack + 0.08f * rawProgress + 0.10f * release).coerceIn(0f, 1f)
 }
 
 private fun sourceLongToneEnvelope(
@@ -3569,22 +3257,6 @@ private fun Modifier.lyricsEdgeFade(
             blendMode = BlendMode.DstIn,
         )
     }
-
-private fun sourceDistanceOpacity(
-    distancePx: Float,
-    lyricStridePx: Float,
-    dimAmount: Float,
-    focusProgress: Float,
-): Float {
-    val lineDistance = distancePx / lyricStridePx
-    val base = when {
-        lineDistance <= 1f -> 1f - lineDistance * 0.44f
-        lineDistance <= 2f -> 0.56f - (lineDistance - 1f) * 0.22f
-        else -> max(0.12f, 0.34f - (lineDistance - 2f) * 0.07f)
-    }
-    val distanceOpacity = 1f - (1f - base) * dimAmount
-    return distanceOpacity + (1f - distanceOpacity) * focusProgress.coerceIn(0f, 1f)
-}
 
 private fun sourceEmphasis(focusProgress: Float, dimAmount: Float): Float {
     val unfocused = 1f - (1f - 0.52f) * dimAmount
