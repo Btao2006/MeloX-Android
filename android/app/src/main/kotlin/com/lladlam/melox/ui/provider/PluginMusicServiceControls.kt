@@ -20,8 +20,8 @@ import com.lladlam.melox.core.plugin.MeloXPlugins
 import com.lladlam.melox.core.plugin.PluginErrors
 import com.lladlam.melox.core.plugin.PluginManager
 import com.lladlam.melox.core.plugin.PluginUiSlot
-import com.lladlam.melox.ui.glass.MeloXIosGroupedList
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceGroup
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSymbolIcon
 import com.lladlam.melox.ui.glass.MeloXSystemColors
@@ -48,21 +48,21 @@ internal fun PluginMusicServiceControls(
 ) = key(entry.id) {
     val manifest = entry.plugin.manifest
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-            MeloXIosListRow(
+        MeloXPreferenceGroup {
+            MeloXPreferenceRow(
                 title = manifest.name,
                 subtitle = PluginServiceStatus(entry),
                 leading = { MeloXSymbolIcon(MeloXSymbol.Person, Modifier.size(25.dp), MeloXSystemColors.Red) },
                 showTopSeparator = false,
             )
             if (!entry.canSelect && entry.plugin.status != PluginManager.Status.Enabled) {
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = stringResource(R.string.provider_plugin_enable_source),
                     onClick = if (busy) null else onEnable,
                 )
             }
             (error ?: entry.plugin.error?.let(PluginErrors::message))?.let { message ->
-                MeloXIosListRow(title = message)
+                MeloXPreferenceRow(title = message)
             }
         }
         if (entry.canSelect) {
@@ -82,8 +82,8 @@ internal fun SelectedPluginServicesCard(source: SourceId, onOpenServices: (() ->
     val manager = remember(context) { MeloXPlugins.get(context) }
     val plugins by manager.plugins.collectAsState()
     val manifest = plugins[source]?.manifest?.takeIf { it.isMusicSource }
-    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-        MeloXIosListRow(
+    MeloXPreferenceGroup {
+        MeloXPreferenceRow(
             title = stringResource(R.string.tab_services),
             subtitle = manifest?.name ?: stringResource(R.string.provider_plugin_source_unavailable),
             leading = { MeloXSymbolIcon(MeloXSymbol.MusicNote, Modifier.size(30.dp), MeloXSystemColors.Red) },

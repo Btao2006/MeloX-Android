@@ -66,7 +66,7 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import com.lladlam.melox.R
 import com.lladlam.melox.ui.glass.LocalMeloXChromeFrosted
-import com.lladlam.melox.ui.glass.MeloXIosGroupedList
+import com.lladlam.melox.ui.glass.MeloXPreferenceGroup
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSymbolIcon
 import com.lladlam.melox.ui.glass.bottomGlassSurfaceColor
@@ -123,7 +123,7 @@ internal fun MaterialSettings(context: Context) {
     // 扩散度状态在这里提升：概览卡的 GlassAppearance 与滑块同源，拖动时实时可见。
     var diffusion by remember { mutableFloatStateOf(MeloXSettingsRuntime.glassDiffusion) }
 
-    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
+    MeloXPreferenceGroup {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -183,7 +183,7 @@ internal fun MaterialSettings(context: Context) {
         Spacer(Modifier.height(12.dp))
         LiquidGlassPreviewCard(diffusion = diffusion, frosted = !liquid)
         Spacer(Modifier.height(12.dp))
-        MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
+        MeloXPreferenceGroup {
             LiquidGlassDiffusionSliderRow(
                 // 液态档叫 Diffusion（镜头扩散度），毛玻璃档叫 Blur（模糊半径）——
                 // 同一个控件、同一个 pref，只是驱动的量不同。
@@ -213,7 +213,7 @@ internal fun MaterialSettings(context: Context) {
         //   第三组 = 顶栏玻璃带的模糊形态。控件与第一组「材质」同款（`GlasmioSegmentedControl`，
         //   浅/深色、轨道、指示块全由 `LocalGlassColors` 决定，⛔ 不自己画）。
         Spacer(Modifier.height(12.dp))
-        MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
+        MeloXPreferenceGroup {
             Column(
                 Modifier
                     .fillMaxWidth()

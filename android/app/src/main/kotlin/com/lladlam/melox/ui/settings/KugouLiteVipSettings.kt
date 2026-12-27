@@ -35,8 +35,8 @@ import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
 import com.lladlam.melox.ui.glass.MeloXAlertDialog
 import com.lladlam.melox.ui.glass.MeloXGlassToggle
-import com.lladlam.melox.ui.glass.MeloXIosGroupedList
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceGroup
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import com.lladlam.melox.ui.provider.MeloXProviderServicesActivity
 import java.text.DateFormat
 import java.time.LocalDate
@@ -116,8 +116,8 @@ internal fun KugouLiteVipSettings() {
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-        MeloXIosListRow(
+    MeloXPreferenceGroup {
+        MeloXPreferenceRow(
             title = context.getString(R.string.lite_vip_account),
             subtitle = if (session.isLoggedIn) "ID: ${session.userId}" else context.getString(R.string.lite_vip_hint),
             subtitleMaxLines = 4,
@@ -125,7 +125,7 @@ internal fun KugouLiteVipSettings() {
             onClick = if (busy) null else ({ MeloXProviderServicesActivity.launch(context) }),
             showTopSeparator = false,
         )
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = context.getString(R.string.lite_vip_status),
             detail = when {
                 !session.isLoggedIn -> context.getString(R.string.provider_not_signed_in)
@@ -138,7 +138,7 @@ internal fun KugouLiteVipSettings() {
             showTopSeparator = true,
         )
         vip?.expiresAtEpochSeconds?.takeIf { it > 0L }?.let { expiry ->
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = context.getString(R.string.lite_vip_expiry),
                 detail = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(expiry * 1_000L)),
                 showTopSeparator = true,
@@ -148,9 +148,9 @@ internal fun KugouLiteVipSettings() {
     Spacer(Modifier.height(18.dp))
     Text(context.getString(R.string.lite_vip_daily), Modifier.padding(start = 8.dp, bottom = 8.dp), fontSize = 13.sp,
         color = MaterialTheme.colorScheme.onBackground.copy(alpha = .48f))
-    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
+    MeloXPreferenceGroup {
         if (session.isLoggedIn) {
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = context.getString(R.string.lite_vip_today),
                 subtitle = today,
                 detail = when {
@@ -161,18 +161,18 @@ internal fun KugouLiteVipSettings() {
                 },
                 showTopSeparator = false,
             )
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = context.getString(R.string.lite_vip_pass),
                 detail = if (checkIn.successDay == today) context.getString(R.string.lite_vip_claimed) else context.getString(R.string.lite_vip_unclaimed),
                 showTopSeparator = true,
             )
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = context.getString(R.string.lite_vip_lite),
                 detail = if (checkIn.upgradedDay == today) context.getString(R.string.lite_vip_upgraded) else context.getString(R.string.lite_vip_not_upgraded),
                 showTopSeparator = true,
             )
         }
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = context.getString(R.string.lite_vip_auto),
             subtitle = context.getString(R.string.lite_vip_auto_note),
             subtitleMaxLines = 6,

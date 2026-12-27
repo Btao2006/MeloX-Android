@@ -40,7 +40,7 @@ import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
 import com.lladlam.melox.ui.glass.MeloXGlassTextField
 import com.lladlam.melox.ui.glass.MeloXGlassToggle
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,7 +53,7 @@ internal fun ResolverSettingsRows() {
     var editing by remember { mutableStateOf<ResolverKind?>(null) }
     ResolverKind.entries.forEach { kind ->
         val settings = remember(kind, revision) { ResolverSettingsStore.read(context, kind) }
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = kind.label,
             subtitle = stringResource(if (settings.configured) R.string.provider_resolver_configured else R.string.provider_resolver_unconfigured),
             onClick = { editing = kind },
