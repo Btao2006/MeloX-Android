@@ -510,4 +510,26 @@ class MeloXAutoMixTest {
         assertTrue(d.mixIntervals().isEmpty())
         assertEquals(0L to 5000L,LyricsDocument(listOf(LyricLine(0,5000,"A"))).mixBounds())
     }
+    @Test fun meterDoesNotConsumePcmOrInferSilenceFromStaleDecks() {
+        val p = java.nio.ByteBuffer.allocateDirect(4410*2).order(java.nio.ByteOrder.nativeOrder())
+        repeat(2205) { p.putShort(16384).putShort((-16384).toShort()) }
+        p.flip()
+        val m = MixRunMeter()
+        assertEquals(null,m.old.recent(0))
+        m.old.offer(p,44100,2)
+        m.fresh.offer(p,44100,2)
+        assertEquals(0,p.position())
+        assertEquals(.25,requireNotNull(m.old.recent(0)),.00001)
+        val g = MeloXAutoMixEnvelope.Gains(.7f,.7f)
+        m.update(0,0,.0,g)
+        m.update(40,40,.2,g)
+        m.discontinuity()
+        m.update(12500,40,.2,g)
+        m.update(12540,80,.3,g)
+        m.underrun(63)
+        val s = m.summary(900)
+        assertTrue(s,s.contains("pcmCoverageMs=40 ") && s.contains("pcmProxyMs=40 "))
+        assertTrue(s,s.contains("underruns=1 ") && s.contains("maxTickMs=40 ") && s.contains("pcmQuietRunMs=0 "))
+        assertEquals(null,m.old.recent(12550))
+    }
 }
