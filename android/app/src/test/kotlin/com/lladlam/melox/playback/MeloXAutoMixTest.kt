@@ -478,6 +478,32 @@ class MeloXAutoMixTest {
         )
     }
 
+    @Test fun sameAnchorCanProduceFiveIndependentProfiles() {
+        val options = mixChoices(AutoMixProfile(.6, 0.0, .9, .2, .1), 12000, null, null,
+            .5, .2, .85, .05, .0, true)
+        assertEquals(setOf(AutoMixStrategy.Energy, AutoMixStrategy.EQ, AutoMixStrategy.Beat,
+            AutoMixStrategy.Phrase, AutoMixStrategy.Outro), options.map { it.strategy }.toSet())
+        assertEquals(5, options.map { it.profile }.distinct().size)
+        assertEquals(16000.0, MixWindow.EQ.target(24000, 0.0, .265), .01)
+        assertTrue(MixWindow.EQ.target(24000, 1.0, .265) > MixWindow.Beat.target(24000, 1.0, .265))
+    }
+
+    @Test fun delayedIncomingReachesUnityBeforeHandoffWithoutStep() {
+        var previous = 0.0
+        var gain = 0f
+        val profile = AutoMixProfile(.5695, -12.0, .79, .07, .02)
+        for (t in (0L..1991L step 20) + 1991L) {
+            val p = MeloXAutoMixEnvelope.handoffProgress(previous, t / 1991.0,
+                (t - 184).coerceAtLeast(0) / 1991.0, 1991 - t, 1991)
+            val next = profile.gains(p, MeloXAutoMixFadeCurve.EqualPower).incoming
+            assertTrue(p >= previous && next - gain < .05f)
+            previous = p
+            gain = next
+        }
+        assertEquals(1f, gain, .00001f)
+        assertEquals(.2, MeloXAutoMixEnvelope.handoffProgress(.2, .4, .2, 5000, 8000), .0001)
+    }
+
     @Test fun lyricBoundsUseWordEndsAndIgnoreUntimedText() {
         val doc = LyricsDocument(listOf(LyricLine(0, text = " "), LyricLine(1200, 1800, "a",
             syllables = listOf(LyricSyllable("a", 1200, 3300)))))
@@ -493,6 +519,10 @@ class MeloXAutoMixTest {
         assertTrue(lines.first().endsWith("test-24") && lines.last().endsWith("test-119"))
     }
 
+    @Test fun stalledDeckCannotPullGainAheadOfPlayback() {
+        assertEquals(0.0, MeloXAutoMixEnvelope.handoffProgress(0.0, .95, 0.0, 50, 1991), .00001)
+    }
+
     @Test fun accompanimentExtendsMeasuredVoiceRange() {
         val doc = LyricsDocument(listOf(LyricLine(1000, 500, "a", accompaniment = listOf(
             com.lladlam.melox.core.lyrics.LyricAccompaniment(800, 2800, "b")))))
@@ -505,10 +535,47 @@ class MeloXAutoMixTest {
         assertEquals(listOf(400L..1800L, 5000L..5800L), d.mixIntervals())
     }
 
+    @Test fun earlyVocalPreservesTailAndNormalizesPowerForEveryCurve() {
+        val options = mixChoices(AutoMixProfile(.5,0.0,.9,.8,.5),19065,0,343,.3,.5,.9,.01,0.0,true)
+        assertTrue(options.any { it.strategy == AutoMixStrategy.Outro })
+        for ((_,profile) in options) for (curve in MeloXAutoMixFadeCurve.entries) {
+            assertTrue(profile.gains(343.0/19065,curve).incoming in .09f.. .18f)
+            assertTrue(profile.gains(1000.0/19065,curve).incoming in .35f.. .48f)
+            assertTrue(profile.gains(.40,curve).outgoing > .04f)
+            assertEquals(1f,profile.gains(1.0,curve).incoming)
+            assertEquals(1f,profile.gains(0.0,curve).outgoing)
+            for (i in 0..100) {
+                val (l,r) = profile.gains(i/100.0,curve)
+                assertTrue(l*l+r*r <= 1.00001f)
+            }
+            assertTrue(profile.eq(.05).second.low < profile.eq(.05).second.mid)
+        }
+    }
+
+    @Test fun earlyEntryDoesNotExcludeOtherFamilies() {
+        val families = mixChoices(AutoMixProfile(.5,0.0,.95,.8,.9),17000,8500,3000,.3,.5,.9,.01,0.0,true)
+        assertEquals(6, families.map { it.strategy }.distinct().size)
+    }
+
     @Test fun ignoreCreditsButKeepRealZeroTimeLine() {
         val d=LyricsDocument(listOf(LyricLine(0,5000,"纯音乐，请欣赏"), LyricLine(5000,400,"作曲：A")))
         assertTrue(d.mixIntervals().isEmpty())
         assertEquals(0L to 5000L,LyricsDocument(listOf(LyricLine(0,5000,"A"))).mixBounds())
+    }
+    @Test fun pickupNeverRunsAheadOfDelayedClock() {
+        for (d in listOf(1500L,8000L,20531L)) {
+            var prev=0.0
+            var gain=0f
+            val profile=mixChoices(AutoMixProfile(.5,0.0,.8,.8,.5),d,0,600,.706,.676,.06,.7,.8,false).first().profile
+            for(ms in 0L..d+25 step 25) {
+                prev=MeloXAutoMixEnvelope.handoffProgress(prev,(ms+100.0)/d,((ms-200.0)/d).coerceAtLeast(0.0),d-ms-100,d)
+                val next=profile.gains(prev,MeloXAutoMixFadeCurve.EqualPower).incoming
+                if(ms<=200) assertEquals(0f,next)
+                assertTrue(next-gain<.11f)
+                gain=next
+            }
+            assertEquals(1f,gain)
+        }
     }
     @Test fun meterDoesNotConsumePcmOrInferSilenceFromStaleDecks() {
         val p = java.nio.ByteBuffer.allocateDirect(4410*2).order(java.nio.ByteOrder.nativeOrder())
