@@ -65,6 +65,11 @@ export function validateManifest(value) {
     }
   }
   if (value.lanTokenHeader && ["host", "cookie", "connection", "content-length", "transfer-encoding", "proxy-authorization", "proxy-connection", "upgrade"].includes(value.lanTokenHeader.toLowerCase())) throw new Error("Invalid LAN token header");
+  for (const method of value.loginMethods ?? []) {
+    if (method === "web:oauth2Pkce" && value.authentication?.type !== "oauth2Pkce") throw new Error("OAuth configuration required");
+    if (!value.capabilities.includes("ui") || (method.startsWith("qr:entry:") &&
+        !value.contributions?.some(e => e.slot === "pluginDetails" && method === `qr:entry:${e.id}`))) throw new Error("Invalid login method");
+  }
   if (value.contributions && new Set(value.contributions.map(entry => entry.id)).size !== value.contributions.length) {
     throw new Error("Duplicate UI contribution ID");
   }

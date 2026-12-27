@@ -183,3 +183,7 @@ collections and refuses those calls; the field cannot add an operation or permis
 Omit it for legacy behavior. Keep all four V1 exports for installation on older hosts;
 unsupported reads should return `UNSUPPORTED_OPERATION`, not a made-up empty collection.
 V2 catalog manifests do not use this field.
+
+### 登录接口
+
+在插件的 manifest 构建阶段使用 `login.phone('neteaseSms')`、`login.web('neteaseWeb')`、`login.qr('neteaseQr')` 生成 `loginMethods`。自定义扫码使用 `login.qr('entry:scan')`，并注册对应的 `pluginDetails` 入口。可重复声明不同的扫码通道，不能重复同一通道。官方渠道按来源和归档授权，声明本身不会取得登录权限。详见 `docs/plugin-system/03-protocol-v1.md`。

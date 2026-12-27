@@ -17,6 +17,7 @@ export interface PluginManifest {
   lanCookie?: string;
   lanTokenHeader?: string;
   contributions?: UiEntry[];
+  loginMethods?: LoginMethod[];
   /** Exact lowercase ASCII hostnames. Android permits public HTTPS targets on port 443 only. */
   networkDomains?: string[];
   /** Optional exclusive temporary login cookie host, distinct from active credential hosts. */
@@ -31,3 +32,14 @@ export interface PluginManifest {
     | { type: "oauth2Pkce"; authorizationEndpoint: string; tokenEndpoint: string; clientId: string; scopes: string[]; domains: string[] }
     | { type: "session"; domains: string[]; loginDomains?: string[]; fields: string[]; cookieHeader?: string; cookieImport?: boolean };
 }
+
+export type PhoneAdapter = "neteaseSms" | "qqSms" | "kuwoSms";
+export type QrAdapter = "neteaseQr" | "qqQr" | "wechatQr" | "kugouQr" | "qishuiCar" | `entry:${string}`;
+export type WebAdapter = "neteaseWeb" | "youtubeWeb" | "spotifyWeb" | "oauth2Pkce";
+export type LoginMethod = `phone:${PhoneAdapter}` | `qr:${QrAdapter}` | `web:${WebAdapter}`;
+/** Declarative host UI. No phone number, SMS code or browser cookie is passed to plugin JS. */
+export const login = {
+  phone: (adapter: PhoneAdapter): LoginMethod => `phone:${adapter}`,
+  qr: (adapter: QrAdapter): LoginMethod => `qr:${adapter}`,
+  web: (adapter: WebAdapter): LoginMethod => `web:${adapter}`,
+} as const;
