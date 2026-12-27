@@ -149,6 +149,11 @@ import com.lladlam.melox.core.music.model.MusicHomeFeed
 import com.lladlam.melox.core.music.model.MusicPlaylistSummary
 import com.lladlam.melox.core.music.model.MusicRankingSummary
 import com.lladlam.melox.core.music.model.MusicSource
+import com.lladlam.melox.core.music.model.SourceId
+import com.lladlam.melox.core.music.provider.MusicCapability
+import com.lladlam.melox.core.music.provider.MusicProvider
+import com.lladlam.melox.core.music.provider.PlaylistCatalogCapability
+import com.lladlam.melox.core.music.provider.RankingCatalogCapability
 import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.provider.HomeFeedCapability
 import com.lladlam.melox.core.music.provider.MeloXMusicProviders
@@ -426,7 +431,7 @@ fun MeloXHomeScreen(
     if (source == MusicSource.Netease) {
         NeteaseHomeDataScreen(onOpenTool, onOpenSettings)
     } else {
-        ProviderHomeDataScreen(source, onOpenTool, onOpenSettings)
+        ProviderHomeDataScreen(SourceId.fromBuiltIn(source), onOpenTool, onOpenSettings)
     }
 }
 
@@ -1279,8 +1284,8 @@ private fun HomeSongListDetail(
 }
 
 @Composable
-private fun ProviderHomeDataScreen(
-    source: MusicSource,
+internal fun ProviderHomeDataScreen(
+    source: SourceId,
     onOpenTool: (String) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -1288,9 +1293,9 @@ private fun ProviderHomeDataScreen(
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val registry = remember(source) { MeloXMusicProviders.create(context) }
-    val provider = remember(source, registry) { registry.require(source) }
+    val provider = registry[source] ?: return
     val home = provider as? HomeFeedCapability
-    val library = provider as? UserLibraryCapability
+    val library = (provider as? UserLibraryCapability)?.takeIf { provider.supports(MusicCapability.Library) }
     var feed by rememberRetainedPageState(source) { mutableStateOf<MusicHomeFeed?>(null) }
     var account by rememberRetainedPageState(source) { mutableStateOf<MusicAccountSummary?>(null) }
     var accountCenterOpen by remember(source) { mutableStateOf(false) }
@@ -1368,19 +1373,19 @@ private fun ProviderHomeDataScreen(
             refreshing = true
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val feedResult = home.homeFeed(playlistLimit = 12, newSongLimit = 16, rankingLimit = 10)
-                    val accountResult = runCatching { library?.accountSummary() }.getOrNull()
-                    feedResult to accountResult
+                    provider.catalogFeed(home, 12, 16, 10)
                 }
-            }.onSuccess { (feedResult, accountResult) ->
+            }.onSuccess { feedResult ->
                 feed = feedResult
-                account = accountResult
                 error = null
             }.onFailure { error = it.message ?: "首页加载失败" }
             refreshing = false
         }
     }
 
+    LaunchedEffect(source, library) {
+        if (library != null) account = withContext(Dispatchers.IO) { runCatching { library.accountSummary() }.getOrNull() }
+    }
     LaunchedEffect(source) { if (feed == null) refresh() }
 
     // 退场过渡跑完再释放歌单页内容（理由见 overlayCollection）。
@@ -1404,13 +1409,13 @@ private fun ProviderHomeDataScreen(
     val blocks = feed?.let { value ->
         buildList<HomeBlock> {
             if (provider is PlaylistCapability && value.recommendedPlaylists.isNotEmpty()) {
-                add(HomeBlock.Collections(stringResource(R.string.home_action_daily), source.displayName, value.recommendedPlaylists.map { DiscoveryCollection.ProviderPlaylist(it) }))
+                add(HomeBlock.Collections(if (source.builtIn == null) "推荐歌单" else stringResource(R.string.home_action_daily), provider.displayName, value.recommendedPlaylists.map { DiscoveryCollection.ProviderPlaylist(it) }))
             }
             if (value.newSongs.isNotEmpty()) {
                 add(HomeBlock.Tracks(stringResource(R.string.home_for_you), stringResource(R.string.home_new_songs), value.newSongs.map { DiscoveryTrack.Provider(it) }))
             }
             if (provider is RankingCapability && value.rankings.isNotEmpty()) {
-                add(HomeBlock.Collections(stringResource(R.string.home_action_charts), source.displayName, value.rankings.map { DiscoveryCollection.ProviderRanking(it) }))
+                add(HomeBlock.Collections(stringResource(R.string.home_action_charts), provider.displayName, value.rankings.map { DiscoveryCollection.ProviderRanking(it) }))
             }
         }
     }
@@ -1423,7 +1428,7 @@ private fun ProviderHomeDataScreen(
             // Keep that transport detail out of the UI and show a useful source label.
             subtitle = it.subtitle
                 ?.takeUnless { value -> value.isBlank() || value.equals("null", ignoreCase = true) }
-                ?: source.displayName,
+                ?: provider.displayName,
         )
     }
 
@@ -1434,7 +1439,7 @@ private fun ProviderHomeDataScreen(
     // 用户中心整页让位：内部是 LazyColumn，嵌进首页滚动容器会被量到无限高度。
     if (accountCenterOpen) {
         ProviderAccountHomeScreen(
-            sourceId = com.lladlam.melox.core.music.model.SourceId.fromBuiltIn(source),
+            sourceId = source,
             onBack = { accountCenterOpen = false },
         )
         return
@@ -1489,11 +1494,13 @@ private fun ProviderHomeDataScreen(
             },
         ) {
             MeloXHomeLayout(
-                source = source,
+                source = source.builtIn,
+                sourceId = source,
+                sourceName = provider.displayName,
                 account = accountUi,
                 blocks = blocks,
                 refreshing = refreshing,
-                error = if (home == null) "${source.displayName} 暂未提供首页数据" else error,
+                error = if (home == null) "${provider.displayName} 暂未提供首页数据" else error,
                 onRefresh = ::refresh,
                 onOpenSettings = onOpenSettings,
                 activeAction = null,
@@ -1621,7 +1628,9 @@ private fun ProviderHomeDataScreen(
 
 @Composable
 private fun MeloXHomeLayout(
-    source: MusicSource,
+    source: MusicSource?,
+    sourceId: SourceId = SourceId.fromBuiltIn(requireNotNull(source)),
+    sourceName: String = sourceId.displayName,
     account: HomeAccountUi?,
     blocks: List<HomeBlock>?,
     refreshing: Boolean,
@@ -1678,19 +1687,19 @@ private fun MeloXHomeLayout(
         val recommendationCandidates = remember(sourceHomeTracks, localLibraryTracks) {
             (sourceHomeTracks + localLibraryTracks).distinctBy { it.id }
         }
-        LaunchedEffect(source, recommendationCandidates) {
+        LaunchedEffect(sourceId, recommendationCandidates) {
             if (blocks != null && recommendationCandidates.isNotEmpty()) {
-                SonifyHomeRecommendationStore.ensure(source.name, recommendationCandidates)
+                if (source != null) SonifyHomeRecommendationStore.ensure(source.name, recommendationCandidates)
             }
         }
-        val recommendedTracks = SonifyHomeRecommendationStore.tracks
+        val recommendedTracks = if (source == null) sourceHomeTracks else SonifyHomeRecommendationStore.tracks
         val sections = buildList {
             if (recommendedTracks.isNotEmpty()) {
                 val queue = recommendedTracks.map { DiscoveryTrack.Provider(it) }
                 add(
                     SonifyHomeSection.Recommend(
                         title = "为你推荐",
-                        subtitle = "来自${source.displayName}",
+                        subtitle = "来自${sourceName}",
                         tracks = recommendedTracks,
                         onPlay = { clicked, _ ->
                             queue.firstOrNull { it.track.id == clicked.id }?.let { selected ->
@@ -1768,6 +1777,11 @@ private fun MeloXHomeLayout(
         }
         SonifyHomePage(
             sections = sections,
+            statusContent = if (source == null) ({
+                com.lladlam.melox.ui.plugin.PluginUiEntries(com.lladlam.melox.core.plugin.PluginUiSlot.Home, owner = sourceId, groupedRows = true)
+                if (sections.isEmpty()) Text(if (refreshing) "加载中…" else (error ?: "暂无推荐") + " · 点击重试",
+                    Modifier.clickable { onRefresh() }.padding(20.dp))
+            }) else null,
             refreshing = refreshing,
             onRefresh = onRefresh,
             accountContent = { account?.let { HomeAccountButton(it) } },
@@ -1874,7 +1888,7 @@ private fun MeloXHomeLayout(
                 }
                 blocks.forEach { block ->
                     when (block) {
-                        HomeBlock.QuickActions -> item { HomeQuickActions(source, activeAction, onQuickAction) }
+                        HomeBlock.QuickActions -> item { source?.let { HomeQuickActions(it, activeAction, onQuickAction) } }
                         is HomeBlock.Collections -> {
                             item { SectionTitle(block.title, block.trailing, Modifier.padding(horizontal = if (sonifyAppearance) 24.dp else 20.dp), large = sonifyAppearance) }
                             item {
@@ -1932,7 +1946,7 @@ private fun MeloXHomeLayout(
                     }
                 }
                 if (blocks.isEmpty() && error == null) {
-                    item { Text("${source.displayName} 当前没有返回可展示内容", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onBackground.copy(alpha = .5f)) }
+                    item { Text("${sourceName} 当前没有返回可展示内容", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.onBackground.copy(alpha = .5f)) }
                 }
                 error?.let { message -> item { Text(message, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error, fontSize = 13.sp) } }
             }
@@ -2103,7 +2117,7 @@ fun MeloXExploreScreen(source: MusicSource = MusicSource.Netease) {
         // 切号时同时丢弃分类区块、已打开的详情和仍在等待的请求。
         androidx.compose.runtime.key(recommendationKey) { NeteaseExploreDataScreen(cookie, recommendationKey) }
     } else {
-        ProviderExploreDataScreen(source)
+        ProviderExploreDataScreen(SourceId.fromBuiltIn(source))
     }
 }
 
@@ -2247,7 +2261,7 @@ private fun NeteaseExploreDataScreen(cookie: String, recommendationKey: String) 
         if (MeloXSettingsRuntime.pageAppearance == MeloXPageAppearance.Sonify) {
             SonifyExploreFeed(
                 categories = visibleCategories.filterNot { it == "播客" },
-                load = { load(it) },
+                load = { load(it).map { row -> DiscoveryCollection.Netease(row) } },
                 onCollection = {
                     onDetailSelected()
                     selectedCollection = it
@@ -2343,14 +2357,15 @@ private val MeloXHeroCardCornerDp = 28.dp
 private val MeloXGridCardCornerDp = 14.dp
 
 @Composable
-private fun ProviderExploreDataScreen(source: MusicSource) {
+internal fun ProviderExploreDataScreen(source: SourceId) {
     val onDetailSelected = rememberMeloXDetailSelection()
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    val provider = remember(source) { MeloXMusicProviders.create(context).require(source) }
+    val provider = remember(context) { MeloXMusicProviders.create(context) }[source] ?: return
     val home = provider as? HomeFeedCapability
+    val pluginRails = source.builtIn == null && MeloXSettingsRuntime.pageAppearance == MeloXPageAppearance.Sonify
     var feed by rememberRetainedPageState(source) { mutableStateOf<MusicHomeFeed?>(null) }
-    var category by rememberSaveable(source) { mutableStateOf("推荐歌单") }
+    var category by rememberSaveable(source.value) { mutableStateOf("推荐歌单") }
     var refreshing by remember(source) { mutableStateOf(false) }
     var error by remember(source) { mutableStateOf<String?>(null) }
     var selectedCollection by rememberRetainedPageState(source) { mutableStateOf<DiscoveryCollection?>(null) }
@@ -2414,7 +2429,7 @@ private fun ProviderExploreDataScreen(source: MusicSource) {
         scope.launch {
             refreshing = true
             runCatching {
-                withContext(Dispatchers.IO) { home.homeFeed(playlistLimit = 40, newSongLimit = 0, rankingLimit = 30) }
+                withContext(Dispatchers.IO) { provider.catalogFeed(home, 40, 0, 30) }
             }.onSuccess {
                 feed = it
                 error = null
@@ -2424,7 +2439,7 @@ private fun ProviderExploreDataScreen(source: MusicSource) {
         }
     }
 
-    LaunchedEffect(source) { if (feed == null) refresh() }
+    LaunchedEffect(source, pluginRails) { if (!pluginRails && feed == null) refresh() }
 
     // 退场过渡跑完再释放歌单页内容（理由见 overlayCollection）。
     LaunchedEffect(selectedCollection) {
@@ -2491,7 +2506,34 @@ private fun ProviderExploreDataScreen(source: MusicSource) {
                     if (clip) shape = exploreBackdropShape.of(cornerPx, meloXQuantizedScale(sunk))
                 },
         ) {
-        MeloXExploreLayout(
+        if (pluginRails) {
+            val rails = buildList {
+                if (provider.supports(MusicCapability.HomeRecommendations)) add("推荐歌单")
+                if (provider.supports(MusicCapability.Rankings)) add("排行榜")
+                if (provider.supports(MusicCapability.Playlists)) add("精选歌单")
+            }
+            SonifyExploreFeed(
+                categories = rails,
+                plugin = source,
+                load = { name -> withContext(Dispatchers.IO) {
+                    when (name) {
+                        "排行榜" -> (provider as RankingCatalogCapability).rankings(1, 30).items.map { DiscoveryCollection.ProviderRanking(it) }
+                        "精选歌单" -> (provider as PlaylistCatalogCapability).playlists(1, 30).items.map { DiscoveryCollection.ProviderPlaylist(it) }
+                        else -> requireNotNull(home).homeFeed(30, 0, 0).recommendedPlaylists.map { DiscoveryCollection.ProviderPlaylist(it) }
+                    }
+                } },
+                onCollection = {
+                    onDetailSelected()
+                    detailArtworkReady = false
+                    selectedCollection = it
+                    overlayCollection = it
+                    expandArtworkKey = it.key
+                    revealSourceCard = false
+                },
+                sourceArtworkHiddenKey = sourceArtworkHiddenKey,
+                onCardBounds = { _, rect -> cardStartBounds = rect; cardHomeBounds = rect },
+            )
+        } else MeloXExploreLayout(
             modifier = Modifier.fillMaxSize(),
             categories = categories,
             category = category,
@@ -3844,4 +3886,12 @@ private fun EmptyOrLoading(loading: Boolean, error: String?, onRetry: () -> Unit
             }
         }
     }
+}
+
+private suspend fun MusicProvider.catalogFeed(home: HomeFeedCapability, lists: Int, songs: Int, charts: Int): MusicHomeFeed {
+    if (sourceId.builtIn != null || supports(MusicCapability.HomeRecommendations)) return home.homeFeed(lists, songs, charts)
+    return MusicHomeFeed(
+        recommendedPlaylists = if (supports(MusicCapability.Playlists)) (this as PlaylistCatalogCapability).playlists(1, lists).items else emptyList(),
+        rankings = if (supports(MusicCapability.Rankings)) (this as RankingCatalogCapability).rankings(1, charts).items else emptyList(),
+    )
 }

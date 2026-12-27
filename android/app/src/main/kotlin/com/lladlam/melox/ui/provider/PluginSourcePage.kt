@@ -4,6 +4,7 @@ import com.lladlam.melox.core.plugin.PluginUiSlot
 import com.lladlam.melox.ui.plugin.PluginUiEntries
 import androidx.compose.foundation.layout.*
 import androidx.activity.compose.BackHandler
+import com.lladlam.melox.core.music.provider.MusicProvider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -32,10 +33,35 @@ import kotlinx.coroutines.withContext
 
 /** Native tab shell, shared registry, collection navigation and the existing song rows/actions. */
 @Composable
-internal fun PluginSourcePage(source: SourceId, surface: PluginCatalogSurface) {
+internal fun PluginSourcePage(source: SourceId, surface: PluginCatalogSurface, onOpenSettings: () -> Unit = {}, onOpenTool: (String) -> Unit = {}) {
     val context = LocalContext.current
     val registry = remember(context) { MeloXMusicProviders.pluginsOnly }
     val generation by registry.changes.collectAsState()
+    val provider = registry[source]
+    if (provider == null) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().padding(20.dp)) {
+            Text(stringResource(R.string.provider_plugin_source_unavailable))
+            androidx.compose.material3.TextButton(onClick = { MeloXProviderServicesActivity.launch(context) }) {
+                Text(stringResource(R.string.tab_services))
+            }
+        }
+        return
+    }
+    key(source.value, generation, surface) {
+        when (surface) {
+            PluginCatalogSurface.Home -> com.lladlam.melox.ui.discovery.ProviderHomeDataScreen(source, onOpenTool, onOpenSettings)
+            PluginCatalogSurface.Explore -> com.lladlam.melox.ui.discovery.ProviderExploreDataScreen(source)
+            PluginCatalogSurface.Library -> PluginLibrary(source, provider, generation, onOpenSettings)
+            PluginCatalogSurface.Search -> Unit
+        }
+    }
+}
+
+@Composable
+private fun PluginLibrary(source: SourceId, provider: MusicProvider, generation: Long, onOpenSettings: () -> Unit) {
+    val context = LocalContext.current
+    val registry = MeloXMusicProviders.pluginsOnly
+    val surface = PluginCatalogSurface.Library
     var error by remember(source, generation) { mutableStateOf<String?>(null) }
     var localPage by rememberSaveable(source.value, surface.name) { mutableStateOf<PluginLibraryUtility?>(null) }
     val inLibrary = surface == PluginCatalogSurface.Library

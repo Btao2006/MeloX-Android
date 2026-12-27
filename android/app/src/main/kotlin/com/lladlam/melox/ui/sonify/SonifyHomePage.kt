@@ -132,6 +132,7 @@ internal fun SonifyHomePage(
     refreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
     accountContent: @Composable () -> Unit = {},
+    statusContent: (@Composable () -> Unit)? = null,
     /**
      * 2026-12-16：AM 外观接「点封面 → 详情页」的卡片展开（与弥乐外观首页同一套几何）。
      * = 正在展开 / 收回的那张卡的 key；动画期间这张卡的封面不画（否则屏幕上
@@ -174,6 +175,7 @@ internal fun SonifyHomePage(
                     collapseProgress = headerCollapse,
                 )
             }
+            if (statusContent != null) item("SourceStatus") { statusContent() }
             sections.forEach { section ->
                 when (section) {
                     is SonifyHomeSection.Recommend -> item("RecommendCard") {
