@@ -174,7 +174,7 @@ object MeloXAutoMixPlanner {
     }
 
     private fun fallback(settings: MeloXAutoMixSettings, remainingMs: Long): MeloXAutoMixPlan = when (settings.fallback) {
-        MeloXAutoMixFallback.Crossfade -> fallbackCrossfade(settings.fixedDurationMs, settings.tailCutBars, remainingMs)
+        MeloXAutoMixFallback.Crossfade -> fallbackCrossfade(settings.fixedDurationMs.coerceIn(MixWindow.Crossfade.low, MixWindow.Crossfade.high), settings.tailCutBars, remainingMs)
         MeloXAutoMixFallback.ShortCrossfade -> fallbackCrossfade(3_000L, settings.tailCutBars, remainingMs)
         MeloXAutoMixFallback.Normal -> MeloXAutoMixPlan(0L, 0L)
     }
