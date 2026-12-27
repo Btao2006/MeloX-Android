@@ -1967,7 +1967,7 @@ fun MeloXApp(
                             onOpenSettings = { selectedTab = AppTab.Settings },
                         )
                          AppTab.Explore -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, com.lladlam.melox.core.music.provider.PluginCatalogSurface.Explore) else if (selectedSource == MusicSource.Netease) MeloXExploreScreen() else ProviderExploreScreen(selectedSource)
-                         AppTab.Library -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, com.lladlam.melox.core.music.provider.PluginCatalogSurface.Library) else if (selectedSource == MusicSource.Netease) {
+                         AppTab.Library -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, com.lladlam.melox.core.music.provider.PluginCatalogSurface.Library, onOpenSettings = { selectedTab = AppTab.Settings }) else if (selectedSource == MusicSource.Netease) {
                             LibraryScreen(
                                 session = neteaseSession,
                                 playlistBackEnabled = !fullPlayerVisible && !libraryModalVisible,

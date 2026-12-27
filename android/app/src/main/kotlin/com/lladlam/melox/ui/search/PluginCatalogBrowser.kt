@@ -34,13 +34,14 @@ internal fun PluginCatalogBrowser(
     query: String,
     generation: Long,
     surface: PluginCatalogSurface = PluginCatalogSurface.Search,
+    fixedSection: String? = null,
     header: (@Composable () -> Unit)? = null,
     onOpenServices: (() -> Unit)? = null,
     trackContent: @Composable (List<MusicTrack>, Boolean) -> Unit,
 ) {
     val provider = SourceId.parse(sourceValue)?.let { registry[it] }
-    key(sourceValue, generation, surface) {
-        PluginCatalogContent(registry, sourceValue, query.trim(), generation, surface, provider, header, onOpenServices, trackContent)
+    key(sourceValue, generation, surface, fixedSection) {
+        PluginCatalogContent(registry, sourceValue, query.trim(), generation, surface, fixedSection, provider, header, onOpenServices, trackContent)
     }
 }
 
@@ -51,6 +52,7 @@ private fun PluginCatalogContent(
     query: String,
     generation: Long,
     surface: PluginCatalogSurface,
+    fixedSection: String?,
     provider: MusicProvider?,
     header: (@Composable () -> Unit)?,
     onOpenServices: (() -> Unit)?,
@@ -107,13 +109,14 @@ private fun PluginCatalogContent(
         if (artists != null && catalogSearch != null) put("artists", "歌手")
         if (rankings != null) put("rankings", "榜单")
         if (home != null) put("home", "推荐")
+        if (provider?.supports(MusicCapability.DailyRecommendations) == true) put("daily", "每日推荐")
         if (library != null) put("library", "我的歌单")
         if (localMedia && search != null) put("localTracks", "本地歌曲")
         if (localMedia && playlists != null) put("localPlaylists", "本地歌单")
         if (collections?.offersSavedAlbums == true) put("savedAlbums", "收藏专辑")
         if (collections?.offersFollowedArtists == true) put("followedArtists", "关注歌手")
     }
-    val sections = surface.sections(labels.keys)
+    val sections = surface.sections(labels.keys).filter { fixedSection == null || it == fixedSection }
     LaunchedEffect(sections) {
         if (section !in sections) section = sections.firstOrNull().orEmpty()
     }
@@ -153,6 +156,7 @@ private fun PluginCatalogContent(
                     "rankings" -> apply(requireNotNull(rankings).rankings(page, size))
                     "home" -> requireNotNull(home).homeFeed(30, 30, 30).let { rows = it.recommendedPlaylists + it.rankings; tracks = it.newSongs }
                     "library" -> { accountName = requireNotNull(library).accountSummary()?.displayName; apply(requireNotNull(library).userPlaylists(page, size)) }
+                    "daily" -> tracks = (provider as RecommendationCapability).recommendations(RecommendationMode.Daily, "", "", 50)
                     "savedAlbums" -> apply(requireNotNull(collections).savedAlbums(page, size))
                     "followedArtists" -> apply(requireNotNull(collections).followedArtists(page, size))
                 }
@@ -192,6 +196,7 @@ private fun PluginCatalogContent(
             is MusicAlbumSummary -> PluginUiEntries(PluginUiSlot.Album, resource = selected.id, compact = true)
             is MusicArtistSummary -> PluginUiEntries(PluginUiSlot.Artist, resource = selected.id, compact = true)
         }
+        androidx.activity.compose.BackHandler(enabled = collection != null && !mutationBusy) { collection = null }
         if (collection != null) TextButton(enabled = !mutationBusy, onClick = { collection = null }) { Text("返回列表") }
         if (section in setOf("library", "localPlaylists") && collection == null && provider != null && create != null) {
             TextButton(enabled = !mutationBusy, onClick = {
