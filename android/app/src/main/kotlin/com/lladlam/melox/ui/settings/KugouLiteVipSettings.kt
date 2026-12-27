@@ -1,5 +1,6 @@
 package com.lladlam.melox.ui.settings
 
+import com.lladlam.melox.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -59,6 +60,7 @@ internal fun KugouLiteVipSettings() {
     var message by rememberSaveable(session.userId) { mutableStateOf<String?>(null) }
     val provider = remember(app) {
         KugouLiteProvider(
+            context = app,
             sessionProvider = { KugouSessionStore.readLite(app) },
             persistAuth = { KugouSessionStore.updateLiteEntitlements(app, auth = it) },
             persistDfid = { KugouSessionStore.updateLiteDfid(app, it) },
@@ -80,6 +82,8 @@ internal fun KugouLiteVipSettings() {
                     val current = KugouSessionStore.readLite(app)
                     if (current.userId != session.userId || current.token != session.token) {
                         vip = null
+                        confirmCheckIn = false
+                        message = null
                     }
                     session = current
                     today = LocalDate.now().toString()
@@ -96,7 +100,7 @@ internal fun KugouLiteVipSettings() {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    message = error.message ?: "会员信息刷新失败，请稍后重试"
+                    message = error.message ?: context.getString(R.string.lite_vip_error)
                 } finally {
                     busy = false
                 }
@@ -114,60 +118,64 @@ internal fun KugouLiteVipSettings() {
 
     MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
         MeloXIosListRow(
-            title = "酷狗概念版账号",
-            subtitle = if (session.isLoggedIn) "账号 ID：${session.userId}" else "登录概念版账号后即可签到领会员",
-            detail = if (session.isLoggedIn) "已登录" else "去登录",
+            title = context.getString(R.string.lite_vip_account),
+            subtitle = if (session.isLoggedIn) "ID: ${session.userId}" else context.getString(R.string.lite_vip_hint),
+            subtitleMaxLines = 4,
+            detail = if (session.isLoggedIn) context.getString(R.string.provider_logged_in) else context.getString(R.string.podcast_sign_in_action),
             onClick = if (busy) null else ({ MeloXProviderServicesActivity.launch(context) }),
             showTopSeparator = false,
         )
         MeloXIosListRow(
-            title = "会员状态",
+            title = context.getString(R.string.lite_vip_status),
             detail = when {
-                !session.isLoggedIn -> "未登录"
-                vip == null -> "待刷新"
-                vip?.superVip == true -> "超级 VIP"
-                vip?.isVip == true -> "VIP 会员"
-                vip?.freeListen == true -> "畅听权益"
-                else -> "暂无会员权益"
+                !session.isLoggedIn -> context.getString(R.string.provider_not_signed_in)
+                vip == null -> context.getString(R.string.lite_vip_pending)
+                vip?.superVip == true -> context.getString(R.string.lite_vip_super)
+                vip?.isVip == true -> "VIP"
+                vip?.freeListen == true -> context.getString(R.string.lite_vip_listen)
+                else -> context.getString(R.string.lite_vip_none)
             },
             showTopSeparator = true,
         )
         vip?.expiresAtEpochSeconds?.takeIf { it > 0L }?.let { expiry ->
             MeloXIosListRow(
-                title = "会员有效期",
+                title = context.getString(R.string.lite_vip_expiry),
                 detail = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(expiry * 1_000L)),
                 showTopSeparator = true,
             )
         }
     }
     Spacer(Modifier.height(18.dp))
-    Text("每日签到", Modifier.padding(start = 8.dp, bottom = 8.dp), fontSize = 13.sp,
+    Text(context.getString(R.string.lite_vip_daily), Modifier.padding(start = 8.dp, bottom = 8.dp), fontSize = 13.sp,
         color = MaterialTheme.colorScheme.onBackground.copy(alpha = .48f))
     MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
+        if (session.isLoggedIn) {
+            MeloXIosListRow(
+                title = context.getString(R.string.lite_vip_today),
+                subtitle = today,
+                detail = when {
+                    !session.isLoggedIn -> context.getString(R.string.provider_not_signed_in)
+                    checkIn.successDay == today -> context.getString(R.string.lite_vip_done)
+                    checkIn.attemptDay == today -> context.getString(R.string.lite_vip_retry)
+                    else -> context.getString(R.string.lite_vip_todo)
+                },
+                showTopSeparator = false,
+            )
+            MeloXIosListRow(
+                title = context.getString(R.string.lite_vip_pass),
+                detail = if (checkIn.successDay == today) context.getString(R.string.lite_vip_claimed) else context.getString(R.string.lite_vip_unclaimed),
+                showTopSeparator = true,
+            )
+            MeloXIosListRow(
+                title = context.getString(R.string.lite_vip_lite),
+                detail = if (checkIn.upgradedDay == today) context.getString(R.string.lite_vip_upgraded) else context.getString(R.string.lite_vip_not_upgraded),
+                showTopSeparator = true,
+            )
+        }
         MeloXIosListRow(
-            title = "今日签到",
-            subtitle = today,
-            detail = when {
-                !session.isLoggedIn -> "未登录"
-                checkIn.successDay == today -> "已签到"
-                checkIn.attemptDay == today -> "待重试"
-                else -> "待签到"
-            },
-            showTopSeparator = false,
-        )
-        MeloXIosListRow(
-            title = "今日畅听 VIP",
-            detail = if (checkIn.successDay == today) "已领取" else "待领取",
-            showTopSeparator = true,
-        )
-        MeloXIosListRow(
-            title = "今日概念版 VIP",
-            detail = if (checkIn.upgradedDay == today) "已升级" else "待升级",
-            showTopSeparator = true,
-        )
-        MeloXIosListRow(
-            title = "自动签到会员",
-            subtitle = "每天首次打开 MeloX 时自动领取畅听 VIP，并同时申请概念版 VIP 升级",
+            title = context.getString(R.string.lite_vip_auto),
+            subtitle = context.getString(R.string.lite_vip_auto_note),
+            subtitleMaxLines = 6,
             trailing = {
                 MeloXGlassToggle(
                     checked = checkIn.autoEnabled,
@@ -178,42 +186,42 @@ internal fun KugouLiteVipSettings() {
                     },
                 )
             },
-            showTopSeparator = true,
+            showTopSeparator = session.isLoggedIn,
         )
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-                "签到会同时领取今日畅听 VIP 并申请概念版 VIP 升级，两项分别受酷狗活动规则限制；" +
-                    "已领取过的一天不会重复领取。实际权益与有效期以酷狗返回结果为准。",
-                fontSize = 13.sp, lineHeight = 19.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f),
-            )
-            MeloXGlassButton(
-                onClick = { confirmCheckIn = true },
-                enabled = session.isLoggedIn && !busy,
-                modifier = Modifier.fillMaxWidth(),
-                style = MeloXGlassButtonStyle.BorderedProminent,
-            ) { Text(if (busy) "处理中…" else "签到领取畅听 + 概念版 VIP") }
-            MeloXGlassButton(onClick = refresh, enabled = !busy, modifier = Modifier.fillMaxWidth(),
-                style = MeloXGlassButtonStyle.Plain) { Text("刷新会员状态") }
-            message?.let { Text(it, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurface) }
+        if (session.isLoggedIn) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    context.getString(R.string.lite_vip_rules),
+                    fontSize = 13.sp, lineHeight = 19.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f),
+                )
+                MeloXGlassButton(
+                    onClick = { confirmCheckIn = true },
+                    enabled = session.isLoggedIn && !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MeloXGlassButtonStyle.BorderedProminent,
+                ) { Text(if (busy) context.getString(R.string.settings_ui_busy) else context.getString(R.string.lite_vip_claim)) }
+                MeloXGlassButton(onClick = refresh, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+                    style = MeloXGlassButtonStyle.Plain) { Text(context.getString(R.string.action_refresh)) }
+                message?.let { Text(it, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurface) }
+            }
         }
     }
     Text(
-        "开启自动签到后，每天首次启动 MeloX 会各尝试一次，失败后 10 分钟内不重复请求；" +
-            "关闭后仅在你手动确认时执行。每日额度、活动开放情况和账号资格由酷狗决定。",
+        context.getString(R.string.lite_vip_note),
         Modifier.padding(horizontal = 6.dp, vertical = 10.dp), fontSize = 12.sp, lineHeight = 18.sp,
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f),
     )
 
-    MeloXAlertDialog(visible = confirmCheckIn, onDismiss = { confirmCheckIn = false }, title = "签到领会员") {
+    MeloXAlertDialog(visible = confirmCheckIn && session.isLoggedIn, onDismiss = { confirmCheckIn = false }, title = context.getString(R.string.settings_route_vip)) {
         Text(
-            "确认使用当前概念版账号领取今日畅听 VIP，并同时申请概念版 VIP 升级？",
+            context.getString(R.string.lite_vip_confirm),
             Modifier.padding(top = 10.dp),
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f),
         )
         Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MeloXGlassButton(onClick = { confirmCheckIn = false }, modifier = Modifier.weight(1f),
-                style = MeloXGlassButtonStyle.Plain) { Text("取消") }
+                style = MeloXGlassButtonStyle.Plain) { Text(context.getString(R.string.action_cancel)) }
             MeloXGlassButton(
                 enabled = !busy,
                 onClick = {
@@ -231,7 +239,7 @@ internal fun KugouLiteVipSettings() {
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
-                                message = error.message ?: "领取失败，请稍后重试"
+                                message = error.message ?: context.getString(R.string.lite_vip_error)
                             } finally {
                                 busy = false
                             }
@@ -239,7 +247,7 @@ internal fun KugouLiteVipSettings() {
                     }
                 },
                 modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.BorderedProminent,
-            ) { Text("确认领取") }
+            ) { Text(context.getString(R.string.lite_vip_claim)) }
         }
     }
 }

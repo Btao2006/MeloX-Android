@@ -10,6 +10,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class FavoriteUnknownSourceTest {
+    @Test fun knownIdentityFieldsFollowCurrentTrackWhileFutureFieldsSurvive() {
+        val old = JSONObject("""{"source":"plugin:example.music","id":"track/1","title":"Song","albumTrackId":"old","isrc":"USABC2300001","future":{"v":7}}""")
+        val track = requireNotNull(com.lladlam.melox.core.music.model.MeloXTrackJson.decode(old))
+        val previous = JSONArray().put(old)
+        val changed = mergeFavoriteRecords(previous, listOf(track.copy(albumTrackId = "new", isrc = "GBABC2400002"))).getJSONObject(0)
+        assertEquals("new", changed.getString("albumTrackId"))
+        assertEquals("GBABC2400002", changed.getString("isrc"))
+        val removed = mergeFavoriteRecords(previous, listOf(track.copy(albumTrackId = null, isrc = null))).getJSONObject(0)
+        assertEquals(false, removed.has("albumTrackId"))
+        assertEquals(false, removed.has("isrc"))
+        assertEquals(7, removed.getJSONObject("future").getInt("v"))
+        assertEquals("plugin:example.music", removed.getString("source"))
+    }
+
     @Test fun editingKnownFavoritesRetainsUnknownAndMalformedRecords() {
         val unknown = JSONObject("""{"source":"plugin:example.music","id":"track/1","title":"Song","extra":{"future":42}}""")
         val previous = JSONArray().put(unknown).put("future-record")

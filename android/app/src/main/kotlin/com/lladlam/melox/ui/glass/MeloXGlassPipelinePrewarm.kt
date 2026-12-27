@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -20,11 +22,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
@@ -383,7 +388,9 @@ internal fun MeloXGlassPipelinePrewarm() {
     Canvas(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer { alpha = 0.01f },
+            .graphicsLayer {
+                alpha = 0.01f
+            },
     ) {
         drawImage(
             image = flowMeshProbe,
@@ -398,6 +405,78 @@ internal fun MeloXGlassPipelinePrewarm() {
                     1f to Color.Black.copy(alpha = 0.48f),
                 ),
             ),
+        )
+    }
+    // ⑥ **`CompositingStrategy.ModulateAlpha` 离屏合成**（2026-12-05 新增，治「第一次展开卡一下」）。
+    //   ①~⑤ 都没覆盖这一族：③ 是 `Offscreen + DstIn`（挖空渐隐），⑥ 是 `ModulateAlpha`
+    //   （调制 alpha 的离屏合成）—— 两者在 Skia 里是**不同的 pipeline**（DstIn 靠 destination-in
+    //   混合挖空，ModulateAlpha 靠 paint alpha 直接调制离屏结果）。
+    //
+    //   为什么要补它：`PlayerSheetRenderer` 在 morph 期画 `fullContent`（整页共享层）时
+    //   **每帧**设 `compositingStrategy = CompositingStrategy.ModulateAlpha` + 变 alpha
+    //   再 `drawLayer`。这是播放页面积最大的一层，**第一次**展开时 Skia 要现场向 Adreno
+    //   编这条 pipeline（同步阻塞 RenderThread 30~80ms）⇒ 表现成「第一次开页卡一下，
+    //   第二次不卡」（pipeline 已进 `GrDirectContext` 缓存）。把它提前到这里的安静时刻编掉。
+    //
+    //   ⚠ 和 ③ 同款守则：alpha 挂**外层 graphicsLayer**（0.01，肉眼不可辨但不能 0 ——
+    //     0 会被 quick-reject 跳过 = 没预热）；48dp 小块（pipeline 按「组合策略/混合」选，
+    //     与尺寸无关，故小块命中的就是 fullContent 那条 —— 这正是和已删除的旧⑥「按尺寸
+    //     预热大 layer」的本质区别：那个错在按 RenderNode 尺寸复用，这里按 pipeline 复用）。
+    Box(
+        modifier = Modifier
+            .size(PREWARM_SIZE)
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+                alpha = 0.01f
+            }
+            .background(Color.White, shape),
+    )
+    // ⑦ **播放页基础绘制 op 族**（2026-12-05 新增，治「第一次展开 191ms 尖峰」）。
+    //   trace 实证（rel_default 首次点击后 0.14s）：191ms 窗口内 18 个 shader cache_miss，
+    //   前序绘制全是基础 skia op：`FillRectOp`/`CircleOp`/`CircularRRectOp`/
+    //   `ShadowCircularRRectOp`/`AtlasTextOp`/`TextureOp`/`DrawAtlasPathOp`/`AAConvexPathOp`
+    //   （HWUI RAM cache 从 73 涨到 86）。这些是迷你栏阶段用不到、播放页展开才第一次画的
+    //   ——①②③④⑤⑥ 全是玻璃/模糊/合成族，一笔都没覆盖 ⇒ 首次展开现场编译这 18 个 ⇒ 卡顿。
+    //
+    //   ⚠ 和 ⑥ 同款守则：按 **op 族 + paint 配置** 预热（shader 程序进程内缓存、与图层尺寸
+    //   无关），48dp 小块即可命中；alpha 挂外层 graphicsLayer（0.01，不可 0 —— 0 会
+    //   quick-reject = 没预热）。这块不引入观感变化（肉眼不可辨），只提前付 shader 编译。
+    Box(
+        modifier = Modifier
+            .size(PREWARM_SIZE)
+            .graphicsLayer { alpha = 0.01f },
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawRect(Color.White)                                    // FillRectOp
+            drawCircle(Color.White, radius = size.minDimension / 4)  // CircleOp
+            drawRoundRect(                                           // CircularRRectOp
+                color = Color.White,
+                topLeft = Offset(size.width * 0.3f, size.height * 0.3f),
+                size = Size(size.width * 0.4f, size.height * 0.4f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f, 8f),
+            )
+            val path = Path().apply {                                // AAConvexPathOp
+                moveTo(0f, 0f)
+                lineTo(size.width * 0.3f, 0f)
+                lineTo(size.width * 0.15f, size.height * 0.3f)
+                close()
+            }
+            drawPath(path, Color.White)
+            drawImage(                                               // TextureOp
+                image = flowMeshProbe,
+                dstSize = IntSize(
+                    (size.width * 0.3f).toInt().coerceAtLeast(1),
+                    (size.height * 0.3f).toInt().coerceAtLeast(1),
+                ),
+                filterQuality = FilterQuality.High,
+            )
+        }
+        Text("W", color = Color.White)                               // AtlasTextOp
+        Box(                                                         // ShadowCircularRRectOp
+            modifier = Modifier
+                .size(12.dp)
+                .shadow(4.dp, CircleShape)
+                .background(Color.White, CircleShape),
         )
     }
     }

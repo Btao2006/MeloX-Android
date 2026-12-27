@@ -53,11 +53,12 @@ internal fun MeloXOnboardingWelcomePage(
     onContinue: () -> Unit,
     onLicenses: () -> Unit,
 ) {
-    Box(
+    Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding(),
     ) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 32.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 32.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -87,7 +88,7 @@ internal fun MeloXOnboardingWelcomePage(
             )
         }
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 32.dp, vertical = 24.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             MeloXGlassButton(
@@ -99,10 +100,9 @@ internal fun MeloXOnboardingWelcomePage(
                 Text(stringResource(R.string.onboarding_continue), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(8.dp))
-            MeloXGlassButton(
+            androidx.compose.material3.TextButton(
                 onClick = onLicenses,
                 modifier = Modifier.fillMaxWidth(),
-                style = MeloXGlassButtonStyle.Plain,
                 contentPadding = PaddingValues(vertical = 9.dp),
             ) {
                 Text(stringResource(R.string.onboarding_licenses), fontSize = 13.sp)
@@ -131,13 +131,14 @@ private fun MeloXOnboardingChoicePage(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            MeloXBrandLogo(88.dp, Modifier.padding(top = 24.dp))
-            Text(title, modifier = Modifier.padding(top = 22.dp, bottom = 16.dp),
-                color = MaterialTheme.colorScheme.onBackground, fontSize = 28.sp,
+            MeloXBrandLogo(64.dp, Modifier)
+            Text(title, modifier = Modifier.padding(top = 16.dp, bottom = 12.dp),
+                color = MaterialTheme.colorScheme.onBackground, fontSize = 28.sp, lineHeight = 34.sp,
                 fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             content()
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(8.dp))
         }
+        Spacer(Modifier.height(12.dp))
         MeloXGlassButton(onClick = onPrimary, modifier = Modifier.fillMaxWidth(),
             style = MeloXGlassButtonStyle.BorderedProminent,
             contentPadding = PaddingValues(vertical = 12.dp)) {
@@ -145,8 +146,7 @@ private fun MeloXOnboardingChoicePage(
                 textAlign = TextAlign.Center)
         }
         Spacer(Modifier.height(8.dp))
-        MeloXGlassButton(onClick = onSecondary, modifier = Modifier.fillMaxWidth(),
-            style = MeloXGlassButtonStyle.Plain,
+        androidx.compose.material3.TextButton(onClick = onSecondary, modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(vertical = 9.dp)) {
             Text(secondaryLabel, fontSize = 14.sp, textAlign = TextAlign.Center)
         }
@@ -163,11 +163,11 @@ internal fun MeloXOnboardingLegalPage(onAgree: () -> Unit, onDecline: () -> Unit
     ) {
         Text(stringResource(R.string.legal_welcome_body), fontSize = 15.sp, lineHeight = 22.sp,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = .68f), textAlign = TextAlign.Center)
-        MeloXLegalLinks(modifier = Modifier.padding(vertical = 16.dp))
+        MeloXLegalLinks(modifier = Modifier.padding(vertical = 8.dp))
         Text(stringResource(R.string.legal_agree_note), fontSize = 12.sp, lineHeight = 18.sp,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = .54f), textAlign = TextAlign.Center)
-        MeloXGlassButton(onClick = onOpenProject, style = MeloXGlassButtonStyle.Plain) {
-            Text(stringResource(R.string.legal_project))
+        androidx.compose.material3.TextButton(onClick = onOpenProject) {
+            Text(stringResource(R.string.legal_project), textAlign = TextAlign.Center)
         }
     }
 }
@@ -176,13 +176,15 @@ internal fun MeloXOnboardingLegalPage(onAgree: () -> Unit, onDecline: () -> Unit
 internal fun MeloXOnboardingCloudPage(onReject: () -> Unit, onAccept: () -> Unit) {
     var showPolicy by remember { mutableStateOf(false) }
     MeloXOnboardingChoicePage(
-        title = "云控选择", primaryLabel = "同意并启用", secondaryLabel = "暂不启用",
+        title = stringResource(R.string.onboarding_ui_cloud),
+        primaryLabel = stringResource(R.string.onboarding_ui_enable),
+        secondaryLabel = stringResource(R.string.onboarding_ui_skip),
         onPrimary = onAccept, onSecondary = onReject,
     ) {
-        Text(MELOX_CLOUD_CONTROL_MESSAGE, fontSize = 15.sp, lineHeight = 23.sp,
+        Text(stringResource(R.string.onboarding_ui_body), fontSize = 15.sp, lineHeight = 23.sp,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = .68f))
-        MeloXGlassButton(onClick = { showPolicy = true }, style = MeloXGlassButtonStyle.Plain) {
-            Text("查看云控隐私协议")
+        androidx.compose.material3.TextButton(onClick = { showPolicy = true }) {
+            Text(stringResource(R.string.legal_cloud))
         }
     }
     if (showPolicy) MeloXLegalDocumentDialog(MeloXLegalDocument.CloudControlPrivacy, onDismiss = { showPolicy = false })
@@ -196,11 +198,12 @@ internal fun MeloXOnboardingAccountPage(
     onLogin: () -> Unit,
     onFinish: () -> Unit,
 ) {
-    Box(
+    Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding(),
     ) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 32.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 32.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -214,8 +217,9 @@ internal fun MeloXOnboardingAccountPage(
                 Spacer(Modifier.height(16.dp))
                 Text(
                     nickname.orEmpty().ifBlank { stringResource(R.string.onboarding_account_title) },
+                    textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 28.sp,
+                    fontSize = 28.sp, lineHeight = 34.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
@@ -231,7 +235,7 @@ internal fun MeloXOnboardingAccountPage(
                 Text(
                     stringResource(R.string.onboarding_account_title),
                     color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 28.sp,
+                    fontSize = 28.sp, lineHeight = 34.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                 )
@@ -263,7 +267,7 @@ internal fun MeloXOnboardingAccountPage(
             }
         }
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 32.dp, vertical = 24.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 24.dp),
         ) {
             if (isLoggedIn) {
                 MeloXGlassButton(
@@ -281,13 +285,12 @@ internal fun MeloXOnboardingAccountPage(
                     style = MeloXGlassButtonStyle.BorderedProminent,
                     contentPadding = PaddingValues(vertical = 12.dp),
                 ) {
-                    Text(stringResource(R.string.app_login_netease), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.app_login_netease), textAlign = TextAlign.Center, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.height(8.dp))
-                MeloXGlassButton(
+                androidx.compose.material3.TextButton(
                     onClick = onFinish,
                     modifier = Modifier.fillMaxWidth(),
-                    style = MeloXGlassButtonStyle.Plain,
                     contentPadding = PaddingValues(vertical = 9.dp),
                 ) {
                     Text(stringResource(R.string.onboarding_maybe_later), fontSize = 14.sp)
@@ -309,17 +312,19 @@ internal fun MeloXAppearancePickerPage(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .safeDrawingPadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 22.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            "选择你的外观",
+            stringResource(R.string.onboarding_ui_look),
+            textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 28.sp,
+            fontSize = 28.sp, lineHeight = 34.sp,
             fontWeight = FontWeight.Bold,
         )
         Text(
-            "之后可以在「设置 › 外观」中随时修改",
+            stringResource(R.string.onboarding_ui_later),
             modifier = Modifier.padding(top = 8.dp, bottom = 22.dp),
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = .56f),
             fontSize = 14.sp,
@@ -330,18 +335,18 @@ internal fun MeloXAppearancePickerPage(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AppearanceChoiceCard(
-                label = "弥乐外观",
+                label = stringResource(R.string.settings_page_appearance_melox),
                 modifier = Modifier.weight(1f),
                 onClick = onSelectMeloX,
             ) { MeloXHomePreview() }
             AppearanceChoiceCard(
-                label = "Apple Music 外观",
+                label = stringResource(R.string.settings_page_appearance_sonify),
                 modifier = Modifier.weight(1f),
                 onClick = onSelectAppleMusic,
             ) { AppleMusicHomePreview() }
         }
         Text(
-            "点击图片即可开始使用",
+            stringResource(R.string.onboarding_ui_start_hint),
             modifier = Modifier.padding(top = 20.dp),
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = .42f),
             fontSize = 12.sp,
@@ -356,15 +361,14 @@ private fun AppearanceChoiceCard(
     onClick: () -> Unit,
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
 ) {
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.56f)
                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(22.dp))
                 .background(Color.Black)
-                .border(0.75.dp, Color.White.copy(alpha = .14f), androidx.compose.foundation.shape.RoundedCornerShape(22.dp))
-                .clickable(onClick = onClick),
+                .border(0.75.dp, Color.White.copy(alpha = .14f), androidx.compose.foundation.shape.RoundedCornerShape(22.dp)),
         ) { content() }
         Text(
             label,
@@ -380,13 +384,13 @@ private fun AppearanceChoiceCard(
 @Composable
 private fun MeloXHomePreview() {
     Column(Modifier.fillMaxSize().padding(12.dp)) {
-        Text("首页", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("下午好", color = Color.White.copy(alpha = .45f), fontSize = 11.sp, modifier = Modifier.padding(top = 14.dp))
+        Text(stringResource(R.string.tab_home), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(stringResource(R.string.home_greeting), color = Color.White.copy(alpha = .45f), fontSize = 11.sp, modifier = Modifier.padding(top = 14.dp))
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            PreviewTile("每日推荐", listOf(Color(0xFFFF4D7D), Color(0xFFFF7A5C)), Modifier.weight(1f))
-            PreviewTile("热歌榜", listOf(Color(0xFFFFA23D), Color(0xFFFF7A3D)), Modifier.weight(1f))
+            PreviewTile(stringResource(R.string.home_action_daily), listOf(Color(0xFFFF4D7D), Color(0xFFFF7A5C)), Modifier.weight(1f))
+            PreviewTile(stringResource(R.string.home_action_hot), listOf(Color(0xFFFFA23D), Color(0xFFFF7A3D)), Modifier.weight(1f))
         }
-        Text("每日推荐", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
+        Text(stringResource(R.string.home_action_daily), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             repeat(2) { index ->
                 Box(
@@ -417,9 +421,9 @@ private fun PreviewTile(title: String, colors: List<Color>, modifier: Modifier =
 @Composable
 private fun AppleMusicHomePreview() {
     Column(Modifier.fillMaxSize().padding(12.dp)) {
-        Text("主页", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("为你推荐", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
-        Text("来自网易云音乐", color = Color.White.copy(alpha = .45f), fontSize = 9.sp)
+        Text(stringResource(R.string.tab_home), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(stringResource(R.string.home_for_you), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+        Text(stringResource(R.string.onboarding_ui_source), color = Color.White.copy(alpha = .45f), fontSize = 9.sp)
         Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(
                 Modifier
@@ -436,7 +440,7 @@ private fun AppleMusicHomePreview() {
                     .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF254C77), Color(0xFF10243D)))),
             )
         }
-        Text("每日推荐", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp))
+        Text(stringResource(R.string.home_action_daily), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp))
         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             repeat(3) { index ->
                 Box(

@@ -38,7 +38,8 @@ class NeteaseSearchClient(
     private val httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
     private val cookieProvider: () -> String = { "" },
 ) {
-    private val syntheticDeviceId: String = randomHex(26).uppercase()
+    // 设备身份由进程级单例提供（2026-11-30）：修复前每个实例各自随机、每次启动换新。
+    private val deviceId: String get() = NeteaseDeviceIdentity.deviceId
 
     suspend fun accountProfile(
         cookieHeader: String = cookieProvider(),
@@ -89,37 +90,42 @@ class NeteaseSearchClient(
         limit: Int,
     ): MusicPage<SearchSong> = withContext(Dispatchers.IO) {
         val safePage = page.coerceAtLeast(1)
-        // The public search endpoint caps each page at 20 even if a larger limit is sent.
-        val size = limit.coerceIn(1, 20)
+        // The catalog route answers up to 50 rows and the song result list has
+        // no paging UI, so a single page has to cover a screenful of versions
+        // without paying for the long tail of covers and instrumentals.
+        val size = limit.coerceIn(1, 30)
         val query = normalizeNeteaseSongQuery(keywords)
         if (query.isEmpty()) return@withContext MusicPage(emptyList(), safePage, size, 0)
 
         val payload = JSONObject()
-            .put("keyword", query)
-            .put("needCorrect", "1")
-            .put("channel", "typing")
+            .put("s", query)
+            .put("type", 1)
             .put("limit", size)
             .put("offset", (safePage.toLong() - 1) * size)
-            .put("scene", "normal")
             .put("total", safePage == 1)
 
-        val uri = "/api/search/song/list/page"
-        // Public catalog request used by LX Music 1.9.2, sent over HTTPS.
-        val request = Request.Builder()
-            .url("https://interface.music.163.com/eapi/batch")
-            .header("Origin", "https://music.163.com")
-            .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/60.0.3112.90 Safari/537.36")
-            .post(FormBody.Builder().add("params", encodeEapi(uri, payload)).build())
-            .build()
-        val response = executeEapi(uri, request)
+        // /api/search/song/list/page (the older LX Music route) was retired by
+        // NetEase: it now answers {"code":400,"message":"搜索结果空，请稍后重试"}
+        // for every keyword. The web catalog search still returns the modern
+        // song shape (ar/al/dt plus hr/sq/h/m/l tiers) that neteaseSearchQuality
+        // reads. /api/search/get is the legacy fallback: it keeps working but
+        // ships artists/album/duration and no quality tiers, so the parsed rows
+        // simply carry no quality hint.
+        val response = try {
+            eapi("/api/cloudsearch/pc", payload, authenticated = false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (retired: Exception) {
+            NeteaseQrDiag.log("search", "cloudsearch/pc failed: ${retired.message}")
+            eapi("/api/search/get", payload, authenticated = false)
+        }
 
-        val result = response.optJSONObject("data") ?: throw IOException("网易云歌曲搜索响应缺少 data")
-        val songs = result.optJSONArray("resources") ?: JSONArray()
+        val result = response.optJSONObject("result")
+            ?: throw IOException("网易云歌曲搜索响应缺少 result")
+        val songs = result.optJSONArray("songs") ?: JSONArray()
         val items = buildList {
             for (index in 0 until songs.length()) {
-                val song = songs.optJSONObject(index)
-                    ?.optJSONObject("baseInfo")
-                    ?.optJSONObject("simpleSongData") ?: continue
+                val song = songs.optJSONObject(index) ?: continue
                 val id = song.optLong("id", -1L)
                 if (id <= 0L) continue
 
@@ -155,7 +161,7 @@ class NeteaseSearchClient(
                 )
             }
         }
-        val total = result.optLong("totalCount", -1L).takeIf { it >= 0L }
+        val total = result.optLong("songCount", result.optLong("totalCount", -1L)).takeIf { it >= 0L }
         val hasMoreByCount = total?.let { safePage.toLong() * size < it } ?: (songs.length() >= size)
         val hasMore = songs.length() > 0 && result.optBoolean("hasMore", hasMoreByCount)
         MusicPage(items, safePage, size, total, hasMore)
@@ -380,11 +386,11 @@ class NeteaseSearchClient(
             authenticatedEapiHeader(cookies, timestampMillis)
         } else {
             JSONObject()
-                .put("os", "ios")
-                .put("appver", "9.0.90")
-                .put("osver", "18.0")
-                .put("buildver", (timestampMillis / 1_000L).toString())
-                .put("channel", "distribution")
+                .put("os", NeteaseDeviceIdentity.OS)
+                .put("appver", NeteaseDeviceIdentity.APP_VERSION)
+                .put("osver", NeteaseDeviceIdentity.OS_VERSION)
+                .put("buildver", NeteaseDeviceIdentity.BUILD_VERSION)
+                .put("channel", NeteaseDeviceIdentity.CHANNEL)
                 .put("requestId", "${timestampMillis}_0000")
                 .put("__csrf", "")
         }
@@ -397,15 +403,7 @@ class NeteaseSearchClient(
         val path = uri.replace("/api/", "/eapi/")
         val requestBuilder = Request.Builder()
             .url("https://interface.music.163.com$path")
-            .header(
-                "User-Agent",
-                if (useAuthenticatedSession) {
-                    "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
-                } else {
-                    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) " +
-                        "AppleWebKit/605.1.15 Mobile/15E148"
-                },
-            )
+            .header("User-Agent", NeteaseDeviceIdentity.USER_AGENT)
             .header("Accept", "*/*")
 
         if (useAuthenticatedSession) {
@@ -456,16 +454,16 @@ class NeteaseSearchClient(
         timestampMillis: Long,
     ): JSONObject {
         val header = JSONObject()
-            .put("osver", cookies["osver"] ?: "16.2")
-            .put("deviceId", cookies["deviceId"] ?: syntheticDeviceId)
-            .put("os", cookies["os"] ?: "iPhone OS")
-            .put("appver", cookies["appver"] ?: "9.0.90")
-            .put("versioncode", cookies["versioncode"] ?: "140")
+            .put("osver", cookies["osver"] ?: NeteaseDeviceIdentity.OS_VERSION)
+            .put("deviceId", cookies["deviceId"] ?: deviceId)
+            .put("os", cookies["os"] ?: NeteaseDeviceIdentity.OS)
+            .put("appver", cookies["appver"] ?: NeteaseDeviceIdentity.APP_VERSION)
+            .put("versioncode", cookies["versioncode"] ?: NeteaseDeviceIdentity.VERSION_CODE)
             .put("mobilename", cookies["mobilename"] ?: "")
-            .put("buildver", cookies["buildver"] ?: (timestampMillis / 1_000L).toString())
-            .put("resolution", cookies["resolution"] ?: "1170x2532")
+            .put("buildver", cookies["buildver"] ?: NeteaseDeviceIdentity.BUILD_VERSION)
+            .put("resolution", cookies["resolution"] ?: NeteaseDeviceIdentity.RESOLUTION)
             .put("__csrf", cookies["__csrf"] ?: "")
-            .put("channel", cookies["channel"] ?: "distribution")
+            .put("channel", cookies["channel"] ?: NeteaseDeviceIdentity.CHANNEL)
             .put("requestId", "${timestampMillis}_${randomDigits(4)}")
 
         cookies["MUSIC_U"]?.takeIf(String::isNotBlank)?.let { musicU ->
@@ -492,12 +490,6 @@ class NeteaseSearchClient(
             .replace("%28", "(")
             .replace("%29", ")")
             .replace("%7E", "~")
-
-    private fun randomHex(byteCount: Int): String {
-        val bytes = ByteArray(byteCount)
-        SecureRandom().nextBytes(bytes)
-        return bytes.joinToString("") { byte -> "%02x".format(byte) }
-    }
 
     private fun randomDigits(length: Int): String =
         buildString(length) {

@@ -7,6 +7,11 @@ import org.junit.Test
 
 class NeteaseLikedBackfillTest {
     @Test
+    fun duplicateIdsCannotCreateDuplicateLazyListKeys() {
+        assertEquals(listOf(8L, 9L, 7L), mergeLikedSongIds(listOf(7L, 8L, 7L), listOf(8L, 9L, 8L)))
+    }
+
+    @Test
     fun backfillTriggersWhenLikeEndpointIsShortOfPlaylistCount() {
         assertTrue(
             needsLikedPlaylistBackfill(

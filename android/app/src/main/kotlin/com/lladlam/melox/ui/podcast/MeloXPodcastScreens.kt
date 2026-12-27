@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
+import com.lladlam.melox.core.network.thumbnailArtwork
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.network.MeloXPodcast
 import com.lladlam.melox.core.network.MeloXPodcastCategory
@@ -147,7 +148,7 @@ fun MeloXPodcastScreen(
     val onDetailSelected = rememberMeloXDetailSelection()
     val context = LocalContext.current.applicationContext
     val client = remember(context) {
-        NeteaseUniversalSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
+        NeteaseUniversalSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(context) }, context = context)
     }
     // 可见性态与内容态必须拆开：返回只清可见性态，内容态留到退出过渡跑完。
     // 同一 state 既驱动 visible 又 let 取内容 ⇒ 返回瞬间详情子树被拆，
@@ -164,8 +165,9 @@ fun MeloXPodcastScreen(
     var selectedCardKey by rememberSaveable { mutableStateOf<String?>(null) }
     // 详情端的内容态：podcast 对象 + 配对 key。返回时都不清，退出过渡里详情
     // hero 才有东西画、才有 key 配对。
+    val fallbackName = stringResource(R.string.podcast_fallback)
     var detailPodcast by rememberRetainedPageState(initialPodcastId) {
-        mutableStateOf(initialPodcastId?.let { MeloXPodcast(id = it, name = "播客") })
+        mutableStateOf(initialPodcastId?.let { MeloXPodcast(id = it, name = fallbackName) })
     }
     var detailArtworkKey by rememberSaveable(initialPodcastId) { mutableStateOf<String?>(null) }
     var subscriptionGeneration by rememberSaveable { mutableIntStateOf(0) }
@@ -270,6 +272,8 @@ private fun PodcastHome(
     var categoryPodcasts by rememberRetainedPageState(selectedCategory?.id) { mutableStateOf<List<MeloXPodcast>>(emptyList()) }
     var loading by remember { mutableStateOf(payload.isEmpty) }
     var categoryLoading by remember { mutableStateOf(false) }
+    var categoryFailed by remember(selectedCategory?.id) { mutableStateOf(false) }
+    var categoryRetry by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     var manualReload by rememberSaveable { mutableIntStateOf(0) }
     var homeLoaded by rememberRetainedPageState(reloadToken, manualReload, subscriptionsOnly) { mutableStateOf(false) }
@@ -296,7 +300,7 @@ private fun PodcastHome(
                 }
             }
         }.onSuccess { payload = it; homeLoaded = true }
-            .onFailure { error = it.message ?: "播客加载失败" }
+            .onFailure { error = context.getString(R.string.podcast_load_failed) }
         loading = false
     }
 
@@ -306,7 +310,9 @@ private fun PodcastHome(
         if (deferLoadMillis > 0) delay(deferLoadMillis)
         loadHome()
     }
-    LaunchedEffect(selectedCategory?.id) {
+    LaunchedEffect(selectedCategory?.id, categoryRetry) {
+        categoryFailed = false
+        categoryLoading = false
         val category = selectedCategory ?: run {
             categoryPodcasts = emptyList()
             return@LaunchedEffect
@@ -315,7 +321,10 @@ private fun PodcastHome(
         categoryLoading = true
         runCatching { client.podcastsByCategory(category.id, offset = 0, limit = 30).values }
             .onSuccess { loaded -> if (selectedCategory?.id == category.id) categoryPodcasts = loaded }
-            .onFailure { error = it.message ?: "分类加载失败" }
+            .onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                categoryFailed = true
+            }
         categoryLoading = false
     }
 
@@ -346,7 +355,7 @@ private fun PodcastHome(
             ) {
                 item(key = "title") {
                     Text(
-                        if (subscriptionsOnly) "订阅播客" else "播客",
+                        stringResource(if (subscriptionsOnly) R.string.podcast_subscriptions else R.string.library_page_podcasts),
                         modifier = Modifier.padding(horizontal = 20.dp),
                         color = MaterialTheme.colorScheme.onBackground,
                         fontSize = 34.sp,
@@ -360,7 +369,7 @@ private fun PodcastHome(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             item(key = "all") {
-                                PodcastCategoryButton("为你推荐", selectedCategory == null) { selectedCategory = null }
+                                PodcastCategoryButton(stringResource(R.string.podcast_for_you), selectedCategory == null) { selectedCategory = null }
                             }
                             items(payload.categories, key = MeloXPodcastCategory::id) { category ->
                                 PodcastCategoryButton(category.name, selectedCategory?.id == category.id) {
@@ -375,7 +384,7 @@ private fun PodcastHome(
                     if (payload.subscriptions.isNotEmpty()) {
                         item(key = "subscriptions") {
                             PodcastSection(
-                                "我的订阅",
+                                stringResource(R.string.podcast_my_subscriptions),
                                 payload.subscriptions,
                                 PodcastPrimarySectionKey,
                                 onPodcast,
@@ -396,6 +405,10 @@ private fun PodcastHome(
                     }
                 } else {
                     item(key = "primary-section") {
+                        if (categoryFailed) {
+                            PodcastErrorState(stringResource(R.string.podcast_category_failed)) { categoryRetry++ }
+                            return@item
+                        }
                         PodcastPrimarySection(
                             category = selectedCategory,
                             personalized = payload.personalized,
@@ -409,7 +422,7 @@ private fun PodcastHome(
                     if (payload.featured.isNotEmpty()) {
                         item(key = "featured") {
                             PodcastSection(
-                                "精选播客",
+                                stringResource(R.string.podcast_featured),
                                 payload.featured,
                                 PodcastFeaturedSectionKey,
                                 onPodcast,
@@ -475,7 +488,7 @@ private fun PodcastSection(
             }
         }
         if (podcasts.isEmpty()) {
-            PodcastEmptyState("暂无播客")
+            PodcastEmptyState(stringResource(R.string.podcast_empty))
         } else {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -507,7 +520,7 @@ private fun PodcastSection(
                                     .clip(RoundedCornerShape(18.dp)),
                             ) {
                                 AsyncImage(
-                                    model = podcast.artworkUrl,
+                                    model = thumbnailArtwork(podcast.artworkUrl),
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
@@ -642,12 +655,19 @@ private fun PodcastDetail(
     var subscribing by remember(initialPodcast.id) { mutableStateOf(false) }
     var error by remember(initialPodcast.id) { mutableStateOf<String?>(null) }
     var reloadKey by rememberSaveable(initialPodcast.id) { mutableIntStateOf(0) }
+    var needsLogin by remember(initialPodcast.id) { mutableStateOf(false) }
+    val login = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) reloadKey++
+    }
     var programsLoaded by rememberRetainedPageState(initialPodcast.id, reloadKey) { mutableStateOf(false) }
 
     LaunchedEffect(initialPodcast.id, reloadKey) {
         if (programsLoaded) return@LaunchedEffect
         loading = true
         error = null
+        needsLogin = false
         runCatching {
             coroutineScope {
                 val detail = async { client.podcastDetail(initialPodcast.id) }
@@ -658,7 +678,11 @@ private fun PodcastDetail(
             loadedPodcast?.let { podcast = it }
             programs = loadedPrograms
             programsLoaded = true
-        }.onFailure { error = it.message ?: programsFailedMessage }
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            needsLogin = it.message?.contains("请登录") == true
+            error = if (needsLogin) context.getString(R.string.app_login_netease) else programsFailedMessage
+        }
         loading = false
     }
 
@@ -672,8 +696,10 @@ private fun PodcastDetail(
             MeloXGlassButton(
                 onClick = {
                     if (!NeteaseSessionStore.containsMusicU(NeteaseSessionStore.readCookie(context))) {
+                        needsLogin = true
                         error = loginSubscribeMessage
                     } else if (!subscribing) {
+                        needsLogin = false
                         val desired = !podcast.subscribed
                         subscribing = true
                         scope.launch {
@@ -697,7 +723,7 @@ private fun PodcastDetail(
             MeloXGlassCard(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AsyncImage(
-                        model = podcast.artworkUrl,
+                        model = thumbnailArtwork(podcast.artworkUrl),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         // 与卡片封面共享同一个 key ⇒ 一镜到底。size/clip 保持在共享元素之后。
@@ -734,14 +760,18 @@ private fun PodcastDetail(
                 MeloXGlassCard(Modifier.fillMaxWidth()) {
                     Text(message, color = MaterialTheme.colorScheme.error)
                     MeloXGlassButton(
-                        onClick = { reloadKey++ },
+                        onClick = {
+                            if (needsLogin) {
+                                login.launch(com.lladlam.melox.ui.account.MeloXNeteaseLoginActivity.createIntent(context))
+                            } else reloadKey++
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         style = MeloXGlassButtonStyle.BorderedProminent,
-                    ) { Text("重试") }
+                    ) { Text(stringResource(if (needsLogin) R.string.podcast_sign_in_action else R.string.account_retry)) }
                 }
             }
         }
-        if (!loading && programs.isEmpty() && error == null) item(key = "empty") { PodcastEmptyState("暂无节目") }
+        if (!loading && programs.isEmpty() && error == null) item(key = "empty") { PodcastEmptyState(stringResource(R.string.podcast_no_episodes)) }
         programs.forEach { program ->
             item(key = "program-${program.id}") {
                 PodcastProgramRow(program) {
@@ -760,7 +790,7 @@ private fun PodcastProgramRow(program: MeloXPodcastProgram, onClick: () -> Unit)
     MeloXGlassCard(Modifier.fillMaxWidth(), onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(
-                model = program.artworkUrl,
+                model = thumbnailArtwork(program.artworkUrl),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)),
@@ -774,7 +804,7 @@ private fun PodcastProgramRow(program: MeloXPodcastProgram, onClick: () -> Unit)
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    if (program.durationMs > 0L) "${program.durationMs / 60_000L} 分钟" else "时长未知",
+                    if (program.durationMs > 0L) stringResource(R.string.podcast_minutes, (program.durationMs / 60_000L).coerceAtLeast(1L)) else stringResource(R.string.podcast_duration_unknown),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -799,7 +829,7 @@ private fun PodcastErrorState(message: String, onRetry: () -> Unit) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(message, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
-            MeloXGlassButton(onRetry, style = MeloXGlassButtonStyle.BorderedProminent) { Text("重试") }
+            MeloXGlassButton(onRetry, style = MeloXGlassButtonStyle.BorderedProminent) { Text(stringResource(R.string.account_retry)) }
         }
     }
 }

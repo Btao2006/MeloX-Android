@@ -146,7 +146,8 @@ internal fun MeloXSkylineLyricsPanel(
                         }
                         Artwork(
                             playback.artworkUrl,
-                            skylineArtModifier.size(132.dp).clip(RoundedCornerShape(20.dp)),
+                            fullCover = true,
+                            modifier = skylineArtModifier.size(132.dp).clip(RoundedCornerShape(20.dp)),
                         )
                         Text(
                             playback.title,
@@ -211,7 +212,8 @@ private fun SkylineAmbientField(
 ) {
     val maxVisible = MeloXSettingsRuntime.skylineAmbientMaximumVisibleTexts.coerceIn(4, 24)
     val maxCharacters = MeloXSettingsRuntime.skylineAmbientMaximumCharacters.coerceIn(1, 4)
-    val fontScale = MeloXSettingsRuntime.skylineAmbientFontSize.sp
+    val lyricFont = rememberPlayerLyricFont()
+    val fontScale = (MeloXSettingsRuntime.skylineAmbientFontSize * lyricFont.scale).sp
     val opacityScale = MeloXSettingsRuntime.skylineAmbientOpacity
     val blurScale = MeloXSettingsRuntime.skylineAmbientBlur
     val maxTilt = MeloXSettingsRuntime.skylineAmbientMaximumTilt
@@ -347,7 +349,8 @@ private fun SkylineAmbientField(
                     item.text,
                     color = accent.copy(alpha = (opacity * opacityScale).coerceIn(0f, 1f)),
                     fontSize = fontScale,
-                    fontWeight = FontWeight.Black,
+                    fontFamily = lyricFont.family,
+                    fontWeight = lyricFont.weight(FontWeight.Black),
                     maxLines = 1,
                     modifier = Modifier
                         .graphicsLayer {
@@ -443,6 +446,7 @@ private fun SkylineCentralLayout(
     onSeek: (LyricLine) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val lyricFont = rememberPlayerLyricFont()
     BoxWithConstraints(modifier.fillMaxSize()) {
         val lyricWidth = maxWidth * widthFraction
         Layout(
@@ -452,8 +456,9 @@ private fun SkylineCentralLayout(
                     Text(
                         it.text,
                         color = Color.White.copy(alpha = 0f),
-                        fontSize = currentFontSize.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = (currentFontSize * lyricFont.scale).sp,
+                        fontFamily = lyricFont.family,
+                        fontWeight = lyricFont.weight(FontWeight.ExtraBold),
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -468,8 +473,9 @@ private fun SkylineCentralLayout(
                 Text(
                     current.text,
                     color = Color.White,
-                    fontSize = (currentFontSize * fontSizeScale).sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = (currentFontSize * fontSizeScale * lyricFont.scale).sp,
+                    fontFamily = lyricFont.family,
+                    fontWeight = lyricFont.weight(FontWeight.ExtraBold),
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .width(lyricWidth)
@@ -483,8 +489,9 @@ private fun SkylineCentralLayout(
                     Text(
                         it.text,
                         color = Color.White.copy(alpha = nextOpacity),
-                        fontSize = (nextFontSize * fontSizeScale).sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = (nextFontSize * fontSizeScale * lyricFont.scale).sp,
+                        fontFamily = lyricFont.family,
+                        fontWeight = lyricFont.weight(FontWeight.SemiBold),
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,

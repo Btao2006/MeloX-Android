@@ -37,7 +37,7 @@ internal class LegacyQishuiPlaylist(private val context: Context, private val se
                 throw IOException("汽水音乐歌单分页已失效，请重新打开歌单", cause)
 
             binding.initialize(context)
-            val registry = MeloXMusicProviders.create(context)
+            val registry = MeloXMusicProviders.pluginsOnly
             fun approved() = (registry[binding.source] as? PluginMusicProvider)?.takeIf {
                 !snapshot.isLoggedIn && playlist.id.source == MusicSource.Qishui && playlist.isEditable != true &&
                     binding.accepts(playlist.id.value) && binding.approved(it.archiveDigest) && it.supports(MusicCapability.Playlists)
@@ -89,7 +89,7 @@ internal class LegacyQishuiPlaylist(private val context: Context, private val se
 
     companion object {
         val binding = Binding(MusicSource.Qishui, "org.melox.qishui", Regex("[1-9][0-9]{0,31}"),
-            setOf(LegacyQishuiSearch.PLAYBACK_DIGEST), "legacy_guest_playlists")
+            setOf(LegacyQishuiSearch.PLAYBACK_DIGEST) + com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.approved(MusicSource.Qishui), "legacy_guest_playlists")
 
         internal fun legacyDetail(original: MusicPlaylistSummary, detail: MusicPlaylistDetail): MusicPlaylistDetail {
             val summary = detail.summary

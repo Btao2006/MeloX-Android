@@ -2,6 +2,7 @@ package com.lladlam.melox.core.plugin
 
 import android.app.Instrumentation
 import com.lladlam.melox.core.download.PluginDownloadTransfer
+import com.lladlam.melox.core.download.ProviderDownloadFiles
 import com.lladlam.melox.core.download.ProviderDownloadTaskStore
 import com.lladlam.melox.core.music.model.AudioQualityTier
 import com.lladlam.melox.core.music.model.MusicArtistRef
@@ -23,7 +24,7 @@ internal object PluginRcDownloadChecks {
         val manifest = PluginManifestParser.parse("""{"id":"org.melox.rc.download","name":"Download fixture","version":"1.0.0","apiVersion":1,"entry":"index.js","capabilities":["download"],"networkDomains":["${origin.host}"]}""")
         val destination = File(root, "fixture.audio")
         var scope = "opaque-initial-scope"
-        fun transfer(query: String) = PluginHttpBroker(manifest).use { broker ->
+        fun transfer(query: String) = PluginHttpBroker(manifest, use = PluginBrokerUse.Download).use { broker ->
             PluginDownloadTransfer.run(broker.mediaClient(), Request.Builder().url("$base/fault/progressive?$query").build(), destination,
                 scope = { scope }, active = { true }, discard = { false })
         }
@@ -55,6 +56,7 @@ internal object PluginRcDownloadChecks {
             check(!File(destination.path + ".part").exists())
             evidence += "PASS scope change restarts full request; weak validators cannot retain resumable bytes"
 
+            com.lladlam.melox.core.download.DownloadPairScenario.checkIn(File(root,"pair-fixture").apply { mkdirs() })
             val track = MusicTrack(MusicResourceId(source, "opaque"), "Retry fixture", listOf(MusicArtistRef(name = "Synthetic")))
             val first = ProviderDownloadTaskStore.Task(track, AudioQualityTier.Lossless, UUID.randomUUID().toString(), accountScope = "a".repeat(64))
             ProviderDownloadTaskStore(root).save(first)
@@ -65,8 +67,27 @@ internal object PluginRcDownloadChecks {
             ProviderDownloadTaskStore(root).save(newer)
             ProviderDownloadTaskStore(root).remove(track.id, first.revision)
             check(ProviderDownloadTaskStore(root).load().single().revision == newer.revision)
-            ProviderDownloadTaskStore(root).remove(track.id, newer.revision)
-            check(ProviderDownloadTaskStore(root).load().isEmpty())
+            val metadata = ProviderDownloadFiles(root)
+            val name = "0".repeat(64) + ".audio"
+            val uri = "content://org.melox.synthetic.no.provider/document/file"
+            metadata.update(ProviderDownloadFiles.Part.Index) {
+                org.json.JSONArray().put(org.json.JSONObject().put("source",track.id.sourceId.value).put("id",track.id.value)
+                    .put("fileName",name).put("storageUri",uri))
+            }
+            val before = metadata.generation()
+            val store = ProviderDownloadTaskStore(root)
+            check(!store.settleIfReadable(newer,name,uri) {
+                com.lladlam.melox.core.download.DownloadFolderStorage.exists(test.targetContext,android.net.Uri.parse(uri))
+            })
+            check(before == metadata.generation() && store.load().single().revision == newer.revision)
+            val next = before.copy(tasks = "[]")
+            check(metadata.stage(before,null,next) && metadata.staged(before) == next && metadata.generation() == before)
+            check(!metadata.stage(before,null,next))
+            // Downgrade writes only legacy metadata; never replay an older stage over it.
+            check(store.settleIfReadable(newer,name,uri) { true })
+            check(metadata.staged(before) == null && runCatching { metadata.staged(metadata.generation()) }.isFailure)
+            check(store.load().isEmpty())
+            evidence += "PASS unavailable external document retains exact retry, atomic candidate pair and downgrade invalidation"
             evidence += "PASS actual AtomicFile retry-task restart, SourceId/quality preservation and stale cancellation revision isolation"
         } finally { root.deleteRecursively() }
     }

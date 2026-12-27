@@ -152,6 +152,7 @@ private fun TextPVCanvas(
     measurer: TextMeasurer,
     modifier: Modifier = Modifier,
 ) {
+    val lyricFont = rememberPlayerLyricFont()
     val postFX = template.postFX
     val shakeX = if (postFX.shake == 0f || frame.motionIntensity == 0f) 0f else {
         pvSigned(frame.seed, (frame.time * 60).toInt()) * postFX.shake * 15f * frame.motionIntensity
@@ -170,15 +171,17 @@ private fun TextPVCanvas(
         },
     ) {
         drawRect(template.palette.backgroundColor.copy(alpha = template.backgroundOpacity))
+        val lyricScope = if (lyricFont.family != null) TextPVLyricDrawScope(this, lyricFont) else this
         for (layer in TextPVLayer.entries) {
             template.effects.forEachIndexed { index, effect ->
                 if (effect.layer == layer) {
-                    drawTextPVEffect(effect, frame, measurer, index)
+                    val scope = if (layer == TextPVLayer.Text) lyricScope else this
+                    scope.drawTextPVEffect(effect, frame, measurer, index)
                 }
             }
         }
         if (template.effects.none { it.layer == TextPVLayer.Text }) {
-            drawHeroText(
+            lyricScope.drawHeroText(
                 frame,
                 measurer,
                 mapOf("fontSize" to 72f, "x" to .5f, "y" to .5f, "color" to "\$text"),
@@ -1218,6 +1221,8 @@ private fun DrawScope.drawPixelWindow(frame: TextPVFrame, measurer: TextMeasurer
     }
 }
 
+private class TextPVLyricDrawScope(scope: DrawScope, val lyricFont: PlayerLyricFont) : DrawScope by scope
+
 private fun DrawScope.drawPvText(
     measurer: TextMeasurer,
     text: String,
@@ -1234,11 +1239,13 @@ private fun DrawScope.drawPvText(
     maxWidth: Float = Float.MAX_VALUE,
 ) {
     if (text.isEmpty() || fontSize <= 0f) return
+    val lyricFont = (this as? TextPVLyricDrawScope)?.lyricFont
+    val scale = lyricFont?.scale ?: 1f
     val style = TextStyle(
-        fontFamily = family,
-        fontWeight = weight,
-        fontSize = fontSize.toSp(),
-        letterSpacing = letterSpacing.toSp(),
+        fontFamily = lyricFont?.family ?: family,
+        fontWeight = lyricFont?.weight(weight) ?: weight,
+        fontSize = (fontSize * scale).toSp(),
+        letterSpacing = (letterSpacing * scale).toSp(),
     )
     val widthConstraint = maxWidth.coerceAtLeast(1f).toInt().coerceAtMost(100_000)
     val layout = measurer.measure(

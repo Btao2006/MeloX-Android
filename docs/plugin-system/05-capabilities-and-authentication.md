@@ -25,7 +25,7 @@
 | userLibrary | accountSummary(), userPlaylists(page, pageSize), savedAlbums(page, pageSize), followedArtists(page, pageSize) | 动态音源 → 我的歌单/收藏专辑/关注歌手 |
 | favorites | isFavorite(track), setFavorite(track, favorite) | 歌曲菜单 → 音源收藏状态（和本地统一收藏独立） |
 | download | resolveDownload(track, quality) | 歌曲滑动/菜单下载、现有下载列表 |
-| authentication | authenticationStatus() | 设置 → 音乐源插件 → 账号/检查会话 |
+| authentication | authenticationStatus() | 设置 → 插件 → 账号/检查会话 |
 | resolver | resolveFallback(track, quality) | 第三方音源回退阶段（官方源与内置跨平台匹配之后、LX 之前） |
 
 返回类型详见 `plugin-sdk/src/types.ts` 和 `schema/protocol-v1.schema.json`。目录列表返回

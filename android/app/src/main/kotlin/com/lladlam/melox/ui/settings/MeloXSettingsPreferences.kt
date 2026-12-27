@@ -1,5 +1,7 @@
 package com.lladlam.melox.ui.settings
 
+import com.lladlam.melox.ui.theme.MeloXFontPolicy
+import com.lladlam.melox.ui.theme.MeloXPingFangFont
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -8,7 +10,7 @@ import androidx.annotation.StringRes
 import androidx.compose.ui.text.font.FontWeight
 import com.lladlam.melox.R
 import com.lladlam.melox.playback.MeloXPlaybackModePreferences
-import com.lladlam.melox.ui.theme.MeloXFontPolicy
+import io.github.neoruaa.glasmio.core.DefaultGlassDiffusion
 
 enum class MeloXThemeMode { System, Light, Dark }
 /** Presentation style for the main Home, Library and Artist pages. */
@@ -23,6 +25,55 @@ enum class MeloXPlayerBackgroundMode { FlowingLight, AppleLyrics, BlurredArtwork
 internal val MeloXPlayerBackgroundMode.usesFlowingBackdrop: Boolean
     get() = this != MeloXPlayerBackgroundMode.BlurredArtwork && this != MeloXPlayerBackgroundMode.CustomImage
 enum class MeloXPlayerShell { AppleMusic, Classic }
+
+/**
+ * 底栏 / 迷你栏的**材质档**（2026-11-11 用户口径：「设置 → 外观」里的材质切换）。
+ *
+ * 两档（2026-11-11 21:00 收窄，按用户「实在不行就只保留 iOS27 液态玻璃和安卓 13
+ * 以下可用的毛玻璃」）：
+ *
+ * - [Ios27]   Glasmio 完整光学：背板采样 + 折射 + 色散 + face 矩阵 + 内阴影（当前观感）。
+ * - [Frosted] **不依赖 Glasmio / AGSL 折射**的毛玻璃。底栏渲染切回原 MeloX 引擎的
+ *             frosted 分支（`meloXChromeFrosted() = true` ⇒ `drawBackdrop` 只做
+ *             `blur(8dp)`，不挂 lens / 折射），低端机 / Android 13 以下都可用。
+ *             （旧枚举里的 [Liquid] 已停用，值映射到 [Frosted]，见 [MeloXBottomBarMaterial.material]。）
+ *
+ * 🔴 Ios27 与 Frosted 走**两条不同的渲染实现**：
+ *    Ios27 = Glasmio 组件树（融球 / 水珠 / 上滑收缩全保留）；
+ *    Frosted = `MeloXBottomChrome` 的**原 MeloX 引擎** + 全局毛玻璃开关（几何 /
+ *    水珠仍是 MeloX 版，玻璃只做模糊不折射）。⇐ 这就是「差别很大」的来源，
+ *    不共用同一个 glasmio 折射管线。
+ *
+ * ⚠ 底栏与迷你栏**同源**：迷你栏的玻璃与底栏同档（Ios27 ⇒ Glasmio 面板；
+ *   Frosted ⇒ `meloXGlassSurface` 毛玻璃分支），不会出现「底栏毛玻璃、迷你栏还是液态」。
+ */
+enum class MeloXBottomBarMaterial { Ios27, Liquid, Frosted }
+
+/**
+ * ⚠ **旧存档兼容**：`Liquid` 档已停用（用户收窄为两档）。读档 / 运行时一律用
+ * [material] 取「实际生效档」—— Liquid 映射到 Frosted（毛玻璃），Ios27/Frosted 原样。
+ */
+val MeloXBottomBarMaterial.material: MeloXBottomBarMaterial
+    get() = if (this == MeloXBottomBarMaterial.Liquid) MeloXBottomBarMaterial.Frosted else this
+
+/**
+ * 页面顶部玻璃带（状态栏 + 标题栏那段）的**模糊形态**（2026-12-13）。
+ *
+ * 🔴 用户口径：「统一软件内所有渐进模糊，全部换成首页那种」+
+ *   「把 sonify 的毛玻璃（关液态玻璃）的顶部普通模糊搬过来，应用范围跟现在的渐进模糊一致，
+ *   选项放在材质页，跟毛玻璃和液态玻璃滑条一样，放在他们下面」。
+ *
+ * - [Progressive] **渐进模糊**（首页那套，唯一参照物）：glasmio
+ *   `progressiveBlurBackdrop` —— 顶部 42% 高度内满强度（maxRadius 10dp）→ 带底线性衰减到 0，
+ *   无 tint 涂层。所有顶栏玻璃带（首页 / 音乐库 / 搜索 / 发现 / 各二级页 / sonify 页）
+ *   默认都是它。
+ * - [Plain] **普通模糊**（sonify 毛玻璃档原样）：整条 `blur(14dp)` + 70% 页面底色涂层
+ *   （`drawPlainBackdrop` + `effects { blur(...) }` + `onDrawSurface { drawRect(tint α.7) }`）。
+ *
+ * ⚠ 与 [MeloXBottomBarMaterial] 是**两个独立维度**：那个管面板材质（液态镜头 / 毛玻璃），
+ *   这个只管顶栏那段模糊的形态。两者互不联动。
+ */
+enum class MeloXTopBlurStyle { Progressive, Plain }
 
 /**
  * 播放器「展开 / 收回」时长的**五档**（2026-10-29 重划）。
@@ -63,7 +114,19 @@ enum class MeloXPlayerTransitionDurationTier(
     ;
 
     companion object {
-        /** 默认档 = 中间的「标准」档（460ms）。 */
+        /**
+         * 默认档 = 「标准」档（**460ms**）。
+         *
+         * 🔴 2026-12-12（用户：「把默认播放速度改成标准，而不是快」）：
+         *   默认档从 `Fast`（360ms）改回 `Standard`（460ms）。
+         *   ⚠ 作用范围（用户拍板「只改新装默认」）：仅影响**未设置过**的新装设备；
+         *     老设备保留已持久化的档位，不做迁移强制拉回。
+         *   （v3 迁移只在首次读取时执行一次，老设备标记已为 true ⇒ 不重跑。）
+         *
+         * 历史（2026-11-21）：曾为对齐 meilox 播放页打开 ≈344ms 而把默认改成
+         *   `Fast`（360ms，最接近 344ms 的合法档位）。现按用户口径改回 `Standard`。
+         *   5 档（270/360/460/600/780）全部保留，用户仍可在 设置→外观 调整。
+         */
         val Default: MeloXPlayerTransitionDurationTier = Standard
 
         /** 全部档位值（升序），供设置页下拉与迁移归一使用。 */
@@ -155,6 +218,8 @@ object MeloXSettingsRuntime {
         internal set
     var cloudLibraryPlacement by mutableStateOf(true)
         internal set
+    var flowingBackdropEnabled by mutableStateOf(true)
+        internal set
     var flowingLightSpeed by mutableStateOf(1f)
         internal set
     var flowingLightSaturation by mutableStateOf(1f)
@@ -178,6 +243,12 @@ object MeloXSettingsRuntime {
     var artworkMotionEnabled by mutableStateOf(true)
         internal set
     var reduceMotion by mutableStateOf(false)
+    // 🔴 2026-12-08 R111：转场时背景页是否**缩小下沉**（默认关）。
+    //   关掉时那 5 条逐帧链路整块不挂载：① 页面 `graphicsLayer`（缩放/位移/圆角/clip）
+    //   ② 底部 chrome 的 recede 变换层 ③ 背板录制节点的逐帧整屏重录（18.25MB/帧）
+    //   ④ 下沉压暗 scrim ⑤ 外层黑色舞台改为只铺一次主题色。
+    //   ⚠ 这是**用户可调偏好**。
+    var recedeEnabled by mutableStateOf(false)
         internal set
     // ⚠⚠⚠ 2026-10-29：默认值 **360 → 460**（用户拍板「以最新版的 460ms 为中间标准值」，
     //   并把五档重划为 `270/360/460/600/780`，460 居中为「标准」档）。
@@ -194,6 +265,28 @@ object MeloXSettingsRuntime {
     var frostedGlassEnabled by mutableStateOf(false)
         internal set
     /**
+     * 液态玻璃扩散度（`0f` = Clear 清透 / `0.5f` = 库默认 / `1f` = Tinted 浑浊）。
+     *
+     * ★ 2026-12-12（材质二级页）：滑块值来自 glasmio 的 `DefaultGlassDiffusion` 口径，
+     *   由 `toGlasmioAppearance()` 传进 `GlassAppearance.glassDiffusion`，
+     *   驱动底栏 / 迷你栏的液态玻璃光学。
+     */
+    var glassDiffusion by mutableStateOf(DefaultGlassDiffusion)
+        internal set
+    /** 底栏 / 迷你栏材质档，默认 [MeloXBottomBarMaterial.Ios27]（= port/glasmio 现有观感）。 */
+    var bottomBarMaterial by mutableStateOf(MeloXBottomBarMaterial.Ios27)
+        internal set
+    /**
+     * 顶栏玻璃带的模糊形态，默认 [MeloXTopBlurStyle.Progressive]（= 首页那套渐进模糊）。
+     *
+     * 读它的地方**只有** `MeloXProgressiveHeader.meloXTopFadeBackdrop` 一处
+     * （首页 / 二级页 / sonify 页共用同一条 glasmio 渲染管线）。
+     * ⚠ 2026-12-13 起 sonify 自写的 32-tap AGSL 与 kyant 普通档已删除 ⇒
+     *   不存在「两套等价实现」，改这里的档位即全局生效。
+     */
+    var topBlurStyle by mutableStateOf(MeloXTopBlurStyle.Progressive)
+        internal set
+    /**
      * 深色模式下**锁死暗色底栏**：关闭底栏按背后内容自适应翻成浅色的逻辑。
      *
      * ⚠ 只锁深色：浅色模式下自适应（暗背景→暗底栏）照常，不在此开关范围内。
@@ -206,6 +299,33 @@ object MeloXSettingsRuntime {
     var screenAwakeMode by mutableStateOf(MeloXScreenAwakeMode.Disabled)
         internal set
     var immersivePlaybackEnabled by mutableStateOf(false)
+        internal set
+    var bilibiliMvEnabled by mutableStateOf(false)
+        internal set
+    var bilibiliMvUnmeteredOnly by mutableStateOf(true)
+        internal set
+    /**
+     * 竖屏「全屏封面」（网易云 9.6.40「全屏背景」口径，2026-12-09 逆向，默认**关**）。
+     *
+     * 开启后竖屏播放页背景层铺一张清晰封面（cover 裁剪至满屏 + 顶部 13.88% / 底部 40%
+     * 黑色渐变遮罩），并在播放页落定后让中间的小封面淡出 —— 屏上只有一张封面。
+     * 横屏不受影响（横屏仍是既有的沉浸封面一镜到底）。
+     * 自定义图片背景（[MeloXPlayerBackgroundMode.CustomImage]）优先级更高，不抢。
+     */
+    var portraitFullscreenCoverEnabled by mutableStateOf(false)
+        internal set
+    /**
+     * 横屏「全屏封面」总闸（默认**关**，2026-12-12 用户口径）。
+     *
+     * 横屏原本**无条件**走「沉浸封面一镜到底」（封面长大 + 右侧模糊延伸带 + 换歌交叉淡化），
+     * 没有独立开关。开启本项后横屏才走那套沉浸封面；关闭则横屏退回普通封面样式。
+     *
+     * ⚠ 只管「封面」这套（放大 / 模糊带 / 换歌淡化）。横屏**隐藏系统栏**是另一件事，
+     *   由 [immersivePlaybackEnabled] 与横屏强制沉浸共同决定，不随本开关关闭而恢复
+     *   （2026-12-12 用户选 B：关封面时系统栏仍隐藏）。
+     * 自定义图片背景（[MeloXPlayerBackgroundMode.CustomImage]）优先级更高，不抢。
+     */
+    var landscapeFullscreenCoverEnabled by mutableStateOf(false)
         internal set
     var showLyricTranslation by mutableStateOf(true)
         internal set
@@ -251,6 +371,7 @@ object MeloXSettingsRuntime {
     var lyricFocusPosition by mutableStateOf(.25f)
         internal set
     var lyricFontWeight by mutableStateOf(MeloXLyricsFontWeight.Heavy)
+    var compactPingFangLyrics by mutableStateOf(true)
         internal set
     var lyricLiftMode by mutableStateOf(MeloXLyricsGroupingMode.Character)
         internal set
@@ -310,17 +431,19 @@ object MeloXSettingsRuntime {
         internal set
     var lyricScrollHideThresholdDp by mutableStateOf(200)
         internal set
-    var lyricCascadeDelayMs by mutableStateOf(21f)
+    // ★ 2026-12-15（B 方案 · 对齐 meilox）：延迟类默认归 0（meilox 无 per-line delay，错落由刚度差形成）。
+    var lyricCascadeDelayMs by mutableStateOf(0f)
         internal set
-    var lyricCascadeDelayIncreaseMs by mutableStateOf(5f)
+    var lyricCascadeDelayIncreaseMs by mutableStateOf(0f)
         internal set
-    var lyricCascadeFollowingDelayMs by mutableStateOf(30f)
+    var lyricCascadeFollowingDelayMs by mutableStateOf(0f)
         internal set
     var lyricCascadeCatchUpRatio by mutableStateOf(.97f)
         internal set
     var lyricCascadeChaseSpeedGradient by mutableStateOf(.70f)
         internal set
-    var lyricCascadeDurationMs by mutableStateOf(740f)
+    // ★ 2026-12-15：默认 740 → 450ms（450ms ⇒ 焦点行刚度 240，= meilox 原值）。
+    var lyricCascadeDurationMs by mutableStateOf(450f)
         internal set
     var lyricMinimumScrollDurationMs by mutableStateOf(260f)
         internal set
@@ -338,8 +461,8 @@ object MeloXSettingsRuntime {
         internal set
     var lyricFocusColorLeadMs by mutableStateOf(0)
         internal set
-    var lyricsStyle by mutableStateOf(MeloXLyricsStyle.AppleMusic)
-        internal set
+    // AppleMusic is the historical enum name for 弥乐外观. Ignore legacy style preferences.
+    val lyricsStyle = MeloXLyricsStyle.AppleMusic
     /** 歌词翻译语言：`system` 或具体语言标签（zh-Hans/zh-Hant/en/tr…）。 */
     var lyricLanguage by mutableStateOf("system")
         internal set
@@ -472,6 +595,12 @@ object MeloXSettingsRuntime {
         internal set
     var showPlayerQualityTip by mutableStateOf(true)
         internal set
+    private fun readFontScope(context: Context): String {
+        val saved = MeloXSettingsPreferences.string(context, "system_font_scope", "")
+        if (saved.isNotEmpty()) return MeloXFontPolicy.normalize(saved)
+        return if (MeloXPingFangFont.fontFile(context) != null) MeloXFontPolicy.SCOPE_PINGFANG_SC
+        else MeloXFontPolicy.DEFAULT_SCOPE
+    }
     var systemFontScope by mutableStateOf(MeloXFontPolicy.DEFAULT_SCOPE)
         internal set
     val systemFontEnabled: Boolean get() = MeloXFontPolicy.usesSystemUiFont(systemFontScope)
@@ -522,9 +651,7 @@ object MeloXSettingsRuntime {
         rememberLibraryPage = MeloXSettingsPreferences.boolean(app, "library_remember_page", true)
         defaultLibraryPage = MeloXSettingsPreferences.string(app, "library_default_page", "Songs")
         clipboardLinksEnabled = MeloXSettingsPreferences.boolean(app, "general_clipboard_links", true)
-        systemFontScope = MeloXFontPolicy.normalize(
-            MeloXSettingsPreferences.string(app, "system_font_scope", MeloXFontPolicy.DEFAULT_SCOPE),
-        )
+        systemFontScope = readFontScope(app)
     }
 
     fun initialize(context: Context, force: Boolean = false) {
@@ -562,10 +689,14 @@ object MeloXSettingsRuntime {
             } else {
                 MeloXPlayerBackgroundMode.BlurredArtwork
             }
+        flowingBackdropEnabled = playerBackgroundMode.usesFlowingBackdrop
         flowingLightSpeed = MeloXSettingsPreferences.float(app, "player_flowing_speed", 1f).coerceIn(.25f, 2f)
         flowingLightSaturation = MeloXSettingsPreferences.float(app, "player_flowing_saturation", 1f).coerceIn(0f, 2f)
         flowingLightBrightness = MeloXSettingsPreferences.float(app, "player_flowing_brightness", 1f).coerceIn(.4f, 1.6f)
         flowingLightMixBoostEnabled = MeloXSettingsPreferences.boolean(app, "player_flowing_mix_boost", false)
+        // 2026-11-30（方案 A+D）：流光背景「动/静」的运行时判定。读盘 = 用户开关 + 本机
+        // 自动降级结果（K20 Pro 这类撑不住「主界面 + 全屏流光」的机器直接静态）。
+        com.lladlam.melox.ui.player.MeloXBackdropMotion.load(app)
         customBackgroundPath = MeloXSettingsPreferences.string(app, "player_custom_background_path", "")
             .takeIf { it.isNotBlank() && java.io.File(it).isFile }
         // Interrupted imports can leave orphan files behind; neither of them is
@@ -576,6 +707,7 @@ object MeloXSettingsRuntime {
         }.getOrDefault(MeloXPlayerShell.AppleMusic)
         artworkMotionEnabled = MeloXSettingsPreferences.boolean(app, "player_artwork_motion", true)
         reduceMotion = MeloXSettingsPreferences.boolean(app, "reduce_motion", false)
+        recedeEnabled = MeloXSettingsPreferences.boolean(app, "general_recede_enabled", false)
         // ⚠⚠ 2026-10-29：**正式默认 = 460**（档位表重划为 270/360/460/600/780，
         //   460 居中为「标准」档；360 是 2026-10-06~10-29 的正式默认，
         //   240 则是 2026-10-03~10-06 的测试期口径）。
@@ -591,6 +723,29 @@ object MeloXSettingsRuntime {
             MeloXSettingsPreferences.playerTransitionDurationMs(app)
         playerBackgroundIsolationEnabled = MeloXSettingsPreferences.boolean(app, "player_background_isolation", true)
         frostedGlassEnabled = MeloXSettingsPreferences.boolean(app, "player_frosted_glass", false)
+        glassDiffusion = MeloXSettingsPreferences.float(
+            app,
+            "player_glass_diffusion",
+            DefaultGlassDiffusion,
+        ).coerceIn(0f, 1f)
+        bottomBarMaterial = runCatching {
+            MeloXBottomBarMaterial.valueOf(
+                MeloXSettingsPreferences.string(
+                    app,
+                    "bottom_bar_material",
+                    MeloXBottomBarMaterial.Ios27.name,
+                ),
+            )
+        }.getOrDefault(MeloXBottomBarMaterial.Ios27)
+        topBlurStyle = runCatching {
+            MeloXTopBlurStyle.valueOf(
+                MeloXSettingsPreferences.string(
+                    app,
+                    "top_blur_style",
+                    MeloXTopBlurStyle.Progressive.name,
+                ),
+            )
+        }.getOrDefault(MeloXTopBlurStyle.Progressive)
         bottomBarLockDarkInDarkMode = MeloXSettingsPreferences.boolean(app, "bottom_bar_lock_dark_in_dark_mode", true)
         keepScreenOn = MeloXSettingsPreferences.boolean(app, "player_keep_screen_on", false)
         screenAwakeMode = runCatching {
@@ -603,10 +758,14 @@ object MeloXSettingsRuntime {
             )
         }.getOrDefault(MeloXScreenAwakeMode.Disabled)
         immersivePlaybackEnabled = MeloXSettingsPreferences.boolean(app, "immersive_playback", false)
+        bilibiliMvEnabled = MeloXSettingsPreferences.boolean(app, "bilibili_mv_cover", false)
+        bilibiliMvUnmeteredOnly = MeloXSettingsPreferences.boolean(app, "bilibili_mv_unmetered_only", true)
+        portraitFullscreenCoverEnabled =
+            MeloXSettingsPreferences.boolean(app, "player_portrait_fullscreen_cover", false)
+        landscapeFullscreenCoverEnabled =
+            MeloXSettingsPreferences.boolean(app, "player_landscape_fullscreen_cover", false)
         showPlayerQualityTip = MeloXSettingsPreferences.boolean(app, "player_show_quality_tip", true)
-        systemFontScope = MeloXFontPolicy.normalize(
-            MeloXSettingsPreferences.string(app, "system_font_scope", MeloXFontPolicy.DEFAULT_SCOPE),
-        )
+        systemFontScope = readFontScope(app)
         smartQueueEnabled = MeloXPlaybackModePreferences.smartQueue(app)
         transitionUiEnabled = MeloXSettingsPreferences.boolean(app, "transition_ui_enabled", false)
         playlistSearchBarHidden = MeloXSettingsPreferences.boolean(app, "library_playlist_search_hidden", false)
@@ -643,6 +802,7 @@ object MeloXSettingsRuntime {
         lyricTranslationDisplayMode = annotationMode(app, "lyrics_translation_display_mode", MeloXLyricAnnotationDisplayMode.AllLines)
         lyricFollowDelayMs = MeloXSettingsPreferences.int(app, "lyrics_follow_delay_ms", 3_000).coerceIn(1_000, 8_000)
         lyricFontScale = MeloXSettingsPreferences.float(app, "lyrics_font_scale", 1f).coerceIn(.8f, 1.25f)
+        compactPingFangLyrics = MeloXSettingsPreferences.boolean(app, "lyrics_pingfang_compact", true)
         lyricFocusPosition = MeloXSettingsPreferences.float(app, "lyrics_focus_position", .25f).coerceIn(.05f, .8f)
         lyricFontWeight = runCatching {
             MeloXLyricsFontWeight.valueOf(MeloXSettingsPreferences.string(app, "lyrics_font_weight", MeloXLyricsFontWeight.Heavy.name))
@@ -680,23 +840,40 @@ object MeloXSettingsRuntime {
         lyricTranslationOpacity = MeloXSettingsPreferences.float(app, "lyrics_translation_opacity", .9f).coerceIn(.4f, .9f)
         lyricInterfaceAutoHideDelayMs = MeloXSettingsPreferences.int(app, "lyrics_interface_auto_hide_ms", 5_000).coerceIn(3_000, 15_000)
         lyricScrollHideThresholdDp = MeloXSettingsPreferences.int(app, "lyrics_scroll_hide_threshold_dp", 200).coerceIn(40, 240)
-        lyricCascadeDelayMs = MeloXSettingsPreferences.float(app, "lyrics_cascade_delay_ms", 21f).coerceIn(0f, 100f)
-        lyricCascadeDelayIncreaseMs = MeloXSettingsPreferences.float(app, "lyrics_cascade_delay_increase_ms", 5f).coerceIn(0f, 100f)
-        lyricCascadeFollowingDelayMs = MeloXSettingsPreferences.float(app, "lyrics_cascade_following_delay_ms", 30f).coerceIn(0f, 200f)
+        lyricCascadeDelayMs = MeloXSettingsPreferences.float(app, "lyrics_cascade_delay_ms", 0f).coerceIn(0f, 100f)
+        lyricCascadeDelayIncreaseMs = MeloXSettingsPreferences.float(app, "lyrics_cascade_delay_increase_ms", 0f).coerceIn(0f, 100f)
+        lyricCascadeFollowingDelayMs = MeloXSettingsPreferences.float(app, "lyrics_cascade_following_delay_ms", 0f).coerceIn(0f, 200f)
         lyricCascadeCatchUpRatio = MeloXSettingsPreferences.float(app, "lyrics_cascade_catch_up_ratio", .97f).coerceIn(.5f, 1f)
         lyricCascadeChaseSpeedGradient = MeloXSettingsPreferences.float(app, "lyrics_cascade_chase_gradient", .70f).coerceIn(0f, 1f)
-        lyricCascadeDurationMs = MeloXSettingsPreferences.float(app, "lyrics_cascade_duration_ms", 740f).coerceIn(200f, 1_200f)
+        lyricCascadeDurationMs = MeloXSettingsPreferences.float(app, "lyrics_cascade_duration_ms", 450f).coerceIn(200f, 1_200f)
         lyricMinimumScrollDurationMs = MeloXSettingsPreferences.float(app, "lyrics_snap_threshold_ms", 260f).coerceIn(50f, 500f)
         lyricCascadeBounceEnabled = MeloXSettingsPreferences.boolean(app, "lyrics_cascade_bounce_enabled", true)
         lyricCascadeBounce = MeloXSettingsPreferences.float(app, "lyrics_cascade_bounce", .26f).coerceIn(0f, .8f)
         lyricCascadeBounceGradient = MeloXSettingsPreferences.float(app, "lyrics_cascade_bounce_gradient", .85f).coerceIn(0f, 1f)
         lyricScaleBounceEnabled = MeloXSettingsPreferences.boolean(app, "lyrics_scale_bounce_enabled", true)
+        // ★★ 2026-12-15（用户选 B · 对齐 meilox 曲线）：级联滑块语义已换（时长=T、
+        //   延迟默认 0、回弹映射 ζ=1−bounce×0.2）⇒ 旧设备残留的旧数值一次性归一为新
+        //   默认档（真机曾见 duration=1110/bounce=.52；1110 在新公式下焦点刚度只剩 39，
+        //   比旧版还软）。只做一次，之后照常可调。
+        val cascadePrefs = MeloXSettingsPreferences.rawPreferences(app)
+        if (!cascadePrefs.getBoolean("lyrics_cascade_meilox_curve_v2", false)) {
+            cascadePrefs.edit()
+                .putFloat("lyrics_cascade_delay_ms", 0f)
+                .putFloat("lyrics_cascade_delay_increase_ms", 0f)
+                .putFloat("lyrics_cascade_following_delay_ms", 0f)
+                .putFloat("lyrics_cascade_duration_ms", 450f)
+                .putFloat("lyrics_cascade_bounce", .26f)
+                .putBoolean("lyrics_cascade_meilox_curve_v2", true)
+                .apply()
+            lyricCascadeDelayMs = 0f
+            lyricCascadeDelayIncreaseMs = 0f
+            lyricCascadeFollowingDelayMs = 0f
+            lyricCascadeDurationMs = 450f
+            lyricCascadeBounce = .26f
+        }
         lyricScaleBounce = MeloXSettingsPreferences.float(app, "lyrics_scale_bounce", .32f).coerceIn(0f, .5f)
         lyricScaleBounceDurationMs = MeloXSettingsPreferences.int(app, "lyrics_scale_bounce_duration_ms", 580).coerceIn(150, 800)
         lyricFocusColorLeadMs = MeloXSettingsPreferences.int(app, "lyrics_focus_color_lead_ms", 0).coerceIn(-300, 300)
-        lyricsStyle = runCatching {
-            MeloXLyricsStyle.valueOf(MeloXSettingsPreferences.string(app, "lyrics_style", MeloXLyricsStyle.AppleMusic.name))
-        }.getOrDefault(MeloXLyricsStyle.AppleMusic)
         textPVStyle = runCatching {
             MeloXTextPVStyle.valueOf(MeloXSettingsPreferences.string(app, "lyrics_text_pv_style", MeloXTextPVStyle.BlueBold.name))
         }.getOrDefault(MeloXTextPVStyle.BlueBold)
@@ -802,6 +979,15 @@ object MeloXSettingsPreferences {
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+
+    /**
+     * Expose the raw [SharedPreferences] so callers can register an
+     * [android.content.SharedPreferences.OnSharedPreferenceChangeListener] — e.g. the
+     * floating-lyrics settings block restarts its overlay service when an appearance key
+     * changes, and a listener (rather than passive re-read on recomposition) is the only
+     * reliable trigger because slider writes don't recompose the parent composable.
+     */
+    fun rawPreferences(context: Context) = prefs(context)
 
     internal fun registerChangeListener(context: Context, listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) =
         prefs(context).registerOnSharedPreferenceChangeListener(listener)
@@ -940,14 +1126,20 @@ object MeloXSettingsPreferences {
             "placement_cloud_home" -> MeloXSettingsRuntime.cloudHomePlacement = value
             "placement_cloud_tab" -> MeloXSettingsRuntime.cloudTabPlacement = value
             "placement_cloud_library" -> MeloXSettingsRuntime.cloudLibraryPlacement = value
+            "player_flowing_backdrop" -> MeloXSettingsRuntime.flowingBackdropEnabled = value
             "player_artwork_motion" -> MeloXSettingsRuntime.artworkMotionEnabled = value
             "player_flowing_mix_boost" -> MeloXSettingsRuntime.flowingLightMixBoostEnabled = value
+            // 关→开一次 = 清掉自动降级结果、重新开始判定（低端机的「后悔药」）。
+            "player_flowing_animate" -> com.lladlam.melox.ui.player.MeloXBackdropMotion
+                .setUserEnabled(value)
             "reduce_motion" -> MeloXSettingsRuntime.reduceMotion = value
+            "general_recede_enabled" -> MeloXSettingsRuntime.recedeEnabled = value
             "player_background_isolation" -> MeloXSettingsRuntime.playerBackgroundIsolationEnabled = value
             "player_frosted_glass" -> MeloXSettingsRuntime.frostedGlassEnabled = value
             "bottom_bar_lock_dark_in_dark_mode" -> MeloXSettingsRuntime.bottomBarLockDarkInDarkMode = value
             "player_keep_screen_on" -> MeloXSettingsRuntime.keepScreenOn = value
             "lyrics_translation" -> MeloXSettingsRuntime.showLyricTranslation = value
+            "lyrics_pingfang_compact" -> MeloXSettingsRuntime.compactPingFangLyrics = value
             "lyrics_auto_select" -> MeloXSettingsRuntime.automaticLyricSelectionEnabled = value
             "experimental_lyric_strong_binding" -> MeloXSettingsRuntime.lyricStrongBindingEnabled = value
             "lyrics_romanization" -> MeloXSettingsRuntime.showLyricRomanization = value
@@ -997,6 +1189,10 @@ object MeloXSettingsPreferences {
             "playback_previous_restarts" -> MeloXSettingsRuntime.previousRestartsAfterFiveSeconds = value
             "playback_heart_mode_on_launch" -> MeloXSettingsRuntime.startsHeartModeOnLaunch = value
             "immersive_playback" -> MeloXSettingsRuntime.immersivePlaybackEnabled = value
+            "bilibili_mv_cover" -> MeloXSettingsRuntime.bilibiliMvEnabled = value
+            "bilibili_mv_unmetered_only" -> MeloXSettingsRuntime.bilibiliMvUnmeteredOnly = value
+            "player_portrait_fullscreen_cover" -> MeloXSettingsRuntime.portraitFullscreenCoverEnabled = value
+            "player_landscape_fullscreen_cover" -> MeloXSettingsRuntime.landscapeFullscreenCoverEnabled = value
             "player_show_quality_tip" -> MeloXSettingsRuntime.showPlayerQualityTip = value
             "playback_show_volume_slider" -> MeloXSettingsRuntime.showVolumeSlider = value
             "library_playlist_search_hidden" -> MeloXSettingsRuntime.playlistSearchBarHidden = value
@@ -1038,9 +1234,24 @@ object MeloXSettingsPreferences {
         }
     }
 
-    fun setFloat(context: Context, key: String, value: Float) {
-        prefs(context).edit().putFloat(key, value).apply()
+    /**
+     * 写 Float 偏好。
+     *
+     * [sync] = true 时用 `commit()`（同步落盘）而不是 `apply()`。
+     *
+     * 🔴 2026-12-12（用户：「毛玻璃有时候的效果没有记忆，一退出，就重置了」）
+     *   `apply()` 只是把改动排进异步队列，真正写盘在后台线程。OriginOS 这类系统
+     *   会**直接杀进程**（不给 onStop 的 `QueuedWork.waitToFinish()` 收尾机会）⇒
+     *   用户「调完滑杆马上退 App」那一次，队列还没落地就随进程一起没了 ⇒
+     *   下次启动读到旧值 = 用户看到的「有时候记得、有时候重置」。
+     *   ⇒ 材质相关的键（扩散度 / 材质档）必须**同步**写：一次几毫秒的 XML 落盘，
+     *     只在松手/切档时发生，对交互没有任何可感影响，换来的是「退出也不丢」。
+     */
+    fun setFloat(context: Context, key: String, value: Float, sync: Boolean = false) {
+        val editor = prefs(context).edit().putFloat(key, value)
+        if (sync) editor.commit() else editor.apply()
         when (key) {
+            "player_glass_diffusion" -> MeloXSettingsRuntime.glassDiffusion = value.coerceIn(0f, 1f)
             "lyrics_font_scale" -> MeloXSettingsRuntime.lyricFontScale = value.coerceIn(.8f, 1.25f)
             "lyrics_focus_position" -> MeloXSettingsRuntime.lyricFocusPosition = value.coerceIn(.05f, .8f)
             "lyrics_spacing_scale" -> MeloXSettingsRuntime.lyricSpacingScale = value.coerceIn(.7f, 1.5f)
@@ -1091,9 +1302,56 @@ object MeloXSettingsPreferences {
         }
     }
 
+    /**
+     * 写「底栏 / 迷你栏材质」。
+     *
+     * ★ 2026-12-12（材质二级页，A 方案 —— 用户拍板）：
+     *   材质档与「其它玻璃面板」的毛玻璃开关**合并语义**：
+     *   · 选液态玻璃（Ios27）⇒ `player_frosted_glass = false`，全 App 面板回液态；
+     *   · 选毛玻璃（Frosted）⇒ `player_frosted_glass = true`，滑杆 / 浮层 / 列表卡
+     *     / 迷你栏等其它玻璃面板一起走毛玻璃。
+     *   ⇒ 不会再出现「底栏毛玻璃、别处液态」的混搭，符合用户「删掉那个独立开关」的口径。
+     *
+     * ⚠ 历史（2026-11-11）：此前两者是**独立**作用域，注释明确「不联动」。
+     *   2026-12-12 用户要求把两个开关删掉、收进材质二级页 ⇒ 合并（A 方案）。
+     */
+    fun setBottomBarMaterial(context: Context, material: MeloXBottomBarMaterial) {
+        val frosted = material.material != MeloXBottomBarMaterial.Ios27
+        // 🔴 2026-12-12（用户：「毛玻璃有时候的效果没有记忆，一退出，就重置了」）
+        //   两个键**必须原子 + 同步**写：
+        //   · 原子：原来是 `setString` + `setBoolean` 两次独立 `apply()`，进程被杀可能
+        //     只落地一半 ⇒ `bottom_bar_material=Frosted` 但 `player_frosted_glass=false`
+        //     ⇒ 底栏毛玻璃、其它面板液态，或者反过来（正是「有时候」的那种不确定观感）。
+        //   · 同步：`apply()` 的异步队列会被 OriginOS 杀进程清掉 ⇒ 退出即回液态档。
+        prefs(context).edit()
+            .putString("bottom_bar_material", material.name)
+            .putBoolean("player_frosted_glass", frosted)
+            .commit()
+        MeloXSettingsRuntime.bottomBarMaterial = material
+        MeloXSettingsRuntime.frostedGlassEnabled = frosted
+    }
+
+    /**
+     * 写「顶栏玻璃带的模糊形态」。
+     *
+     * ⚠ 同步 `commit()`：与材质档同一条教训 —— OriginOS 会直接杀进程，`apply()`
+     *   的异步队列跟着没了 ⇒ 用户「切完选项马上退 App」那一次读回旧值。
+     *   这个写入只在点分段控件时发生一次，几毫秒落盘，交互上无感。
+     */
+    fun setTopBlurStyle(context: Context, style: MeloXTopBlurStyle) {
+        prefs(context).edit().putString("top_blur_style", style.name).commit()
+        MeloXSettingsRuntime.topBlurStyle = style
+    }
+
     fun setString(context: Context, key: String, value: String) {
         prefs(context).edit().putString(key, value).apply()
         when (key) {
+            "bottom_bar_material" -> MeloXSettingsRuntime.bottomBarMaterial = runCatching {
+                MeloXBottomBarMaterial.valueOf(value)
+            }.getOrDefault(MeloXBottomBarMaterial.Ios27)
+            "top_blur_style" -> MeloXSettingsRuntime.topBlurStyle = runCatching {
+                MeloXTopBlurStyle.valueOf(value)
+            }.getOrDefault(MeloXTopBlurStyle.Progressive)
             "general_split_navigation_position" -> MeloXSettingsRuntime.splitNavigationPosition = MeloXSplitChromePosition.fromPreference(value)
             "general_split_mini_player_position" -> MeloXSettingsRuntime.splitMiniPlayerPosition = MeloXSplitChromePosition.fromPreference(value)
             "theme_accent" -> MeloXSettingsRuntime.accentHex = value
@@ -1125,13 +1383,14 @@ object MeloXSettingsPreferences {
             "lyrics_rendering_quality" -> MeloXSettingsRuntime.lyricRenderingQuality = runCatching {
                 MeloXLyricsRenderingQuality.valueOf(value)
             }.getOrDefault(MeloXLyricsRenderingQuality.High)
-            "lyrics_style" -> MeloXSettingsRuntime.lyricsStyle = runCatching {
-                MeloXLyricsStyle.valueOf(value)
-            }.getOrDefault(MeloXLyricsStyle.AppleMusic)
             "lyric_language" -> MeloXSettingsRuntime.lyricLanguage = value
-            "player_background_mode" -> MeloXSettingsRuntime.playerBackgroundMode = runCatching {
-                MeloXPlayerBackgroundMode.valueOf(value)
-            }.getOrDefault(MeloXPlayerBackgroundMode.FlowingLight)
+            "player_background_mode" -> {
+                MeloXSettingsRuntime.playerBackgroundMode = runCatching {
+                    MeloXPlayerBackgroundMode.valueOf(value)
+                }.getOrDefault(MeloXPlayerBackgroundMode.FlowingLight)
+                MeloXSettingsRuntime.flowingBackdropEnabled =
+                    MeloXSettingsRuntime.playerBackgroundMode.usesFlowingBackdrop
+            }
             "player_custom_background_path" -> MeloXSettingsRuntime.customBackgroundPath =
                 value.takeIf { it.isNotBlank() }
             "player_shell" -> MeloXSettingsRuntime.playerShell = runCatching {

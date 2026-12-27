@@ -33,6 +33,7 @@ concurrency:
 
 jobs:
   mirror:
+    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name != 'dev-latest'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,25 +42,32 @@ jobs:
         id: tag
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          TAG="${{ github.event.release.tag_name }}"
-          if [ -z "$TAG" ]; then TAG="${{ inputs.tag }}"; fi
+          TAG="${RELEASE_TAG:-$INPUT_TAG}"
           if [ -z "$TAG" ]; then TAG="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)"; fi
+          if ! [[ "$TAG" =~ ^(android-)?v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$ ]]; then
+            echo "::error::无效的 Android 发布标签"
+            exit 1
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "using tag: $TAG"
 
       - name: Download APK assets
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           mkdir -p dist
-          gh release download "${{ steps.tag.outputs.tag }}" \
+          gh release download "$TAG" \
             --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --dir dist
           ls -l dist
 
       - name: Build latest.json
         env:
           PUBLIC_BASE_URL: ${{ secrets.PUBLIC_BASE_URL }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           if [ -z "${PUBLIC_BASE_URL:-}" ]; then
             echo "::error::缺少 PUBLIC_BASE_URL（例如 https://mdl.lladlam.top），清单里的下载地址会是相对路径"
@@ -67,7 +75,7 @@ jobs:
           fi
           python3 scripts/update-manifest.py \
             --dist dist \
-            --tag "${{ steps.tag.outputs.tag }}" \
+            --tag "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --public-base "${PUBLIC_BASE_URL:-}" \
             --out dist/latest.json
@@ -141,7 +149,7 @@ jobs:
           done
           # 清单两份：update.json 是规范地址，latest.json 兼容旧文档/手工请求
           for key in app/update.json app/latest.json; do
-            upload dist/latest.json "$key" "application/json" "public, max-age=60"
+            upload dist/latest.json "$key" "application/json" "public, max-age=60, must-revalidate, no-transform"
           done
           echo "manifest: ${PUBLIC_BASE_URL:-bucket}/app/update.json"
           echo "apk dir : ${PUBLIC_BASE_URL:-bucket}/app/$TAG/"

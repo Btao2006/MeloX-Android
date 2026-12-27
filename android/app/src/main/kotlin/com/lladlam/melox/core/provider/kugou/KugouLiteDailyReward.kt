@@ -34,16 +34,19 @@ object KugouLiteCheckInStore {
     private const val KeyAttemptAt = "attempt_at"
     private const val KeyMessage = "message"
 
-    fun read(context: Context): KugouLiteCheckInState {
+    internal fun key(userId: Long, field: String) = "$userId:$field"
+
+    // Old global timestamps have no trustworthy owner. Retain them but never attribute them to a new login.
+    fun read(context: Context, userId: Long = KugouSessionStore.readLite(context).userId): KugouLiteCheckInState {
         val preferences = context.applicationContext
             .getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
         return KugouLiteCheckInState(
             autoEnabled = preferences.getBoolean(KeyAuto, true),
-            successDay = preferences.getString(KeySuccessDay, null),
-            upgradedDay = preferences.getString(KeyUpgradedDay, null),
-            attemptDay = preferences.getString(KeyAttemptDay, null),
-            attemptAtMs = preferences.getLong(KeyAttemptAt, 0L),
-            message = preferences.getString(KeyMessage, null),
+            successDay = preferences.getString(key(userId, KeySuccessDay), null),
+            upgradedDay = preferences.getString(key(userId, KeyUpgradedDay), null),
+            attemptDay = preferences.getString(key(userId, KeyAttemptDay), null),
+            attemptAtMs = preferences.getLong(key(userId, KeyAttemptAt), 0L),
+            message = preferences.getString(key(userId, KeyMessage), null),
         )
     }
 
@@ -52,16 +55,16 @@ object KugouLiteCheckInStore {
             .edit().putBoolean(KeyAuto, enabled).apply()
     }
 
-    internal fun record(context: Context, result: KugouLiteCheckInResult, complete: Boolean) {
+    internal fun record(context: Context, result: KugouLiteCheckInResult, userId: Long, complete: Boolean) {
         val editor = context.applicationContext
             .getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
             .edit()
-            .putString(KeyAttemptDay, result.day)
-            .putLong(KeyAttemptAt, System.currentTimeMillis())
-            .putString(KeyMessage, result.message)
-        if (result.claimed) editor.putString(KeySuccessDay, result.day)
-        if (result.upgraded) editor.putString(KeyUpgradedDay, result.day)
-        if (complete) editor.putString(KeySuccessDay, result.day)
+            .putString(key(userId, KeyAttemptDay), result.day)
+            .putLong(key(userId, KeyAttemptAt), System.currentTimeMillis())
+            .putString(key(userId, KeyMessage), result.message)
+        if (result.claimed) editor.putString(key(userId, KeySuccessDay), result.day)
+        if (result.upgraded) editor.putString(key(userId, KeyUpgradedDay), result.day)
+        if (complete) editor.putString(key(userId, KeySuccessDay), result.day)
         editor.apply()
     }
 }
@@ -91,14 +94,14 @@ object KugouLiteDailyCheckIn {
         requireAutoEnabled: Boolean = true,
     ): KugouLiteCheckInResult? = mutex.withLock {
         val app = context.applicationContext
-        val state = KugouLiteCheckInStore.read(app)
         val day = LocalDate.now().toString()
         val session = KugouSessionStore.readLite(app)
+        val state = KugouLiteCheckInStore.read(app, session.userId)
         if (!shouldRun(
                 autoEnabled = state.autoEnabled,
                 requireAutoEnabled = requireAutoEnabled,
                 loggedIn = session.isLoggedIn,
-                successDay = state.successDay,
+                successDay = state.successDay?.takeIf { state.upgradedDay == it },
                 attemptDay = state.attemptDay,
                 attemptAtMs = state.attemptAtMs,
                 day = day,
@@ -108,12 +111,15 @@ object KugouLiteDailyCheckIn {
         ) {
             return@withLock null
         }
+        fun current() = KugouSessionStore.readLite(app).let { it.userId == session.userId && it.token == session.token }
         val provider = KugouLiteProvider(
-            sessionProvider = { KugouSessionStore.readLite(app) },
+            context = app,
+            sessionProvider = { check(current()) { "酷狗概念版账号已切换" }; session },
             persistAuth = { auth -> KugouSessionStore.updateLiteEntitlements(app, auth = auth) },
             persistDfid = { dfid -> KugouSessionStore.updateLiteDfid(app, dfid) },
             onAuthExpired = { KugouSessionStore.clearLiteLogin(app) },
             persistVip = { value ->
+                check(current()) { "酷狗概念版账号已切换" }
                 KugouSessionStore.updateLiteEntitlements(
                     context = app,
                     vipType = value.vipType,
@@ -124,8 +130,23 @@ object KugouLiteDailyCheckIn {
                 )
             },
         )
-        val freeListen = reward("畅听 VIP") { provider.claimDailyVip() }
-        val concept = reward("概念版 VIP") { provider.upgradeDailyVip() }
+        // A crash or timeout after dispatch cannot prove the write failed. Persist intent first.
+        val attempts = app.getSharedPreferences("melox_lite_reward_dispatch", Context.MODE_PRIVATE)
+        suspend fun once(step: String, label: String, action: suspend () -> Unit): RewardOutcome {
+            check(current()) { "酷狗概念版账号已切换" }
+            val key = "${session.userId}:$step"
+            when (attempts.getString(key, null)) {
+                "$day:confirmed" -> return RewardOutcome(true, "${label}今日已领取")
+                "$day:pending" -> if (requireAutoEnabled) return RewardOutcome(false, "${label}结果待确认，请查看领取记录")
+            }
+            check(attempts.edit().putString(key, "$day:pending").commit())
+            val outcome = reward(label, action)
+            if (outcome.completed) check(attempts.edit().putString(key, "$day:confirmed").commit())
+            return outcome
+        }
+        val freeListen = once("claim", "畅听 VIP") { provider.claimDailyVip(LocalDate.parse(day)) }
+        val concept = once("upgrade", "概念版 VIP") { provider.upgradeDailyVip() }
+        check(current()) { "酷狗概念版账号已切换" }
         val message = buildString {
             append("今日签到：")
             append(freeListen.message)
@@ -142,9 +163,13 @@ object KugouLiteDailyCheckIn {
         KugouLiteCheckInStore.record(
             app,
             result,
+            userId = session.userId,
             complete = freeListen.completed && concept.completed,
         )
-        runCatching { provider.vipStatus(force = true) }
+        try { provider.vipStatus(force = true) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* Reward confirmation does not depend on a profile refresh. */ }
+        check(current()) { "酷狗概念版账号已切换" }
         return@withLock result
     }
 

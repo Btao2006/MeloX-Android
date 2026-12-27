@@ -23,6 +23,7 @@ export type UiControl = ControlBase & (
   | { type: 'slider'; min: number; max: number; value: number }
   | { type: 'number'; value: number }
   | { type: 'text' | 'url' | 'status' | 'qr'; value: string }
+  | { type: 'nativeSignIn'; value: 'qqQr' | 'wechatQr' | 'qqSms' | 'neteaseSms' | 'kugouQr' | 'kuwoSms' | 'youtubeWeb' | 'youtubeChannel' | 'qishuiCar' }
   | { type: 'secret' | 'button' }
   | { type: 'link'; target: string }
 );

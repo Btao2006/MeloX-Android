@@ -3,42 +3,44 @@ package com.lladlam.melox.playback
 import com.lladlam.melox.core.audio.MusicQualityRuntime
 import com.lladlam.melox.core.music.model.AudioQualityTier
 import com.lladlam.melox.core.music.model.MusicResourceId
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
-/** Process-local bridge from provider VKey resolution to the shared player UI. */
+/** Only a playback open publishes provider results, never a speculative URL lookup. */
 object ProviderPlaybackQualityRuntime {
-    private data class QualityRecord(
+    internal data class QualityRecord(
         val requested: AudioQualityTier,
-        val actual: AudioQualityTier,
+        val actual: AudioQualityTier?,
+        val bitrate: Int?,
+        val format: String?,
     )
 
-    private val actualByTrack = ConcurrentHashMap<String, QualityRecord>()
+    private val current = MutableStateFlow<Map<MusicResourceId, QualityRecord>>(emptyMap())
+    internal val reports = current.asStateFlow()
 
+    @Synchronized
     fun recordActual(
         id: MusicResourceId,
         requested: AudioQualityTier,
-        actual: AudioQualityTier,
+        actual: AudioQualityTier?,
+        bitrate: Int? = null,
+        format: String? = null,
     ) {
-        // Independent background analysis resolves Standard for the same stable
-        // media identity. Preserve the foreground result selected by the user.
-        if (requested == MusicQualityRuntime.selected.toCommonTier()) {
-            actualByTrack[PlaybackTrackIdentity.encode(id)] = QualityRecord(requested, actual)
-        }
+        if (requested != MusicQualityRuntime.selected.toCommonTier()) return
+        val record = QualityRecord(requested, actual, bitrate, format)
+        if (current.value[id] == record) return
+        val next = LinkedHashMap(current.value)
+        next.remove(id)
+        next[id] = record
+        if (next.size > 96) next.remove(next.keys.first())
+        current.value = next
     }
 
-    fun actualFor(id: MusicResourceId?): AudioQualityTier? {
-        id ?: return null
-        val record = actualByTrack[PlaybackTrackIdentity.encode(id)] ?: return null
-        // A quality change updates MusicQualityRuntime before Media3 prepares the
-        // same stable provider item. Do not show the old actual tier while the new
-        // VKey request is still in flight.
-        return record.actual.takeIf {
-            record.requested == MusicQualityRuntime.selected.toCommonTier()
-        }
-    }
+    fun actualFor(id: MusicResourceId?): AudioQualityTier? = id?.let { current.value[it] }
+        ?.takeIf { it.requested == MusicQualityRuntime.selected.toCommonTier() }?.actual
 
+    @Synchronized
     fun clear(id: MusicResourceId? = null) {
-        if (id == null) actualByTrack.clear()
-        else actualByTrack.remove(PlaybackTrackIdentity.encode(id))
+        current.value = if (id == null) emptyMap() else current.value - id
     }
 }

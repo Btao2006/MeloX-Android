@@ -3,6 +3,7 @@ package com.lladlam.melox.ui.player
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -85,6 +86,54 @@ fun MeloXImmersivePlaybackEffect(
             val controller = WindowCompat.getInsetsController(activity.window, view)
             controller.isAppearanceLightStatusBars = false
             controller.isAppearanceLightNavigationBars = false
+        }
+    }
+}
+
+/**
+ * ★★ 2026-12-10 十五修：sheet 开/关转场进行中**锁死横竖屏**，防止「转场未结束就转屏」
+ *   触发封面错位。
+ *
+ * 病根：sheet 开/关 morph 期间，封面几何按**转场起点布局**（`hostBounds`）冻结 / 半算。
+ *   此刻若系统旋转，`hostBounds` 从竖变横（或反之），封面按旧布局算出的落点被放到
+ *   换向后的新尺寸上 ⇒ 封面错位。
+ *
+ * 做法：`transitioning == true` 时把 Activity 的 `requestedOrientation` **锁死在当前方向**
+ *   （竖屏 → PORTRAIT、横屏 → LANDSCAPE），系统旋转请求被忽略 ⇒ `hostBounds` 不变 ⇒ 不错位。
+ *   `transitioning == false`（转场落定）→ 恢复 [ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED]
+ *   （跟随系统 / 用户转屏）。
+ *
+ * 兜底：`DisposableEffect` 卸载（离开播放页 / 应用退出）时**无条件**恢复 UNSPECIFIED，
+ *   保证不会把整个 app 锁死在一个方向。
+ *
+ * ⚠ 局限（用户已知情并接受，先上此版实测）：`setRequestedOrientation` 是**请求级**，
+ *   分屏 / 画中画 / 折叠屏展开 / 部分厂商 ROM 的系统强制重配置可能绕过它。若真机仍见错位
+ *   （撞到绕过场景），再上「几何冻结」兜底（转场中把封面几何用的 hostBounds 冻结在起点尺寸）。
+ */
+@Composable
+fun MeloXSheetTransitionOrientationLock(
+    transitioning: Boolean,
+    landscape: Boolean,
+) {
+    val context = LocalContext.current
+    // 转场中锁当前方向；转场结束恢复跟随系统。key 用 transitioning，只在起步/落定各跑一次。
+    LaunchedEffect(transitioning) {
+        val activity = context.findActivity() ?: return@LaunchedEffect
+        if (transitioning) {
+            activity.requestedOrientation = if (landscape) {
+                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+        } else {
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+    // 离场兜底：无论因何离开 composition，都解除方向锁，绝不把 app 锁死在一个方向。
+    DisposableEffect(Unit) {
+        onDispose {
+            val activity = context.findActivity() ?: return@onDispose
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 }

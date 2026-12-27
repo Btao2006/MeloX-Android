@@ -26,6 +26,7 @@ class SettingsNoteRenderingTest {
     fun toggleRowsDoNotRenderNotes() {
         for (name in listOf("SettingsToggleRow", "SettingsExternalToggleRow")) {
             val body = functionBody(name)
+            assertFalse("$name must not add a separate note below the switch", body.contains("SettingsRowNote(note)"))
             assertFalse(
                 "$name must not pass note to MeloXIosListRow as subtitle",
                 body.contains("subtitle = note"),

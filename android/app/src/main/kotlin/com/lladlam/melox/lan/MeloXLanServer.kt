@@ -68,6 +68,16 @@ internal class MeloXLanServer(
     private var eventJob: Job? = null
     private var discovery: MeloXLanDiscoveryResponder? = null
     private val clients = CopyOnWriteArraySet<Client>()
+
+    /**
+     * 是否还有远端客户端连着本机 LAN 服务端。
+     *
+     * ★ 2026-10-26 功耗：这些客户端每 200ms 会收到一次 `broadcastState()`，而它读的是
+     *   `host.snapshot()` —— 也就是 `MeloXPlaybackService.lanPlayback`。所以**只要有人连着**，
+     *   `lanStateRunnable` 就必须保持 100ms 档，否则对端的进度会变迟钝。
+     *   见 `MeloXLanRuntime.hasActiveConsumers()`。
+     */
+    internal val hasConnectedClients: Boolean get() = clients.isNotEmpty()
     private val pendingHandshakes = java.util.concurrent.atomic.AtomicInteger(0)
     private val pinFailures = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val pinLockedUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()

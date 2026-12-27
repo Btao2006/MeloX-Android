@@ -48,12 +48,54 @@ jobs:
         working-directory: android
         run: |
           bash ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 --stacktrace \
+            --tests '*FavoriteSystemToggleTest' \
+            --tests '*FavoriteTracksCapabilityTest' \
+            --tests '*FavoriteImportMergeTest' \
+            --tests '*JellyfinPlaylistConsistencyTest' \
+            --tests '*JellyfinFavoriteToggleTest' \
+            --tests '*JellyfinFavoritePagesTest' \
+            --tests '*JellyfinDownloadFallbackTest' \
+            --tests '*JellyfinNativePlaybackTest' \
+            --tests '*JellyfinPlaylistPagesTest' \
+            --tests '*JellyfinHttpTest' \
+            --tests '*LegacyJellyfinSearchTest' \
+            --tests '*ProviderCollectionPagingTest' \
+            --tests '*LibrarySessionReadScopeTest' \
+            --tests '*QishuiReadOnlyHttpTest' \
+            --tests '*QishuiPcPlaylistWindowTest' \
+            --tests '*QishuiReadRoutePinTest' \
             --tests '*PluginCatalogProviderTest' \
             --tests '*PluginProtocolContractTest' \
             --tests '*PluginWireFieldsTest' \
             --tests '*PluginManagerTest' \
             --tests '*UnifiedMusicServiceTest' \
-            --tests '*MusicProviderArchitectureTest'
+            --tests '*MusicProviderArchitectureTest' \
+            --tests '*BilibiliLegacyCatalogTrackTest' \
+            --tests '*KugouGuestSearchPagesTest' \
+            --tests '*KuwoLinkedPlaylistDetailTest' \
+            --tests '*KuwoLinkedPlaylistPagingTest' \
+            --tests '*LocalAlbumIndexTest' \
+            --tests '*LocalHomeTracksTest' \
+            --tests '*IndexedLocalTracksTest' \
+            --tests '*LocalIndexSearchTest' \
+            --tests '*LocalLegacyRemovalTest' \
+            --tests '*NeteaseCatalogTrackTest' \
+            --tests '*NeteaseFavoriteTracksTest' \
+            --tests '*NeteaseLibrarySessionTest' \
+            --tests '*NeteaseSearchPageFallbackTest' \
+            --tests '*NeteaseSearchPagesTest' \
+            --tests '*QQMusicCatalogWindowTest' \
+            --tests '*QQMusicLibraryPageTest' \
+            --tests '*QQMusicLibraryReadsTest' \
+            --tests '*QQMusicPlaylistTracksTest' \
+            --tests '*SpotifyLibraryPageTest' \
+            --tests '*YouTubeCompleteCatalogDetailTest' \
+            --tests '*YouTubeHomeShelvesTest' \
+            --tests '*YouTubeLegacyCatalogTrackTest' \
+            --tests '*YouTubePlaylistContinuationTest' \
+            --tests '*YouTubePrivateListPagesTest' \
+            --tests '*YouTubeRankingDirectoryTest' \
+            --tests '*YouTubeRankingTrackPagesTest'
 
       - name: Build debug APK
         run: |

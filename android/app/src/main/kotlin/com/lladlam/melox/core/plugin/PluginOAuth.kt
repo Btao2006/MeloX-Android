@@ -17,35 +17,40 @@ import org.json.JSONObject
 object PluginOAuth {
     const val REDIRECT_URI = "com.lladlam.melox.plugin:/oauth2redirect"
     internal class Tokens(val accessToken: String, val refreshToken: String?, val expiresAt: Long?)
-    private class Pending(val manifest: PluginManifest, val label: String, val state: String, val verifier: String, val started: Long,
-        val replacement: PluginAccountVault.Lease? = null, var exchanging: Boolean = false, var broker: PluginHttpBroker? = null)
+    private class Pending(val installation: PluginManager.State, val label: String, val state: String, val verifier: String, val started: Long,
+        val replacement: PluginAccountVault.Lease? = null, var exchanging: Boolean = false, var broker: PluginHttpBroker? = null) {
+        val manifest get() = installation.manifest
+    }
     private val lock = Any()
     private val pending = mutableMapOf<SourceId, Pending>()
     private val messages = MutableStateFlow<Map<SourceId, String>>(emptyMap())
     val status = messages.asStateFlow()
 
-    fun begin(context: Context, manifest: PluginManifest, label: String) = begin(context, manifest, label, null)
+    fun begin(context: Context, expected: PluginManager.State, label: String) = begin(context, expected, label, null)
 
-    internal fun beginReplacement(context: Context, manifest: PluginManifest, previous: PluginAccountVault.Lease) {
-        require(previous.source == manifest.sourceId && previous.selectionStamp != null)
-        begin(context, manifest, previous.account.displayName, previous)
+    internal fun beginReplacement(context: Context, expected: PluginManager.State, previous: PluginAccountVault.Lease) {
+        require(previous.source == expected.manifest.sourceId && previous.selectionStamp != null)
+        begin(context, expected, previous.account.displayName, previous)
     }
 
-    private fun begin(context: Context, manifest: PluginManifest, label: String, replacement: PluginAccountVault.Lease?) {
+    private fun begin(context: Context, expected: PluginManager.State, label: String, replacement: PluginAccountVault.Lease?) {
+        val manifest = expected.manifest
         require(label.isNotBlank() && label.length <= 120)
         val configuration = requireNotNull(manifest.authentication?.oauth)
-        val attempt = Pending(manifest, label, random(), random(), SystemClock.elapsedRealtime(), replacement)
+        val attempt = Pending(expected, label, random(), random(), SystemClock.elapsedRealtime(), replacement)
         val url = configuration.authorizationEndpoint.toHttpUrl().newBuilder()
             .addQueryParameter("response_type", "code").addQueryParameter("client_id", configuration.clientId)
             .addQueryParameter("redirect_uri", REDIRECT_URI).addQueryParameter("scope", configuration.scopes.joinToString(" "))
             .addQueryParameter("state", attempt.state).addQueryParameter("code_challenge_method", "S256")
             .addQueryParameter("code_challenge", challenge(attempt.verifier)).build()
-        synchronized(lock) {
-            pending.put(manifest.sourceId, attempt)?.broker?.close()
-            messages.value = messages.value + (manifest.sourceId to "等待浏览器授权，可在此取消")
+        MeloXPlugins.get(context).withEnabledInstallation(expected) {
+            synchronized(lock) {
+                pending.put(manifest.sourceId, attempt)?.broker?.close()
+                messages.value = messages.value + (manifest.sourceId to "等待浏览器授权，可在此取消")
+            }
+            try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            catch (error: Exception) { cancel(manifest.sourceId); throw error }
         }
-        try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        catch (error: Exception) { cancel(manifest.sourceId); throw error }
     }
 
     fun cancel(source: SourceId) = synchronized(lock) {
@@ -69,11 +74,11 @@ object PluginOAuth {
             val code = requireNotNull(callback.code)
             val manager = MeloXPlugins.get(context)
             val current = manager.plugins.value[source]
-            check(current?.status == PluginManager.Status.Enabled && current.manifest == attempt.manifest) { "plugin changed during authorization" }
+            check(current === attempt.installation) { "plugin changed during authorization" }
             val config = requireNotNull(attempt.manifest.authentication?.oauth)
             // Claim the state before network I/O; keep it cancellable until credential commit.
             synchronized(lock) { check(pending[source] === attempt) { "OAuth login cancelled" } }
-            val tokens = PluginHttpBroker(attempt.manifest, accountCurrent = { synchronized(lock) { pending[source] === attempt } }).use { broker ->
+            val tokens = PluginHttpBroker(attempt.manifest, use = PluginBrokerUse.OAuthExchange, accountCurrent = { manager.plugins.value[source] === attempt.installation && synchronized(lock) { pending[source] === attempt } }).use { broker ->
                 synchronized(lock) {
                     check(pending[source] === attempt) { "OAuth login cancelled" }
                     attempt.broker = broker
@@ -82,7 +87,7 @@ object PluginOAuth {
                 "grant_type" to "authorization_code", "code" to code, "client_id" to config.clientId,
                 "redirect_uri" to REDIRECT_URI, "code_verifier" to attempt.verifier))) }
             // Hold the lifecycle gate over the final identity check and commit.
-            manager.commitAccount(source, attempt.manifest) {
+            manager.commitAccount(attempt.installation) {
                 synchronized(lock) {
                 check(pending[source] === attempt) { "OAuth login cancelled" }
                 val vault = PluginAccountVault(context, source)

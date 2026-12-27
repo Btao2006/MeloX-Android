@@ -3,8 +3,13 @@ package com.lladlam.melox.core.library
 import android.content.Context
 import com.lladlam.melox.core.model.SearchSong
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -67,14 +72,46 @@ class NeteaseLibraryCache internal constructor(
             .put("similarSongs", encodeSongs(content.similarSongs)).put("podcasts", encodeHomePodcasts(content.podcasts)) }
     }
 
-    suspend fun loadExplore(category: String): List<NeteasePlaylistSummary>? = readJson(
-        File(directory, "explore_${safeCacheKey(category)}.json"),
-    ) { value -> decodePlaylists(value.optJSONArray("playlists") ?: JSONArray()) }
+    private fun exploreFile(key: String) = File(directory, "explore_${safeCacheKey(key)}.json")
 
-    suspend fun saveExplore(category: String, playlists: List<NeteasePlaylistSummary>) {
-        writeJson(
-            File(directory, "explore_${safeCacheKey(category)}.json"),
-        ) { JSONObject().put("playlists", encodePlaylists(playlists)) }
+    suspend fun loadExplore(key: String): List<NeteasePlaylistSummary>? =
+        readJson(exploreFile(key)) { value -> decodePlaylists(value.getJSONArray("playlists")) }
+
+    internal suspend fun loadOrRefreshExplore(
+        key: String,
+        forceRefresh: Boolean = false,
+        load: suspend () -> List<NeteasePlaylistSummary>,
+    ): List<NeteasePlaylistSummary> = withContext(Dispatchers.IO) {
+        val file = exploreFile(key)
+        // 等同一分类的写入完成后复查缓存；其他分类可并行，不在全局锁内等网络。
+        val lock = exploreLocks[file.hashCode().and(Int.MAX_VALUE) % exploreLocks.size]
+        lock.withLock {
+            val cached = loadExplore(key)
+            val age = System.currentTimeMillis() - file.lastModified()
+            if (!forceRefresh && cached != null && age in 0 until EXPLORE_FRESH_WINDOW_MS) {
+                return@withLock cached
+            }
+            val playlists = exploreCapacity.withPermit {
+                // 等待并发槽的请求也须复查退避；手动刷新只跳过新鲜期，不跳过限流。
+                if (isExploreLimited(directory)) {
+                    return@withLock cached ?: throw IOException("网易云操作频繁，请稍候再试")
+                }
+                try {
+                    load()
+                } catch (error: IOException) {
+                    if (error is NeteaseLibraryRequestException && (error.code == 405 || error.code == 429)) {
+                        limitExplore(directory)
+                    }
+                    return@withLock cached ?: throw error
+                }
+            }
+            try {
+                writeJson(file) { JSONObject().put("playlists", encodePlaylists(playlists)) }
+            } catch (error: IOException) {
+                android.util.Log.w("NeteaseLibraryCache", "Unable to save Explore results", error)
+            }
+            playlists
+        }
     }
 
     private suspend fun <T> readJson(file: File, decode: (JSONObject) -> T): T? =
@@ -152,7 +189,22 @@ class NeteaseLibraryCache internal constructor(
         private val refreshedLibraries = mutableSetOf<Long>()
         private val refreshedPlaylists = mutableSetOf<Long>()
         private val refreshedHomes = mutableSetOf<String>()
-        private val refreshedExplore = mutableSetOf<String>()
+        private val exploreLocks = Array(64) { Mutex() }
+        private val exploreCapacity = Semaphore(2)
+        private val rateLimitedAt = mutableMapOf<File, Long>()
+
+        @Synchronized
+        private fun isExploreLimited(directory: File): Boolean {
+            val now = System.nanoTime()
+            rateLimitedAt.entries.removeAll { now - it.value >= EXPLORE_RETRY_DELAY_NANOS }
+            return directory in rateLimitedAt
+        }
+
+        @Synchronized
+        private fun limitExplore(directory: File) { rateLimitedAt[directory] = System.nanoTime() }
+
+        internal fun exploreKey(category: String, account: String): String =
+            if (category == "推荐歌单") "$category:${safeCacheKey(account)}" else category
 
         // Cold-start refresh gate: returns true only for the first automatic refresh
         // in this process AND only when the on-disk cache is stale. This stops the app
@@ -178,12 +230,6 @@ class NeteaseLibraryCache internal constructor(
             return isCacheStale(File(directory, "home_${safeCacheKey(cacheKey)}.json"))
         }
 
-        @Synchronized
-        fun beginExploreColdStartRefresh(category: String, directory: File): Boolean {
-            if (!rememberRefreshKey(refreshedExplore, category)) return false
-            return isCacheStale(File(directory, "explore_${safeCacheKey(category)}.json"))
-        }
-
         /** Bounds the process-lifetime refresh gates; old entries may refresh once more. */
         private fun <T> rememberRefreshKey(keys: MutableSet<T>, key: T): Boolean {
             if (keys.size >= MAX_REFRESH_KEYS) keys.clear()
@@ -194,6 +240,8 @@ class NeteaseLibraryCache internal constructor(
             !(file.isFile && System.currentTimeMillis() - file.lastModified() < FRESH_WINDOW_MS)
 
         private const val FRESH_WINDOW_MS = 30L * 60L * 1000L
+        private const val EXPLORE_FRESH_WINDOW_MS = 6L * 60L * 60L * 1000L
+        private const val EXPLORE_RETRY_DELAY_NANOS = 60L * 1_000_000_000L
         private const val MAX_CACHE_FILES = 128
         private const val MAX_CACHE_BYTES = 32L * 1024L * 1024L
         private const val MAX_PLAYLIST_CACHE_FILES = 48
@@ -203,8 +251,20 @@ class NeteaseLibraryCache internal constructor(
     }
 }
 
-private fun encodeSnapshot(value: NeteaseLibrarySnapshot) = JSONObject().put("playlists", encodePlaylists(value.playlists)).put("likedSongs", encodeSongs(value.likedSongs)).put("recentSongs", encodeSongs(value.recentSongs)).put("likedPlaylistId", value.likedPlaylistId)
-private fun decodeSnapshot(value: JSONObject) = NeteaseLibrarySnapshot(decodePlaylists(value.optJSONArray("playlists") ?: JSONArray()), decodeSongs(value.optJSONArray("likedSongs") ?: JSONArray()), decodeSongs(value.optJSONArray("recentSongs") ?: JSONArray()), value.optLong("likedPlaylistId", -1L).takeIf { it > 0L })
+// App-owned favorites are injected by the UI. Older cache entries lost the local flag,
+// so also discard non-provider IDs when restoring an existing snapshot.
+private fun encodeSnapshot(value: NeteaseLibrarySnapshot) = JSONObject()
+    .put("playlists", encodePlaylists(value.playlists.filterNot { it.isMeloXLocal }))
+    .put("likedSongs", encodeSongs(value.likedSongs))
+    .put("recentSongs", encodeSongs(value.recentSongs))
+    .put("likedPlaylistId", value.likedPlaylistId)
+
+private fun decodeSnapshot(value: JSONObject) = NeteaseLibrarySnapshot(
+    playlists = decodePlaylists(value.optJSONArray("playlists") ?: JSONArray()).filter { it.id > 0 },
+    likedSongs = decodeSongs(value.optJSONArray("likedSongs") ?: JSONArray()),
+    recentSongs = decodeSongs(value.optJSONArray("recentSongs") ?: JSONArray()),
+    likedPlaylistId = value.optLong("likedPlaylistId", -1L).takeIf { it > 0L },
+)
 
 private fun encodePlaylistDetail(value: NeteasePlaylistDetail) = JSONObject()
     .put("summary", encodePlaylist(value.summary))

@@ -29,7 +29,7 @@ class PluginTrackLinkActivity : ComponentActivity() {
         val track = runCatching { PluginTrackLink.parse(intent?.dataString.orEmpty()) }.getOrNull()
         if (track == null) { finish(); return }
         enableEdgeToEdge(); prepareMeloXPageWindow()
-        val registry = MeloXMusicProviders.create(applicationContext)
+        val registry = MeloXMusicProviders.pluginsOnly
         setContent { MeloXPageHost { MeloXTheme {
             val generation by registry.changes.collectAsState()
             val provider = remember(generation) { registry[track.id.sourceId] }

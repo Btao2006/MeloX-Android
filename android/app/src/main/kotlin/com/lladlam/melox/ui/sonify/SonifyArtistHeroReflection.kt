@@ -444,6 +444,7 @@ fun newArtistHeroReflectionShader(
  * 返回软件位图而非硬件位图：着色器算出的 alpha 在合成进不透明缓冲时会被丢弃，
  * 所以渐隐必须由调用方在位图 alpha 上补（见 [applyReflectionFade]），而硬件位图不可写。
  */
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private fun bakeWithHardwareRenderer(
     src: Bitmap,
     widthPx: Int,

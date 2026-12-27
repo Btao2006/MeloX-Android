@@ -1,6 +1,7 @@
 package com.lladlam.melox.core.library
 
 import com.lladlam.melox.core.model.SearchSong
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -18,6 +19,26 @@ import java.io.File
  * 断言修复后 library 快照在任何情况下都不会被淘汰。
  */
 class NeteaseLibraryCacheTest {
+
+    @Test
+    fun snapshotDoesNotPersistOrRestoreAppOwnedPlaylists() = runBlocking {
+        val dir = tempDir()
+        try {
+            val cache = NeteaseLibraryCache(dir)
+            val remote = NeteasePlaylistSummary(13L, "Online", null, 1, creatorName = "Me")
+            val local = remote.copy(id = -42L, name = "Local", isMeloXLocal = true)
+            cache.saveSnapshot(42, NeteaseLibrarySnapshot(listOf(local, remote), emptyList(), emptyList()))
+            val file = File(dir, "library_42.json")
+            val json = org.json.JSONObject(file.readText())
+            assertEquals(1, json.getJSONArray("playlists").length())
+            // A cache from older builds can contain the local row without its flag.
+            json.getJSONArray("playlists").put(org.json.JSONObject().put("id", local.id))
+            file.writeText(json.toString())
+            assertEquals(listOf(remote), cache.loadSnapshot(42)?.playlists)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 
     private fun tempDir(): File {
         val dir = File.createTempFile("netease_cache_", "")
@@ -129,6 +150,73 @@ class NeteaseLibraryCacheTest {
         cache.saveSnapshot(1L, NeteaseLibrarySnapshot(listOf(summary), listOf(song(1)), emptyList(), 1L))
         val loaded = cache.loadSnapshot(1L)!!
         assertEquals(5, loaded.playlists.first().specialType)
+    }
+
+    @Test
+    fun exploreSharesFirstResponseAndRefreshesAfterSixHours() = runBlocking {
+        val dir = tempDir()
+        val cache = NeteaseLibraryCache(dir)
+        var requests = 0
+        val first = listOf(NeteasePlaylistSummary(1, "first", null, 1, creatorName = "creator"))
+        val updated = listOf(NeteasePlaylistSummary(2, "updated", null, 1, creatorName = "creator"))
+        suspend fun fetch(): List<NeteasePlaylistSummary> {
+            requests++
+            return first
+        }
+        val section = async { cache.loadOrRefreshExplore("华语", load = ::fetch) }
+        val grid = async { NeteaseLibraryCache(dir).loadOrRefreshExplore("华语", load = ::fetch) }
+        assertEquals(first, section.await())
+        assertEquals(first, grid.await())
+        assertEquals(1, requests)
+
+        val file = dir.listFiles()!!.single()
+        assertTrue(file.setLastModified(System.currentTimeMillis() - 5L * 60L * 60L * 1000L))
+        assertEquals(first, cache.loadOrRefreshExplore("华语") { error("fresh cache should not refresh") })
+        assertTrue(file.setLastModified(System.currentTimeMillis() - 7L * 60L * 60L * 1000L))
+        assertEquals(updated, cache.loadOrRefreshExplore("华语") { updated })
+    }
+
+    @Test
+    fun exploreRateLimitServesStaleDataAndStopsOtherRequests() = runBlocking {
+        val dir = tempDir()
+        val cache = NeteaseLibraryCache(dir)
+        val saved = listOf(NeteasePlaylistSummary(1, "saved", null, 1, creatorName = "creator"))
+        cache.loadOrRefreshExplore("全部") { saved }
+        val file = dir.listFiles()!!.single()
+        assertTrue(file.setLastModified(System.currentTimeMillis() - 7L * 60L * 60L * 1000L))
+        assertEquals(saved, cache.loadOrRefreshExplore("全部") {
+            throw NeteaseLibraryRequestException(405, "操作频繁")
+        })
+        val failure = runCatching {
+            NeteaseLibraryCache(dir).loadOrRefreshExplore("欧美") { error("rate limit should stop the request") }
+        }.exceptionOrNull()
+        assertTrue(failure is java.io.IOException)
+    }
+
+    @Test
+    fun manualRefreshSkipsFreshnessButNotBackoff() = runBlocking {
+        val dir = tempDir()
+        try {
+            val cache = NeteaseLibraryCache(dir)
+            val first = listOf(NeteasePlaylistSummary(1, "first", null, 1, creatorName = "creator"))
+            val second = listOf(first.single().copy(id = 2))
+            cache.loadOrRefreshExplore("华语") { first }
+            assertEquals(second, cache.loadOrRefreshExplore("华语", forceRefresh = true) { second })
+            assertEquals(second, cache.loadOrRefreshExplore("华语", forceRefresh = true) {
+                throw NeteaseLibraryRequestException(429, "too many")
+            })
+            assertEquals(second, cache.loadOrRefreshExplore("华语", forceRefresh = true) { error("no retry") })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recommendationsDoNotCrossAccountsAndPublicCategoriesAreShared() {
+        val first = NeteaseLibraryCache.exploreKey("推荐歌单", "first-account")
+        assertTrue("first-account" !in first)
+        assertTrue(first != NeteaseLibraryCache.exploreKey("推荐歌单", "second-account"))
+        assertEquals("全部", NeteaseLibraryCache.exploreKey("全部", "first-account"))
     }
 
     private companion object {

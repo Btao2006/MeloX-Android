@@ -5,6 +5,13 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class MeloXTrackJsonTest {
+    @Test fun preservesOpaqueFieldsOfRepeatedArtistCreditsInOrder() {
+        val raw = org.json.JSONObject("""{"source":"plugin:example.music","id":"a","title":"T","artists":[{"name":"P","role":"vocal"},{"name":"Q","role":"solo"},{"name":"P","role":"mix"}]}""")
+        val track = requireNotNull(MeloXTrackJson.decode(raw))
+        val credits = MeloXTrackJson.encode(track.copy(artists = listOf(track.artists[1], track.artists[0], track.artists[2], track.artists[0]))).getJSONArray("artists")
+        assertEquals(listOf("solo", "vocal", "mix", ""), (0 until credits.length()).map { credits.getJSONObject(it).optString("role") })
+    }
+
     private val album = MusicAlbumRef(
         id = MusicResourceId(MusicSource.QQMusic, "album-mid"),
         name = "叶惠美",

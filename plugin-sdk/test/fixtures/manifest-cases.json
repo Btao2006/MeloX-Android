@@ -9,6 +9,14 @@
     "networkDomains": ["example.com"]
   },
   "cases": [
+    {"name": "collection exclusions: one exclusion", "patch": {"capabilities": ["userLibrary"], "unsupportedLibraryCollections": ["savedAlbums"]}, "valid": true},
+    {"name": "collection exclusions: both exclusions", "patch": {"capabilities": ["userLibrary"], "unsupportedLibraryCollections": ["savedAlbums", "followedArtists"]}, "valid": true},
+    {"name": "collection exclusions: wrong type", "patch": {"capabilities": ["userLibrary"], "unsupportedLibraryCollections": "savedAlbums"}, "valid": false},
+    {"name": "collection exclusions: empty", "patch": {"capabilities": ["userLibrary"], "unsupportedLibraryCollections": []}, "valid": false},
+    {"name": "collection exclusions: numeric entry", "patch": {"capabilities": ["userLibrary"], "unsupportedLibraryCollections": [1]}, "valid": false},
+    {"name": "collection exclusions: duplicate", "patch": {"capabilities": ["userLibrary"], "unsupportedLibraryCollections": ["savedAlbums", "savedAlbums"]}, "valid": false},
+    {"name": "collection exclusions: other method", "patch": {"capabilities": ["userLibrary"], "unsupportedLibraryCollections": ["userPlaylists"]}, "valid": false},
+    {"name": "collection exclusions cannot grant userLibrary", "patch": {"unsupportedLibraryCollections": ["savedAlbums"]}, "valid": false},
     { "name": "local media", "patch": { "capabilities": ["localMedia", "search", "playback"], "networkDomains": [] }, "valid": true },
     { "name": "local media with network domains", "patch": { "capabilities": ["localMedia", "search", "playback"] }, "valid": false },
     { "name": "valid base", "patch": {}, "valid": true },

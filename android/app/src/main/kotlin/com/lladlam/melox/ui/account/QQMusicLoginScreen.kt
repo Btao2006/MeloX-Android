@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -74,6 +75,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lladlam.melox.R
 import com.lladlam.melox.core.music.provider.PlaybackAccountSlot
+import com.lladlam.melox.core.music.provider.ProviderProfileCache
+import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.provider.qqmusic.QQMusicApiClient
 import com.lladlam.melox.core.provider.qqmusic.QQMusicQrLoginClient
 import com.lladlam.melox.core.provider.qqmusic.QQMusicQrLoginMethod
@@ -83,6 +86,8 @@ import com.lladlam.melox.core.provider.qqmusic.QQMusicSessionStore
 import com.lladlam.melox.ui.glass.MeloXShapes
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSymbolIcon
+import com.lladlam.melox.ui.glass.MeloXPinnedListPage
+import com.lladlam.melox.ui.MeloXBottomContentClearance
 import com.lladlam.melox.ui.glass.MeloXIosTopBar
 import com.lladlam.melox.ui.glass.meloXLiquidButton
 import com.lladlam.melox.ui.legal.MeloXLegalLinks
@@ -108,6 +113,9 @@ fun QQMusicLoginScreen(
     var methodName by rememberSaveable { mutableStateOf(QQMusicQrLoginMethod.QQ.name) }
     val method = QQMusicQrLoginMethod.valueOf(methodName)
     var qrSession by remember { mutableStateOf<QQMusicQrLoginSession?>(null) }
+    // ★ 2026-12-16：这张码是「谁」生成的 —— `${method}|$refreshToken`。
+    //   只有键一致才允许沿用（切后台回来），换登录方式 / 点刷新必须换码。
+    var qrSessionKey by remember { mutableStateOf("") }
     var stateText by remember { mutableStateOf(method.loadingText(activityContext)) }
     var error by remember { mutableStateOf<String?>(null) }
     var actionMessage by remember { mutableStateOf<String?>(null) }
@@ -155,27 +163,57 @@ fun QQMusicLoginScreen(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
+    // 🔴 2026-12-16（用户：「扫码登录 QQ 音乐，melox 必须挂小窗，不然无法登录」）：
+    //   扫码必须切到 QQ 去扫 ⇒ 本页进入后台 ⇒ `resumed` 变 false ⇒ 本效果被取消；
+    //   回来时旧逻辑**无条件 `qrSession = null` 重建一张新码**，用户刚扫的那张当场作废
+    //   ⇒ 永远登录不上。小窗 / 分屏里本页一直是 RESUMED，循环没被打断，所以只有小窗能过。
+    //   ⇒ 会话绑定 `${method}|$refreshToken`：切后台回来**沿用同一张码**并立刻查一次状态，
+    //     只有「换登录方式 / 点刷新 / 码过期」才换码。
     LaunchedEffect(method, refreshToken, resumed) {
         if (!resumed) return@LaunchedEffect
+        val sessionKey = "${method.name}|$refreshToken"
+        // ★ 2026-12-16（用户：「扫码后要登一段时间，能不能在不触发风控前提压到最快」）：
+        //   原来无论 Waiting / Scanned 都是固定 1.1s 轮询 —— 用户在 QQ 里点完确认后，
+        //   最多还要等 1.1s 才会被这里发现。
+        //   ⇒ 只在**首次看到 Scanned 之后的 8 秒**把间隔压到 600ms；8 秒还没确认就退回
+        //     1.1s。快窗内最多 ~13 次请求，与整张码 2 分钟生命期里的原有轮询同量级，
+        //     ⛔ 不缩短 HTTP 超时、不并发请求、不提高其它阶段的频率 ⇒ 不增加风控风险。
+        var fastPollUntil = 0L
         sessionLoop@ while (true) {
-            qrSession = null
-            error = null
-            actionMessage = null
-            stateText = method.loadingText(activityContext)
-            val created = runCatchingCancellable { client.createSession(method) }
-                .onFailure { error = qrErrorMessage(activityContext, it, activityContext.getString(R.string.account_qr_create_failed, method.displayName(activityContext))) }
-                .getOrNull() ?: return@LaunchedEffect
-            qrSession = created
-            stateText = method.waitingText(activityContext)
+            val pending = qrSession
+            val reusable = pending?.takeIf { qrSessionKey == sessionKey }
+            val reused = reusable != null
+            val created = if (reusable != null) {
+                // 复用：不等待，回前台第一帧就查（后台期间可能已经扫过 / 确认过）。
+                reusable
+            } else {
+                error = null
+                actionMessage = null
+                stateText = method.loadingText(activityContext)
+                val fresh = runCatchingCancellable { client.createSession(method) }
+                    .onFailure { error = qrErrorMessage(activityContext, it, activityContext.getString(R.string.account_qr_create_failed, method.displayName(activityContext))) }
+                    .getOrNull() ?: return@LaunchedEffect
+                qrSession = fresh
+                qrSessionKey = sessionKey
+                fastPollUntil = 0L                  // 新码 = 新的扫码窗口，不继承上一次的快轮询
+                stateText = method.waitingText(activityContext)
+                fresh
+            }
 
-            delay(500)
+            // 只有新码才等 500ms（先让二维码画出来）；复用时立刻查。
+            if (!reused) delay(500)
             while (true) {
                 val state = runCatchingCancellable { client.checkSession(created) }
                     .onFailure { error = qrErrorMessage(activityContext, it, activityContext.getString(R.string.account_qr_status_failed, method.displayName(activityContext))) }
                     .getOrNull() ?: return@LaunchedEffect
                 when (state) {
                     QQMusicQrLoginState.Waiting -> stateText = method.waitingText(activityContext)
-                    QQMusicQrLoginState.Scanned -> stateText = activityContext.getString(R.string.account_qr_scanned_confirm, method.displayName(activityContext))
+                    QQMusicQrLoginState.Scanned -> {
+                        stateText = activityContext.getString(R.string.account_qr_scanned_confirm, method.displayName(activityContext))
+                        if (fastPollUntil == 0L) {
+                            fastPollUntil = android.os.SystemClock.uptimeMillis() + 8_000L
+                        }
+                    }
                     QQMusicQrLoginState.Expired -> {
                         qrSession = null
                         stateText = method.loadingText(activityContext)
@@ -193,8 +231,16 @@ fun QQMusicLoginScreen(
                             QQMusicApiClient(sessionProvider = { session }).accountProfile(session)
                         }.onFailure {
                             error = it.message ?: activityContext.getString(R.string.account_qq_verify_failed)
-                        }.isSuccess
-                        if (!verified) return@LaunchedEffect
+                        }.getOrNull()
+                        if (verified == null) return@LaunchedEffect
+                        // 账号卡要显示昵称/头像：校验时已经拿到了资料，别丢。
+                        ProviderProfileCache.write(
+                            context = context,
+                            source = MusicSource.QQMusic,
+                            accountId = verified.uin,
+                            nickname = verified.nickname,
+                            avatarUrl = verified.avatarUrl,
+                        )
                         QQMusicSessionStore.write(
                             context = context,
                             cookie = state.cookie,
@@ -205,7 +251,12 @@ fun QQMusicLoginScreen(
                         return@LaunchedEffect
                     }
                 }
-                delay(1_100)
+                // 已扫码且还在 8 秒快窗内 ⇒ 450ms；其余（Waiting / 快窗过期）维持 1.1s。
+                delay(
+                    if (state == QQMusicQrLoginState.Scanned &&
+                        android.os.SystemClock.uptimeMillis() < fastPollUntil
+                    ) 600L else 1_100L
+                )
             }
         }
     }
@@ -216,28 +267,14 @@ fun QQMusicLoginScreen(
         actionMessage = null
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding(),
+    // 🔴 2026-12-17：登录页统一套 `MeloXPinnedListPage` —— 返回键走设置页同款
+    //   glasmio 双档圆钮，标题用稳定状态栏高度（不顶状态栏、沉浸切换不跳动）。
+    MeloXPinnedListPage(
+        title = stringResource(R.string.account_login_qq),
+        onNavigateBack = onDismiss,
+        bottomPadding = MeloXBottomContentClearance,
     ) {
-        MeloXIosTopBar(
-            title = stringResource(R.string.account_login_qq),
-            contentPadding = PaddingValues(horizontal = 10.dp),
-            navigation = {
-                MeloXSymbolIcon(
-                    symbol = MeloXSymbol.ChevronLeft,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clickable(onClick = onDismiss),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    iconSize = 24.sp,
-                    contentDescription = stringResource(R.string.player_back),
-                )
-            },
-        )
-
+    item(key = "method") {
         QQMusicLoginMethodSelector(
             selectedMethod = method,
             onSelect = { selected ->
@@ -245,20 +282,12 @@ fun QQMusicLoginScreen(
             },
             modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp),
         )
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
+    }
+    item(key = "qr") {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 28.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
                 val currentSession = qrSession
                 if (currentSession == null) {
                     Box(
@@ -387,13 +416,14 @@ fun QQMusicLoginScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-            }
         }
-
+    }
+    item(key = "legal") {
         MeloXLegalLinks(
             modifier = Modifier.padding(vertical = 6.dp),
             tint = Color(0xFF20C573),
         )
+    }
     }
 }
 

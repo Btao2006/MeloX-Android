@@ -1,5 +1,6 @@
 package com.lladlam.melox.core.provider.kugou
 
+import com.lladlam.melox.core.music.provider.ReviewedMediaSelection
 import android.util.Log
 import com.lladlam.melox.core.lyrics.KugouKrcLyricsParser
 import com.lladlam.melox.core.lyrics.LrcLyricsParser
@@ -27,6 +28,7 @@ import org.json.JSONObject
 class KugouApiClient(
     private val sessionProvider: () -> KugouSession,
     private val httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+    private val context: android.content.Context? = null,
 ) {
     private val requests = KugouRequestClient(sessionProvider, httpClient)
     private val anonymousPlayback = KugouAnonymousPlaybackClient(httpClient)
@@ -175,9 +177,11 @@ class KugouApiClient(
     suspend fun resolvePlayback(
         track: MusicTrack,
         quality: AudioQualityTier,
+        requireAuthorized: Boolean = false,
     ): PlaybackResolution {
         val metadata = track.requireKugouMetadata()
         val session = sessionProvider()
+        if (requireAuthorized && !session.isLoggedIn) return PlaybackResolution.LoginRequired
         val hash = metadata.hash.lowercase()
         // 未登录：先走无需账号的公共 tracker。免费曲目返回完整音频；会员/版权
         // 曲目服务端会返回 status != 1，因此这条路径不会绕过任何限制。
@@ -212,7 +216,10 @@ class KugouApiClient(
                 KugouRequestClient.AppId + session.mid + session.userId,
         )
         var lastError: IOException? = null
-        for (candidate in quality.kugouPlaybackCandidates()) {
+        val ordered = ReviewedMediaSelection.order(context, MusicSource.Kugou, quality, quality.kugouPlaybackCandidates(),
+            { sessionProvider() == session }) { ReviewedMediaSelection.Choice(it.actualTier, codec = it.apiValue) }
+        for (candidate in ordered) {
+            check(sessionProvider() == session) { "酷狗播放账号已切换" }
             val response = runCatching {
                 requests.get(
                     path = "/v5/url",
@@ -243,12 +250,29 @@ class KugouApiClient(
                 Log.w(TAG, "Playback unavailable: hash=$hash quality=${candidate.apiValue}", error)
                 null
             } ?: continue
+            check(sessionProvider() == session) { "酷狗播放账号已切换" }
+            val row = response.optJSONObject("data") ?: response
+            if (row.has("is_full_audio") && row.optInt("is_full_audio", -1) != 1 && !row.optBoolean("is_full_audio")) continue
+            if (row.optBoolean("is_preview") || row.optInt("is_preview", 0) == 1) continue
+            val declared = row.optString("hash")
+            if (declared.isNotBlank() && !declared.equals(hash, true)) continue
             val url = findPlaybackUrl(response)
             if (url == null) {
                 lastError = IOException("酷狗音乐没有返回 ${candidate.apiValue} 可播放链接")
                 Log.w(TAG, "Playback returned no URL: hash=$hash quality=${candidate.apiValue}")
                 continue
             }
+            val format = formatFromUrl(url)
+            val count = firstResponseBitrate(row)
+            val duration = row.optLong("timeLength", row.optLong("duration", 0)).takeIf { it in 1..86400 }?.times(1000)
+            if (track.durationMs?.let { it > 15_000 && duration != null && duration < it * .8 } == true || "/p_0_" in url) continue
+            val explicitFull = row.optInt("is_full_audio", response.optInt("is_full_audio", -1)) == 1 ||
+                row.opt("is_full_audio") == true
+            if (requireAuthorized && !explicitFull && (duration == null || track.durationMs == null || track.durationMs <= 15_000)) continue
+            if (requireAuthorized && count == null && format !in setOf("flac", "wav")) continue
+            val actual = if (count != null || format in setOf("flac", "wav")) {
+                kugouAnonymousActualTier(count, format).let { if (it.ordinal > candidate.actualTier.ordinal) candidate.actualTier else it }
+            } else candidate.actualTier
             if (candidate != quality.kugouQuality()) {
                 Log.i(TAG, "Playback quality fallback: hash=$hash requested=${quality.name} actual=${candidate.actualTier}")
             }
@@ -260,8 +284,9 @@ class KugouApiClient(
             return PlaybackResolution.Playable(
                 url = secureUrl(url),
                 requestedQuality = quality,
-                actualQuality = candidate.actualTier,
-                format = formatFromUrl(url),
+                actualQuality = actual,
+                bitrate = count,
+                format = format,
                 requestHeaders = mapOf(
                     "User-Agent" to KugouRequestClient.UserAgent,
                     "Referer" to "https://www.kugou.com/",
@@ -271,6 +296,7 @@ class KugouApiClient(
                 ),
             )
         }
+        if (requireAuthorized) return PlaybackResolution.Unavailable(lastError?.message)
         val legacyUrl = runCatching {
             resolveLegacyPlaybackUrl(metadata, session)
         }.onFailure { error ->
@@ -349,6 +375,11 @@ class KugouApiClient(
             bestQuality = quality?.tier,
             bestBitrate = quality?.bitrate,
         )
+    }
+
+    private fun firstResponseBitrate(row: JSONObject): Int? {
+        val value = row.optLong("bitRate", row.optLong("bitrate", 0)).let { if (it in 1..9999) it * 1000 else it }
+        return value.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt()
     }
 
     private fun findPlaybackUrl(value: Any?): String? = when (value) {

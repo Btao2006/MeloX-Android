@@ -8,7 +8,7 @@ import android.content.Context
 import android.content.res.Configuration
 import com.lladlam.melox.core.diagnostics.MeloXCrashStore
 import com.lladlam.melox.core.network.MeloXHttpClient
-import com.lladlam.melox.core.audio.MusicQualityPreferences
+import com.lladlam.melox.core.audio.MeloXNetworkQualityPolicy
 import com.lladlam.melox.core.audio.MusicQualityRuntime
 import com.lladlam.melox.core.diagnostics.MeloXCrashRecorder
 import com.lladlam.melox.ui.animation.MeloXSystemScale
@@ -27,7 +27,7 @@ class MeloXApplication : Application() {
         //    它随小米超级岛那批（b67a94c）一起改，与本地播放器 UI 冲突太大，单独摘会
         //    缺方法定义。需要小米适配时再连同 b67a94c 一起合。
         MeloXCrashStore.install(this)
-        MusicQualityRuntime.selected = MusicQualityPreferences.read(this)
+        MusicQualityRuntime.selected = MeloXNetworkQualityPolicy.effectiveQuality(this)
         MeloXHttpClient.initialize(this)
         // ★ 网易云设备档案：全 App 唯一、持久、自洽的客户端指纹。
         //   修复前各网络客户端各自 randomHex(26) 生成 deviceId，每次启动全部重随机
@@ -35,7 +35,7 @@ class MeloXApplication : Application() {
         com.lladlam.melox.core.network.NeteaseDeviceIdentity.install(this)
         // ★ 收藏写库：所有写「喜欢」的入口统一走 NeteaseFavoriteSync。
         //   ① 应用级协程，界面怎么切都不会取消写入；
-        //   ② 失败落盘待补写队列，下次启动/回前台驱动一次补写；
+        //   ② 仅未发送的操作可以补写，发送结果不明时等待整库确认；
         //   ③ like 成功后同步写「我喜欢的音乐」的 trackIds，官方 App 立刻可见。
         com.lladlam.melox.core.network.NeteaseFavoriteOutbox.install(this)
         com.lladlam.melox.core.network.NeteaseFavoriteOutboxDriver.start(this)
@@ -50,8 +50,9 @@ class MeloXApplication : Application() {
                 )
                 .build()
             coil3.ImageLoader.Builder(context).components {
-                add(com.lladlam.melox.core.plugin.PluginArtworkFetcher.Guard(context))
+                add(com.lladlam.melox.core.network.MeloXArtworkThumbnailInterceptor)
                 add(com.lladlam.melox.core.provider.kuwo.KuwoArtworkInterceptor)
+                add(com.lladlam.melox.core.plugin.PluginArtworkFetcher.Guard(context))
                 add(com.lladlam.melox.core.plugin.PluginArtworkFetcher.Factory(context))
                 add(
                     coil3.network.okhttp.OkHttpNetworkFetcherFactory(

@@ -160,12 +160,10 @@ fun MeloXGlassActionSheet(
     MeloXGlassSheet(visible = visible, onDismiss = onDismiss) {
         Text(title, modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp), style = MeloXTypography.title2.inheritAmbientFamily())
         actions.forEach { action ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button) { onDismiss(); action.onClick() }
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            MeloXGlassButton(
+                onClick = { onDismiss(); action.onClick() },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                style = if (action.destructive) MeloXGlassButtonStyle.Destructive else MeloXGlassButtonStyle.Bordered,
             ) {
                 MeloXSymbolIcon(action.symbol, Modifier.size(23.dp), if (action.destructive) MeloXSystemColors.Red else MaterialTheme.colorScheme.onSurface)
                 Text(action.title, modifier = Modifier.padding(start = 12.dp), color = if (action.destructive) MeloXSystemColors.Red else MaterialTheme.colorScheme.onSurface)

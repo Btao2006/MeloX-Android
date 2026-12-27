@@ -3,7 +3,9 @@ package com.lladlam.melox.ui.theme
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.os.Build
+import androidx.compose.ui.platform.LocalConfiguration
 import com.lladlam.melox.ui.glass.MeloXGlasmioPageBackdropHost
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.Image
@@ -18,6 +20,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -197,7 +200,23 @@ fun MeloXTheme(
             }
         }
     }
-    CompositionLocalProvider(LocalMeloXFontFamily provides fontFamily) {
+    // 🔴🔴🔴 2026-11-26 02:2x（对齐 meilox — 研究实证的根修）：
+    //   melox **从未在根部 provide `LocalGlassColors`**（全项目仅 7 处局部 provide，
+    //   见 SettingsScreen / SongActionsOverlay / OfficialChrome / GlasmioGlass /
+    //   PlaybackTitleMenu / QuickMenu / MeiloxMiniPlayer）。
+    //   而 glasmio 库该 local 的默认值恰是**浅色**：
+    //     `isDark=false, container=Color.White, content=Color.Black, groupedBackground=0xFFF2F2F7`
+    //   ⇒ 任何没落在那 7 个局部作用域内的玻璃消费者（**迷你栏玻璃、PlayerTransitionGlass**）
+    //     永远按浅色渲染 ⇒ 用户实测「底栏会随主题切深色、迷你栏不会」。
+    //
+    //   对应 meilox 的做法：`MainActivity.kt:629-632 / 653-662`
+    //     `LocalGlassColors provides defaultGlassColors(effectiveDark, primary)`
+    //   ⇒ 这里在主题根上同步，`darkTheme` 一变全 App 玻璃跟着切。
+    CompositionLocalProvider(
+        LocalMeloXFontFamily provides fontFamily,
+        io.github.neoruaa.glasmio.core.LocalGlassColors provides
+            io.github.neoruaa.glasmio.core.defaultGlassColors(darkTheme, baseScheme.primary),
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = MeloXTypography.copyWithFamily(fontFamily),
@@ -257,3 +276,52 @@ private fun Typography.copyWithFamily(family: FontFamily): Typography = Typograp
 @Composable
 fun isMeloXDarkTheme(): Boolean =
     MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+/**
+ * **App 主题**的深浅（设置里的 浅色 / 深色 / 跟随系统），与当前页面套的那层 scheme 无关。
+ *
+ * 🔴 2026-12-16（用户：「统一一下那些返回键和相关图标的颜色，浅色模式是黑色，深色模式是浅色」）：
+ *   歌单 / 专辑 / 艺人详情页会在页面内按**封面取色**再套一层 `MeloXTheme`
+ *   （`palette.prefersDarkAppearance`）⇒ 浅色主题 + 深封面时，页面里的
+ *   `MaterialTheme.colorScheme.onSurface` / [isMeloXDarkTheme] 都已经是「深」，
+ *   返回键与相关图标永远是白的 —— 用户报的正是这个。
+ *   顶栏图标要用**App 级**判据，不能用页面级 scheme。
+ *   ⚠ 与 `Activity.prepareMeloXPageWindow` 同一口径（ThemeMode 覆盖 + 系统 uiMode）。
+ */
+@Composable
+fun meloXAppAppearanceIsDark(): Boolean {
+    val systemDark = (LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+        Configuration.UI_MODE_NIGHT_YES
+    return when (MeloXSettingsRuntime.themeMode) {
+        MeloXThemeMode.Dark -> true
+        MeloXThemeMode.Light -> false
+        MeloXThemeMode.System -> systemDark
+    }
+}
+
+/**
+ * 让状态栏图标跟随**页面**深浅，而不是系统主题。
+ *
+ * 🔴 2026-12-14（用户：「按钮里的图标颜色要统一好，分深浅色模式，不要同时出现黑和白」）：
+ *   根部的 [MeloXTheme] 只在 `darkTheme` 变化时设一次 `isAppearanceLightStatusBars`
+ *   （跟**系统主题**）。但详情页（歌单 / 专辑 / 艺人）的底色来自封面取色，跟系统主题
+ *   是两件独立的事 —— 浅色主题 + 深色封面时，顶栏已经是深色、圆钮已经转白，状态栏
+ *   却还是黑图标 ⇒ 一条深色带上「黑（状态栏）+ 白（圆钮）」并存，时间/电量基本看不清。
+ *
+ * 用法：在详情页根部调一次，传页面自己的深浅。离开页面时**自动还原**成进入前的值，
+ * 所以不会把白图标带回家首页。
+ *
+ * @param prefersDarkAppearance 深色页面 ⇒ 状态栏图标转白。
+ */
+@Composable
+fun MeloXPageStatusBarIcons(prefersDarkAppearance: Boolean) {
+    val view = LocalView.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val window = remember(context) { context.findActivity()?.window } ?: return
+    DisposableEffect(window, view, prefersDarkAppearance) {
+        val controller = WindowCompat.getInsetsController(window, view)
+        val previous = controller.isAppearanceLightStatusBars
+        controller.isAppearanceLightStatusBars = !prefersDarkAppearance
+        onDispose { controller.isAppearanceLightStatusBars = previous }
+    }
+}

@@ -1,5 +1,8 @@
 package com.lladlam.melox.core.provider.spotify
 
+import com.lladlam.melox.core.music.provider.FavoriteImportRead
+import com.lladlam.melox.core.music.provider.readFavoriteLease
+import com.lladlam.melox.core.plugin.PluginCapability
 import android.content.Context
 import com.lladlam.melox.core.music.model.*
 import com.lladlam.melox.core.music.provider.MeloXMusicProviders
@@ -14,9 +17,13 @@ import kotlinx.coroutines.withContext
 internal object LegacySpotifySearch {
     const val DIGEST = "ff6fff0f43116d5809b1f4c582c401bc8cdfc754519ebe864f24ab5676e38c28"
     const val CATALOG_DIGEST = "a3cbf2a2c1d290a2781f0069b9b8cd52abd11be347a020288ff341ae09f0b44b"
+    const val RELEASE_020 = "6cedd037a17f47cfce47a357384097d62b65b886d89e97189f7367c303babbb4"
+    val reviewed = com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.approved(MusicSource.Spotify)
+    val catalogArchives = setOf(CATALOG_DIGEST, RELEASE_020) + reviewed
     private val spotifyId = Regex("[A-Za-z0-9]{22}")
-    val binding = Binding(MusicSource.Spotify, "org.melox.spotify", spotifyId, setOf(DIGEST, CATALOG_DIGEST), "legacy_song_search")
-    val catalog = Binding(MusicSource.Spotify, "org.melox.spotify", spotifyId, setOf(CATALOG_DIGEST), "legacy_catalog_search")
+    private val searchArchives = catalogArchives + com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.catalogReads(MusicSource.Spotify)
+    val binding = Binding(MusicSource.Spotify, "org.melox.spotify", spotifyId, searchArchives + DIGEST, "legacy_song_search")
+    val catalog = Binding(MusicSource.Spotify, "org.melox.spotify", spotifyId, searchArchives, "legacy_catalog_search")
 
     suspend fun search(context: Context, query: String, page: Int, size: Int): MusicPage<MusicTrack>? =
         searchPage(context, binding, MusicCapability.Search, query, page, size,
@@ -57,15 +64,20 @@ internal object LegacySpotifySearch {
         route.initialize(context)
         if (!route.enabled.value) return null
         return try {
-            val legacy = SpotifySessionStore.read(context)
-            if (!legacy.isLoggedIn || legacy.accountId.isBlank()) return null
-            val registry = MeloXMusicProviders.create(context)
+            val initial = SpotifySessionStore.read(context)
+            if (!initial.isLoggedIn || initial.accountId.isBlank()) return null
+            val registry = MeloXMusicProviders.pluginsOnly
             val plugin = registry[route.source] as? PluginMusicProvider ?: return null
             if (!route.approved(plugin.archiveDigest) || !plugin.supports(capability) ||
                 !plugin.supports(MusicCapability.Library)) return null
             val vault = PluginAccountVault(context, route.source)
             val stamp = vault.sessionStamp() ?: return null
             if (stamp.substringBefore('\n').isBlank()) return null
+            vault.prepareLinkedAccount(plugin.archiveDigest, plugin.manifest.authentication) {
+                route.approved(plugin.archiveDigest) && registry[route.source] === plugin && vault.sessionStamp() == stamp
+            }
+            val legacy = SpotifySessionStore.read(context)
+            check(legacy.accountId == initial.accountId && legacy.isLoggedIn)
             fun current() = route.approved(plugin.archiveDigest) && registry[route.source] === plugin &&
                 vault.sessionStamp() == stamp && SpotifySessionStore.read(context) == legacy
             if (plugin.accountSummary(::current)?.id != legacy.accountId || !current()) return null
@@ -74,6 +86,29 @@ internal object LegacySpotifySearch {
             throw cancelled
         } catch (_: Exception) {
             null
+        }
+    }
+
+    internal suspend fun favoriteImport(context: Context): FavoriteImportRead {
+        val route = LegacySpotifyLibrary.favoriteImport
+        route.initialize(context)
+        if (!route.enabled.value) return FavoriteImportRead.NotSelected
+        val registry = MeloXMusicProviders.pluginsOnly
+        val plugin = registry[route.source] as? PluginMusicProvider
+            ?: return FavoriteImportRead.Failed("已选收藏插件不可用")
+        if (!route.approved(plugin.archiveDigest) || PluginCapability.FavoriteTracksRead !in plugin.manifest.capabilities ||
+            !plugin.supports(MusicCapability.Library)) return FavoriteImportRead.Failed("收藏插件未验收或不支持收藏读取")
+        val legacy = SpotifySessionStore.read(context)
+        val vault = PluginAccountVault(context, route.source)
+        val stamp = vault.sessionStamp()
+        if (!legacy.isLoggedIn || legacy.accountId.isBlank() || stamp.isNullOrBlank() || stamp.substringBefore('\n').isBlank())
+            return FavoriteImportRead.Failed("收藏插件未关联当前账号")
+        fun current() = route.approved(plugin.archiveDigest) && registry[route.source] === plugin &&
+            vault.sessionStamp() == stamp && SpotifySessionStore.read(context) == legacy
+        return readFavoriteLease(::current) {
+            vault.prepareLinkedAccount(plugin.archiveDigest, plugin.manifest.authentication, ::current)
+            check(current() && plugin.accountSummary(::current)?.id == legacy.accountId && current())
+            plugin.favoriteTrackSnapshot(::current).map(::legacyTrack)
         }
     }
 

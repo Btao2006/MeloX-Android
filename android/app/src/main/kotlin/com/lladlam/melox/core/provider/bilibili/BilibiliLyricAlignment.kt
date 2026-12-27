@@ -2,6 +2,7 @@ package com.lladlam.melox.core.provider.bilibili
 
 import com.lladlam.melox.core.lyrics.LyricTimingKind
 import com.lladlam.melox.core.lyrics.LyricsDocument
+import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.music.model.MusicTrack
 import kotlin.math.abs
 import kotlin.math.max
@@ -151,7 +152,7 @@ object BilibiliLyricAlignment {
 
     fun selectReplacement(
         candidates: List<MusicTrack>,
-        originalIdentity: String,
+        originalIdentity: MusicResourceId,
         title: String,
         artist: String?,
         consensusDurationMs: Long,
@@ -160,7 +161,8 @@ object BilibiliLyricAlignment {
         val artistKey = normalize(artist.orEmpty())
         if (titleKey.isBlank()) return null
         return candidates.asSequence()
-            .filter { it.id.value != originalIdentity }
+            .filter { it.id.sourceId == originalIdentity.sourceId && it.id != originalIdentity }
+            .filter { parseBilibiliMediaIdentity(it.id.value) != null }
             .filterNot { UnsafeReplacement.containsMatchIn(it.title) }
             .mapNotNull { track ->
                 val duration = track.durationMs ?: return@mapNotNull null
@@ -208,5 +210,5 @@ object BilibiliLyricAlignment {
             }
         }
     }
-    internal fun normalize(value: String): String = value.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+    internal fun normalize(value: String): String = com.lladlam.melox.core.lyrics.lyricCatalogTextKey(value)
 }

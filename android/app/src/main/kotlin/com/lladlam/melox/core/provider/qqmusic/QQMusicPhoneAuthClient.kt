@@ -1,6 +1,9 @@
 package com.lladlam.melox.core.provider.qqmusic
 
 import com.lladlam.melox.core.network.MeloXHttpClient
+import com.lladlam.melox.core.network.RetryInterceptor
+import com.lladlam.melox.core.network.singleDispatch
+import com.lladlam.melox.core.network.singleUse
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,6 +26,7 @@ class QQMusicSecurityChallengeException(
 class QQMusicPhoneAuthClient(
     private val httpClient: OkHttpClient = MeloXHttpClient.shared,
 ) {
+    private val writes = httpClient.singleDispatch()
     private var requestCookie = ""
 
     suspend fun sendCode(countryCode: String, phone: String) = withContext(Dispatchers.IO) {
@@ -53,9 +57,10 @@ class QQMusicPhoneAuthClient(
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .apply { if (requestCookie.isNotBlank()) header("Cookie", requestCookie) }
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header(RetryInterceptor.NO_RETRY_HEADER, "true")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()).singleUse())
             .build()
-        return httpClient.newCall(request).execute().use { response ->
+        return writes.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("QQ音乐请求失败：HTTP ${response.code}")
             val bodyText = response.body.string()
             val body = runCatching { JSONObject(bodyText) }

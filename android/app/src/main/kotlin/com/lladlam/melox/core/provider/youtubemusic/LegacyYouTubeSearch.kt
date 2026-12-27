@@ -33,7 +33,7 @@ internal class LegacyYouTubeSearch(private val context: Context) {
                     throw IOException("YouTube Music 搜索分页已失效，请从第一页重新搜索", cause)
                 fun approved(): PluginMusicProvider? {
                     if (!binding.enabled.value || YouTubeSessionStore.read(context).isLoggedIn) return null
-                    return (MeloXMusicProviders.create(context)[binding.source] as? PluginMusicProvider)?.takeIf {
+                    return (MeloXMusicProviders.pluginsOnly[binding.source] as? PluginMusicProvider)?.takeIf {
                         binding.approved(it.archiveDigest) && it.supports(MusicCapability.Search)
                     }
                 }
@@ -79,24 +79,8 @@ internal class LegacyYouTubeSearch(private val context: Context) {
     companion object {
         const val DIGEST = "f87e2b904c08389f3ff0f8fa9b8ad4e0493de088c82e903979eaa418c7403b92"
         val binding = Binding(MusicSource.YouTubeMusic, "org.melox.youtube-music", Regex("[A-Za-z0-9_-]{11}"),
-            setOf(DIGEST), "legacy_guest_search")
-        private val browseId = Regex("[A-Za-z0-9_-]{1,160}")
-
-        internal fun legacyTrack(track: MusicTrack): MusicTrack {
-            require(track.id.sourceId == binding.source && binding.accepts(track.id.value))
-            fun map(id: MusicResourceId): MusicResourceId {
-                require(id.sourceId == binding.source && browseId.matches(id.value))
-                return MusicResourceId(binding.legacy, id.value)
-            }
-            return track.copy(
-                id = map(track.id),
-                artists = track.artists.map { it.copy(id = it.id?.let(::map)) },
-                album = track.album?.let { it.copy(id = it.id?.let(::map)) },
-                availability = TrackAvailability.Playable,
-                providerMetadata = ProviderTrackMetadata.YouTube(videoId = track.id.value),
-                bestQuality = AudioQualityTier.High,
-                bestBitrate = 256_000,
-            )
-        }
+            setOf(DIGEST) + com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.catalogReads(MusicSource.YouTubeMusic), "legacy_guest_search")
+        internal fun legacyTrack(track: MusicTrack): MusicTrack =
+            legacyYouTubeCatalogTrack(track, binding.source, binding::accepts)
     }
 }

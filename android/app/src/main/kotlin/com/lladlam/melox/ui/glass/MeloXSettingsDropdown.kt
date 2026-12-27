@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.lerp as lerpDp
@@ -165,6 +167,7 @@ private fun <T> MeloXPopupSelector(
     ) { openMenu ->
         Row(
             Modifier
+                .widthIn(max = 168.dp)
                 .clickable(
                     enabled = enabled,
                     interactionSource = null,
@@ -177,6 +180,8 @@ private fun <T> MeloXPopupSelector(
         ) {
             Text(
                 value,
+                modifier = Modifier.weight(1f, fill = false),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
                 style = MeloXTypography.body.inheritAmbientFamily(),
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
             )
@@ -193,7 +198,9 @@ private fun <T> MeloXPopupSelector(
     }
 }
 
-/** Direct port of Mei's stable overshoot shell + inner glass morph. */
+/** Direct port of Mei's stable overshoot shell + inner glass morph.
+ *  2026-11-12：开放给播放页 ⋯ 菜单复用（同一套 glasmio 展开动画），
+ *  并允许覆盖菜单宽/高（播放页 264dp + 0.50 屏上限 + 溢出滚动）。 */
 @Composable
 internal fun MeloXPopupGlassMenu(
     backdrop: Backdrop?,
@@ -203,6 +210,10 @@ internal fun MeloXPopupGlassMenu(
     opensAbove: Boolean,
     collapsedSize: IntSize,
     itemCount: Int,
+    menuWidth: Dp = 238.dp,
+    menuHeightOverride: Dp? = null,
+    /** true ⇒ 圆角随进度从「全圆/胶囊」收敛到 34dp（demo Menus 页 Pop-up Button 的液体形变）。 */
+    morphShape: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -224,13 +235,20 @@ internal fun MeloXPopupGlassMenu(
         .finiteOrZero()
     val collapsedWidth = with(density) { collapsedSize.width.toDp() }
     val collapsedHeight = with(density) { collapsedSize.height.toDp() }
-    val menuWidth = 238.dp
-    // Keep every option reachable on landscape/split-screen/small windows.
-    // The cap matches positioning; the content scrolls instead of clipping.
-    val menuHeight = meloXSettingsMenuHeight(itemCount)
+val menuHeight = menuHeightOverride ?: meloXSettingsMenuHeight(itemCount)
     val width = lerpDp(collapsedWidth, menuWidth, geometryProgress)
     val height = lerpDp(collapsedHeight, menuHeight, geometryProgress)
-    val shape = ContinuousRoundedRectangle(34.dp)
+    // 🔴 2026-11-12：demo Menus 页 Pop-up Button 的真值 —— 展开起点是贴着按钮的
+    //   白色小圆/胶囊，随进度把圆角从「短边一半（全圆）」收敛到 34dp 圆角矩形，
+    //   同时 blur 10dp→0 把内容从一团模糊聚焦成清晰菜单。
+    val shape = if (morphShape) {
+        val minSide = if (width < height) width else height
+        ContinuousRoundedRectangle(
+            lerpDp(minSide / 2f, 34.dp, visualProgress),
+        )
+    } else {
+        ContinuousRoundedRectangle(34.dp)
+    }
     val surface = MaterialTheme.colorScheme.surface
 
     Box(

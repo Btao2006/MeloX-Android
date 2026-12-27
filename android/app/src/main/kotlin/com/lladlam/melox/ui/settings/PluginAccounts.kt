@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import com.lladlam.melox.core.plugin.PluginAccountVault
 import com.lladlam.melox.core.plugin.PluginErrors
 import com.lladlam.melox.core.plugin.PluginHttpBroker
-import com.lladlam.melox.core.plugin.PluginManifest
 import com.lladlam.melox.core.plugin.PluginManager
 import com.lladlam.melox.core.plugin.PluginOAuth
 import com.lladlam.melox.core.plugin.PluginStorage
@@ -44,18 +43,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun PluginAccounts(manifest: PluginManifest, manager: PluginManager) {
-    key(manifest.sourceId, manifest.authentication) { PluginAccountContent(manifest, manager) }
+internal fun PluginAccounts(expected: PluginManager.State, manager: PluginManager) {
+    key(expected.manifest.sourceId, expected.manifest.authentication) { PluginAccountContent(expected, manager) }
 }
 
 @Composable
-private fun PluginAccountContent(manifest: PluginManifest, manager: PluginManager) {
+private fun PluginAccountContent(expected: PluginManager.State, manager: PluginManager) {
+    val manifest = expected.manifest
     if (manifest.authentication?.type !in setOf("apiToken", "oauth2Pkce", "session")) return
     val authentication = requireNotNull(manifest.authentication)
     val context = LocalContext.current
     val vault = remember(manifest.sourceId) { PluginAccountVault(context, manifest.sourceId) }
     val scope = rememberCoroutineScope()
-    val registry = remember(context) { com.lladlam.melox.core.music.provider.MeloXMusicProviders.create(context) }
+    val registry = remember(context) { com.lladlam.melox.core.music.provider.MeloXMusicProviders.pluginsOnly }
     val generation by registry.changes.collectAsState()
     val oauthStatus by PluginOAuth.status.collectAsState()
     var accounts by remember { mutableStateOf(emptyList<PluginAccountVault.Account>()) }
@@ -78,7 +78,7 @@ private fun PluginAccountContent(manifest: PluginManifest, manager: PluginManage
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    manager.changeAccount(manifest.sourceId, manifest, block)
+                    manager.changeAccount(expected, block)
                 }
                 revision++
             } catch (cancelled: CancellationException) {
@@ -101,9 +101,9 @@ private fun PluginAccountContent(manifest: PluginManifest, manager: PluginManage
             try {
                 if (replace) {
                     val previous = withContext(Dispatchers.IO) { vault.lease() ?: error("LOGIN_REQUIRED") }
-                    PluginOAuth.beginReplacement(context, manifest, previous)
+                    PluginOAuth.beginReplacement(context, expected, previous)
                 } else {
-                    PluginOAuth.begin(context, manifest, label)
+                    PluginOAuth.begin(context, expected, label)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -210,6 +210,24 @@ private fun PluginAccountContent(manifest: PluginManifest, manager: PluginManage
                 placeholder = "账号名称",
                 enabled = !busy,
             )
+            val state by manager.plugins.collectAsState()
+            val installed = state[manifest.sourceId]
+            val approved = installed?.takeIf { it.status == PluginManager.Status.Enabled && it.manifest == manifest }
+                ?.let { com.lladlam.melox.core.plugin.LegacyAccountLink.linkTarget(manifest.sourceId, it.archiveSha256, authentication) }
+            if (approved != null && installed != null) {
+                Text("仅授权此插件通过宿主向 ${authentication.domains.joinToString()} 发送当前账号的登录凭据。插件不保存凭据副本，退出原账号后关联失效。更换插件包后需要重新关联，原账号仍保留。")
+                MeloXGlassButton(
+                    onClick = {
+                        action {
+                            check(manager.plugins.value[manifest.sourceId] == installed) { "插件已切换，请刷新" }
+                            vault.linkLegacy(installed.archiveSha256, authentication)
+                        }
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MeloXGlassButtonStyle.Bordered,
+                ) { Text("关联当前${approved.displayName}账号并使用") }
+            }
             when (authentication.type) {
                 "apiToken" -> {
                     MeloXGlassTextField(
@@ -309,7 +327,7 @@ private fun PluginAccountContent(manifest: PluginManifest, manager: PluginManage
                             onClick = {
                                 action {
                                     val lease = vault.lease() ?: error("LOGIN_REQUIRED")
-                                    PluginHttpBroker(manifest, lease) { vault.sessionStamp() == lease.selectionStamp }.use { broker ->
+                                    PluginHttpBroker(manifest, lease, use = com.lladlam.melox.core.plugin.PluginBrokerUse.OAuthRefresh) { vault.sessionStamp() == lease.selectionStamp }.use { broker ->
                                         vault.replaceTokens(lease, PluginOAuth.refresh(manifest, lease, broker))
                                     }
                                 }

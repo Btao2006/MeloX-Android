@@ -2,14 +2,20 @@ package com.lladlam.melox.core.update
 
 import android.content.Context
 import android.os.Build
+import com.lladlam.melox.core.MeloXVersion
 import com.lladlam.melox.core.network.MeloXGitHubRouting
 import com.lladlam.melox.core.network.MeloXHttpClient
+import com.lladlam.melox.core.network.RetryInterceptor
+import com.lladlam.melox.core.network.readBoundedBytes
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 data class MeloXReleaseAsset(
@@ -30,10 +36,10 @@ data class MeloXRelease(
     val publishedAt: String,
     /** Release tag explicitly marks a security fix (`*-security`). */
     val securityCritical: Boolean = false,
-    /** Declared APK digest; only the mirror manifest provides it today. */
+    /** Declared digest when the release source provides one. */
     val apkSha256: String? = null,
     val apkBytes: Long = 0L,
-    /** Per-ABI entries from the mirror manifest (empty for GitHub API releases). */
+    /** Downloadable APK entries reported by the selected release source. */
     val assets: List<MeloXReleaseAsset> = emptyList(),
 )
 
@@ -53,9 +59,16 @@ class MeloXUpdateClient(
     private val routing = routing ?: context?.let { MeloXGitHubRouting(it, httpClient) }
 
     suspend fun latestStableRelease(forceSourceBenchmark: Boolean = false): MeloXRelease = withContext(Dispatchers.IO) {
-        // ★ 先问自家清单（一次小请求，国内可用）：mdl.lladlam.top/app/update.json。
-        //   只有它不可用/格式不合法时才退回 GitHub API 与镜像链路。
-        runCatching { fetchMirrorManifest() }.getOrNull()?.let { return@withContext it }
+        // Only the manifest goes through LightCDN; APK URLs remain independent.
+        val cdn = tryMirrorManifest(CdnManifestUrl, forceSourceBenchmark)
+        if (!forceSourceBenchmark && cdn != null && isNewerThanInstalled(cdn.version)) {
+            return@withContext cdn
+        }
+        // A valid but old CDN cache entry must not hide a newer mirror revision.
+        // Manual checks compare both mirrors even if the CDN already offers an update.
+        val mirror = tryMirrorManifest(MirrorManifestUrl, forceSourceBenchmark)
+        if (mirror != null && (cdn == null || !isNewer(cdn.version, mirror.version))) return@withContext mirror
+        if (cdn != null) return@withContext cdn
 
         val router = requireNotNull(routing) { "Context is required for update requests" }
         var lastError: Throwable? = null
@@ -165,29 +178,52 @@ class MeloXUpdateClient(
         router.routedUrl(source, DevBuildPageUrl)
     }
 
-    /** 自家 R2 清单：体积小、不经过 GitHub，国内首次命中通常 200–600ms。 */
-    private suspend fun fetchMirrorManifest(): MeloXRelease = withContext(Dispatchers.IO) {
+    private fun tryMirrorManifest(url: String, revalidate: Boolean): MeloXRelease? =
+        try {
+            fetchMirrorManifest(url, revalidate)
+        } catch (_: IOException) {
+            null
+        } catch (_: JSONException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+
+    /** Small manifest fetch; only the CDN uses the compressed-cache-isolated variant. */
+    private fun fetchMirrorManifest(url: String, revalidate: Boolean): MeloXRelease {
+        val isCdn = url == CdnManifestUrl
         val request = Request.Builder()
-            .url(MirrorManifestUrl)
+            .url(url)
             .header("Accept", "application/json")
             .header("User-Agent", "MeloX-Android")
+            .header(RetryInterceptor.NO_RETRY_HEADER, "true")
+            .cacheControl(if (revalidate) CacheControl.FORCE_NETWORK else ManifestCacheControl)
+            .apply { if (isCdn) header("Accept-Encoding", "identity") }
             .build()
-        val client = MeloXHttpClient.shared.newBuilder()
-            .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        val client = httpClient.newBuilder()
+            .followSslRedirects(false)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(if (isCdn) 3 else 8, TimeUnit.SECONDS)
             .build()
-        client.newCall(request).execute().use { response ->
+        return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("mirror HTTP ${response.code}")
-            parseManifest(response.body.string())
+            val encoding = response.header("Content-Encoding")
+            if (encoding != null && !encoding.equals("identity", ignoreCase = true)) {
+                throw IOException("Unsupported manifest Content-Encoding: $encoding")
+            }
+            val body = response.body.byteStream().readBoundedBytes(MaxMirrorManifestBytes)
+            // Some edges have returned compressed bytes without Content-Encoding. Do not treat
+            // an HTTP 200 as success unless the entire body parses as a supported manifest.
+            parseManifest(body.toString(Charsets.UTF_8).removePrefix("\uFEFF"))
         }
     }
 
-    internal fun parseManifest(body: String): MeloXRelease {
+    internal fun parseManifest(body: String, supportedAbis: List<String> = Build.SUPPORTED_ABIS.orEmpty().toList()): MeloXRelease {
         val value = JSONObject(body)
         val version = value.getString("version").trim()
         val pageUrl = value.getString("pageUrl").trim()
-        require(version.isNotBlank() && pageUrl.startsWith("https://github.com/MeloX-Third/MeloX-Android/releases/")) {
+        require(versionParts(version) != null && pageUrl.startsWith("https://github.com/MeloX-Third/MeloX-Android/releases/")) {
             "更新清单格式错误"
         }
 
@@ -202,7 +238,7 @@ class MeloXUpdateClient(
                 if (name.isBlank() || !trusted(url)) continue
                 add(
                     MeloXReleaseAsset(
-                        abi = item.optString("abi").trim(),
+                        abi = item.optString("abi").trim().ifBlank { apkAbi(name) },
                         name = name,
                         url = url,
                         sha256 = item.optString("sha256").trim(),
@@ -212,38 +248,37 @@ class MeloXUpdateClient(
             }
         }
 
-        // 按本机 ABI 选包：arm64 设备优先 arm64，32 位设备才拿 v7a。
-        // （旧逻辑从 GitHub assets 里盲取第一个 .apk，v7a 机器可能拿到 arm64 包。）
-        val preferred = run {
-            val supported = Build.SUPPORTED_ABIS.orEmpty()
-            val wanted = when {
-                supported.any { it == "arm64-v8a" } -> "arm64-v8a"
-                supported.any { it == "armeabi-v7a" || it == "armeabi" } -> "armeabi-v7a"
-                else -> null
-            }
-            assets.firstOrNull { it.abi == wanted } ?: assets.firstOrNull()
-        }
-
+        val preferred = selectApk(assets, supportedAbis)
         val declaredUrl = value.optString("apkUrl").trim().takeIf(String::isNotBlank)
         require(declaredUrl == null || trusted(declaredUrl)) { "更新下载地址不受信任" }
+        // Only use the legacy top-level APK when the manifest has no asset list.
+        // Otherwise a default arm64 URL can bypass an explicit ABI mismatch.
+        val legacy = declaredUrl?.takeIf { assets.isEmpty() }?.let { url ->
+            val name = value.optString("apkName").trim().ifBlank { url.substringAfterLast('/') }
+            selectApk(
+                listOf(MeloXReleaseAsset(apkAbi(name), name, url, value.optString("apkSha256").trim(),
+                    value.optLong("apkBytes", 0L))),
+                supportedAbis,
+            )
+        }
+        val selected = preferred ?: legacy
 
         return MeloXRelease(
             version = version,
             name = value.optString("name").ifBlank { version },
             notes = value.optString("notes"),
             pageUrl = pageUrl,
-            apkUrl = preferred?.url ?: declaredUrl,
-            apkName = preferred?.name ?: value.optString("apkName").trim().takeIf(String::isNotBlank),
+            apkUrl = selected?.url,
+            apkName = selected?.name,
             publishedAt = value.optString("publishedAt"),
             securityCritical = value.optBoolean("securityCritical", false) || isSecurityTag(version),
-            apkSha256 = preferred?.sha256?.takeIf { it.isNotBlank() }
-                ?: value.optString("apkSha256").trim().takeIf(String::isNotBlank),
-            apkBytes = preferred?.bytes?.takeIf { it > 0L } ?: value.optLong("apkBytes", 0L),
+            apkSha256 = selected?.sha256?.takeIf(String::isNotBlank),
+            apkBytes = selected?.bytes ?: 0L,
             assets = assets,
         )
     }
 
-    internal fun parseReleases(body: String): MeloXRelease? {
+    internal fun parseReleases(body: String, supportedAbis: List<String> = Build.SUPPORTED_ABIS.orEmpty().toList()): MeloXRelease? {
         val releases = JSONArray(body)
         return (0 until releases.length())
             .asSequence()
@@ -254,21 +289,34 @@ class MeloXUpdateClient(
                 val parts = versionParts(tag) ?: return@mapNotNull null
                 val pageUrl = value.optString("html_url").trim()
                 if (!pageUrl.startsWith(ReleasePagePrefix)) return@mapNotNull null
-                val asset = value.optJSONArray("assets")?.let { assets ->
-                    (0 until assets.length()).asSequence()
-                        .mapNotNull(assets::optJSONObject)
-                        .firstOrNull { it.optString("name").endsWith(".apk", ignoreCase = true) }
-                }
-                val apkUrl = asset?.optString("browser_download_url")?.trim()?.takeIf {
-                    it.startsWith(ReleaseDownloadPrefix)
-                }
+                val assets = value.optJSONArray("assets")?.let { array ->
+                    (0 until array.length()).mapNotNull assetLoop@ { index ->
+                        val asset = array.optJSONObject(index) ?: return@assetLoop null
+                        val name = asset.optString("name").trim()
+                        val url = asset.optString("browser_download_url").trim()
+                        if (!name.endsWith(".apk", ignoreCase = true) || !url.startsWith(ReleaseDownloadPrefix)) {
+                            return@assetLoop null
+                        }
+                        MeloXReleaseAsset(
+                            abi = apkAbi(name),
+                            name = name,
+                            url = url,
+                            sha256 = asset.optString("digest").removePrefix("sha256:"),
+                            bytes = asset.optLong("size", 0L),
+                        )
+                    }
+                }.orEmpty()
+                val selected = selectApk(assets, supportedAbis)
                 parts to MeloXRelease(
                     version = tag,
                     name = value.optString("name").ifBlank { tag },
                     notes = value.optString("body"),
                     pageUrl = pageUrl,
-                    apkUrl = apkUrl,
-                    apkName = asset?.optString("name")?.trim()?.takeIf(String::isNotBlank),
+                    apkUrl = selected?.url,
+                    apkName = selected?.name,
+                    apkSha256 = selected?.sha256?.takeIf(String::isNotBlank),
+                    apkBytes = selected?.bytes ?: 0L,
+                    assets = assets,
                     publishedAt = value.optString("published_at"),
                     securityCritical = isSecurityTag(tag),
                 )
@@ -277,12 +325,16 @@ class MeloXUpdateClient(
                 { it.first[0] },
                 { it.first[1] },
                 { it.first[2] },
+                { revisionOf(it.second.version) },
                 { it.second.publishedAt },
             ))
             ?.second
     }
 
-    fun isNewer(latest: String, current: String): Boolean {
+    fun isNewerThanInstalled(latest: String): Boolean =
+        isNewer(latest, MeloXVersion.name, MeloXVersion.rev)
+
+    fun isNewer(latest: String, current: String, currentRevision: Int = revisionOf(current)): Boolean {
         val left = versionParts(latest) ?: return false
         val right = versionParts(current) ?: return false
         for (index in left.indices) {
@@ -291,12 +343,33 @@ class MeloXUpdateClient(
         }
         // 同一个 x.y.z 时，`0.8.0-v3` 表示这条正式版线上的第 3 次重发，
         // 比 `0.8.0`（= v1）和 `0.8.0-v2` 都新。
-        return revisionOf(latest) > revisionOf(current)
+        return revisionOf(latest) > currentRevision
     }
 
-    /** `0.8.0-v3` → 3；`0.8.0` / `0.8.0-security` → 0。 */
+    /** An unsuffixed release and historical suffixes such as -security are revision 1. */
     private fun revisionOf(version: String): Int =
-        version.substringAfterLast('-', "").removePrefix("v").takeWhile(Char::isDigit).toIntOrNull() ?: 0
+        RevisionSuffix.find(version.trim())?.groupValues?.get(1)?.toIntOrNull() ?: 1
+
+    private fun apkAbi(name: String): String {
+        val normalized = name.lowercase()
+        return when {
+            "arm64-v8a" in normalized -> "arm64-v8a"
+            "armeabi-v7a" in normalized -> "armeabi-v7a"
+            "x86_64" in normalized -> "x86_64"
+            Regex("(?:^|[^a-z0-9])x86(?:[^a-z0-9]|$)").containsMatchIn(normalized) -> "x86"
+            else -> ""
+        }
+    }
+
+    private fun selectApk(assets: List<MeloXReleaseAsset>, supportedAbis: List<String>): MeloXReleaseAsset? {
+        fun abi(asset: MeloXReleaseAsset) = asset.abi.trim().lowercase().ifBlank { apkAbi(asset.name) }
+        supportedAbis.forEach { deviceAbi ->
+            assets.firstOrNull { abi(it) == deviceAbi }?.let { return it }
+        }
+        // Old releases use an unqualified APK filename; keep it as a fallback,
+        // but never substitute an explicitly incompatible split.
+        return assets.firstOrNull { abi(it) in setOf("", "all", "universal") }
+    }
 
     /**
      * Latest commit on the default branch, for development-build update checks.
@@ -343,6 +416,11 @@ class MeloXUpdateClient(
     }
 
     private companion object {
+        // Stable cache variant isolates this request from old entries with broken content encoding.
+        const val CdnManifestUrl = "https://mdl-cdn.lladlam.top/app/update.json?format=identity"
+        const val MaxMirrorManifestBytes = 128 * 1024
+        val ManifestCacheControl = CacheControl.Builder().maxAge(60, TimeUnit.SECONDS).build()
+        val RevisionSuffix = Regex("-v([1-9][0-9]*)(?:-security)?$", RegexOption.IGNORE_CASE)
         const val MirrorManifestUrl = "https://mdl.lladlam.top/app/update.json"
         const val GitHubReleasesUrl = "https://api.github.com/repos/MeloX-Third/MeloX-Android/releases?per_page=100"
         const val GitHubBranchUrl = "https://api.github.com/repos/MeloX-Third/MeloX-Android/branches/main"

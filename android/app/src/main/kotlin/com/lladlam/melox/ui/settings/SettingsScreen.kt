@@ -2,15 +2,21 @@ package com.lladlam.melox.ui.settings
 
 import com.lladlam.melox.core.lyrics.MeloXSharedLyrics
 import com.lladlam.melox.ui.player.MeloXProviderLyricsLoader
+import com.lladlam.melox.ui.player.displayLabel
 import com.lladlam.melox.core.network.MeloXNetworkCategory
 import com.lladlam.melox.core.network.MeloXNetworkUsage
 import com.lladlam.melox.core.plugin.PluginUiSlot
 import com.lladlam.melox.ui.plugin.PluginUiEntries
 import com.lladlam.melox.ui.plugin.hasPluginUiEntries
 import android.Manifest
+import androidx.compose.foundation.border
+import android.graphics.Color as AwtColor
+import androidx.compose.foundation.horizontalScroll
+import kotlin.math.roundToInt
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.content.SharedPreferences
 import android.app.Activity
 import android.media.projection.MediaProjectionManager
 import android.content.pm.PackageManager
@@ -33,6 +39,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,7 +77,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -81,6 +92,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -96,15 +108,22 @@ import com.lladlam.melox.ui.meloXPageRecede
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.core.content.ContextCompat
+import android.app.ActivityManager
 import androidx.core.app.NotificationCompat
 import coil3.compose.AsyncImage
+import com.lladlam.melox.core.network.thumbnailArtwork
 import com.lladlam.melox.R
 import com.lladlam.melox.BuildConfig
+import com.lladlam.melox.core.MeloXVersion
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.diagnostics.MeloXLogExporter
 import com.lladlam.melox.core.diagnostics.MeloXLogDeviceInfo
+// 🔴 本地定制导入，同步上游前删除。
 import com.lladlam.melox.core.provider.bilibili.BilibiliPlaybackAssociationStore
+import com.lladlam.melox.core.music.provider.AccountProfileCapability
 import com.lladlam.melox.core.music.provider.PlaybackAccountSlot
+import com.lladlam.melox.core.music.provider.ProviderAccountProfile
+import com.lladlam.melox.core.music.provider.ProviderProfileCache
 import com.lladlam.melox.core.music.provider.PlaybackAccountStore
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.MusicPlaylistSummary
@@ -117,8 +136,21 @@ import com.lladlam.melox.core.library.NeteaseLibraryClient
 import com.lladlam.melox.core.provider.qqmusic.QQMusicSessionStore
 import com.lladlam.melox.core.provider.kugou.KugouSessionStore
 import com.lladlam.melox.ui.account.QQMusicLoginScreen
+import com.lladlam.melox.ui.account.ProviderAccountHomeScreen
 import com.lladlam.melox.ui.account.KugouLoginScreen
 import com.lladlam.melox.ui.account.MeloXNeteaseLoginActivity
+import com.lladlam.melox.ui.account.QishuiLoginScreen
+import com.lladlam.melox.ui.account.KuwoLoginScreen
+import com.lladlam.melox.ui.account.SpotifyLoginScreen
+import com.lladlam.melox.ui.account.BilibiliLoginScreen
+import com.lladlam.melox.ui.account.YouTubeLoginScreen
+import com.lladlam.melox.ui.account.AppleMusicLoginScreen
+import com.lladlam.melox.core.provider.qishui.QishuiSessionStore
+import com.lladlam.melox.core.provider.kuwo.KuwoSessionStore
+import com.lladlam.melox.core.provider.spotify.SpotifySessionStore
+import com.lladlam.melox.core.provider.bilibili.BilibiliSessionStore
+import com.lladlam.melox.core.provider.youtubemusic.YouTubeSessionStore
+import com.lladlam.melox.core.provider.applemusic.AppleMusicSessionStore
 import com.lladlam.melox.playback.ProviderPlaybackQualityRuntime
 import com.lladlam.melox.playback.CrossProviderPlaybackPreferences
 import com.lladlam.melox.core.audio.MusicQuality
@@ -155,17 +187,26 @@ import com.lladlam.melox.playback.MeloXPlaybackService
 import com.lladlam.melox.playback.MeloXMediaCache
 import com.lladlam.melox.playback.MeloXListenTogetherCoordinator
 import com.lladlam.melox.platform.floating.MeloXFloatingLyricsService
+import com.lladlam.melox.platform.floating.MeloXStatusBarLyricsService
 import com.lladlam.melox.platform.xiaomi.HyperOsFocusBridge
 import com.lladlam.melox.ui.MeloXBottomContentClearance
 import com.lladlam.melox.ui.MeloXPinkCat
 import com.lladlam.melox.ui.hotStringResource
 import com.lladlam.melox.ui.hotText
 import com.lladlam.melox.ui.glass.MeloXActionIcon
+import com.lladlam.melox.ui.glass.MeloXGlassHeaderScrim
+import com.lladlam.melox.ui.glass.meloXScrollEdgeContentFade
+import com.lladlam.melox.ui.glass.rememberMeloXHeaderCollapse
+import com.lladlam.melox.ui.glass.rememberMeloXHeaderScrollEdge
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop as rememberGlasmioLayerBackdrop
 import com.lladlam.melox.ui.glass.MeloXGlassTextField
 import com.lladlam.melox.ui.glass.MeloXAlertDialog
 import com.lladlam.melox.ui.glass.MeloXGlassDialog
 import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
+import com.lladlam.melox.ui.glass.MeloXGlassSegmentedControl
 import com.lladlam.melox.ui.glass.MeloXGlassToggle
 import com.lladlam.melox.ui.glass.MeloXLiquidSlider
 import com.lladlam.melox.ui.glass.MeloXSettingsDropdown
@@ -182,6 +223,15 @@ import com.lladlam.melox.ui.glass.MeloXSymbolVariant
 import com.lladlam.melox.ui.glass.MeloXSystemColors
 import com.lladlam.melox.ui.glass.meloXContentSurface
 import com.lladlam.melox.ui.glass.meloXLiquidButton
+import com.lladlam.melox.ui.glass.glasmio.LocalGlasmioBackdrop
+import com.lladlam.melox.ui.theme.isMeloXDarkTheme
+import io.github.neoruaa.glasmio.core.GlassAppearance
+import io.github.neoruaa.glasmio.core.LocalGlassAppearance
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.core.defaultGlassColors
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import com.lladlam.melox.ui.legal.MELOX_LEGAL_VERSION
 import com.lladlam.melox.ui.legal.MeloXLegalDocument
 import com.lladlam.melox.ui.legal.MeloXLegalDocumentDialog
@@ -195,6 +245,7 @@ import com.lladlam.melox.ui.legal.MeloXCloudControlConsentDialog
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -210,21 +261,23 @@ import com.lladlam.melox.ui.theme.MeloXFontPolicy
 enum class SettingsRoute(private val fallbackTitle: String, private val titleRes: Int = 0) {
     Playback("播放", R.string.settings_route_playback),
     PlayerAppearance("外观", R.string.settings_route_appearance),
+    FullscreenCover("全屏封面", R.string.settings_route_fullscreen_cover),
+    Material("材质", R.string.settings_route_material),
     Lyrics("歌词", R.string.settings_route_lyrics),
     SystemPlayback("系统歌词显示", R.string.settings_route_system_playback),
-    SkylineLyrics("全屏天际歌词", R.string.settings_route_skyline),
     FloatingLyrics("悬浮窗歌词", R.string.settings_route_floating),
-    RearDisplay("背屏控制"),
-    Plugins("音乐源插件"),
+    StatusBarLyrics("状态栏歌词", R.string.settings_route_status_bar),
+    RearDisplay("背屏控制", R.string.settings_route_rear),
+    Plugins("插件", R.string.settings_ui_plugins),
     ContentFeatures("功能模块", R.string.settings_route_features),
-    Blocklist("屏蔽管理"),
     Recognition("听歌识曲", R.string.settings_route_recognition),
     Messages("私信与站内分享", R.string.settings_route_messages),
     ListenTogether("一起听", R.string.settings_route_listen_together),
-    KugouLiteVip("签到领会员"),
+    KugouLiteVip("签到领会员", R.string.settings_route_vip),
     Content("内容", R.string.settings_route_content),
     Storage("存储管理", R.string.settings_route_storage),
-    NetworkUsage("网络用量"),
+    NetworkUsage("网络用量", R.string.settings_ui_network),
+    PlaylistMigration("歌单迁移", R.string.playlist_migration_title),
     TabLayout("页面与标签栏", R.string.settings_route_tabs),
     General("通用", R.string.settings_route_general),
     RemoteConfig("远程兼容性配置", R.string.settings_route_remote_config),
@@ -259,13 +312,15 @@ private val SettingsSections = listOf(
         SettingsItem(SettingsRoute.NetworkUsage, "流量统计：播放、预下载、下载、歌词、封面", "⇅", "流量 网络 用量 下载 歌词 封面 预下载"),
     )),
     SettingsSection("扩展", listOf(
-        SettingsItem(SettingsRoute.Plugins, "导入和管理动态音乐源插件（开发中）", "⊞", "插件 plugin 音源 导入 SDK"),
+        SettingsItem(SettingsRoute.Plugins, "浏览插件市场、安装和管理插件", "⊞", "插件 plugin 音源 解析 扩展 导入 SDK"),
+        SettingsItem(SettingsRoute.PlaylistMigration, "批量复制歌单到其他音乐源", "⇄", "音乐库 导入 导出 歌单同步 playlist transfer migration"),
         SettingsItem(SettingsRoute.ContentFeatures, "播客、云盘、最近播放等模块", "☷", "播客 广播 云盘 最近播放 下载"),
         SettingsItem(SettingsRoute.Recognition, "麦克风音频指纹与持续识别", "⌁", "听歌识曲 麦克风 指纹 Shazam 持续识别"),
         SettingsItem(SettingsRoute.Messages, "联系人、会话历史与文字私信", "✉", "私信 联系人 会话 分享 网易云"),
         SettingsItem(SettingsRoute.ListenTogether, "创建、加入和管理网易云一起听房间", "◎", "一起听 房间 邀请 同步"),
         SettingsItem(SettingsRoute.KugouLiteVip, "酷狗概念版每日签到与会员领取", "✦", "酷狗 概念版 签到 领取 会员 VIP 畅听"),
         SettingsItem(SettingsRoute.TabLayout, "首页、标签栏与音乐库页面", "▥", "首页 标签栏 排序 推荐 歌单 历史"),
+        SettingsItem(SettingsRoute.StatusBarLyrics, "QQ音乐风格状态栏歌词，逐字高亮", "▤", "状态栏歌词 status bar 逐字 karaoke 红色"),
         SettingsItem(SettingsRoute.RearDisplay, "下载实验性小米背屏控制应用", "▣", "小米 背屏 副屏 HyperOS Rear 下载"),
     )),
     SettingsSection("历史", listOf(
@@ -303,6 +358,45 @@ fun SettingsScreen(
     onOpenMessages: (() -> Unit)? = null,
     sourceId: com.lladlam.melox.core.music.model.SourceId = com.lladlam.melox.core.music.model.SourceId.fromBuiltIn(source),
 ) {
+    // ★ 2026-12-16（用户：「设置账户显示的是网易云，改成选择哪个音源就显示哪个」；
+    //   口径 B = 显示跟随音源 + 点击按音源分派，无账号的源隐藏）：
+    //   · `accountLoginSource` 非空时整页让位给该音源的登录页（与 `ProviderSettingsHub` 同构，
+    //     登录页是 fillMaxSize 的整屏组件，塞进滚动 Column 会被约束坏）。
+    //   · 各 `SessionStore` 都是同步读 SharedPreferences、**不是可观察状态** ⇒ 登录完/从外部登录页
+    //     返回时不会自动重组，靠 `accountRevision` 在 ON_RESUME 时自增强制重读。
+    var accountLoginSource by remember { mutableStateOf<MusicSource?>(null) }
+    var accountCenterSource by remember { mutableStateOf<MusicSource?>(null) }
+    var accountRevision by remember { mutableIntStateOf(0) }
+    val accountLifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(accountLifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) accountRevision++
+        }
+        accountLifecycle.addObserver(observer)
+        onDispose { accountLifecycle.removeObserver(observer) }
+    }
+    val accountLoginTarget = accountLoginSource
+    // 通用个人中心同样整页让位：它内部是 LazyColumn，塞进设置页的 verticalScroll
+    // 会被量到无限最大高度并抛 IllegalStateException（2026-12-16 真机闪退）。
+    val accountCenterTarget = accountCenterSource
+    if (accountCenterTarget != null) {
+        ProviderAccountHomeScreen(
+            sourceId = com.lladlam.melox.core.music.model.SourceId.fromBuiltIn(accountCenterTarget),
+            onBack = { accountCenterSource = null },
+        )
+        return
+    }
+    if (accountLoginTarget != null) {
+        SettingsAccountLogin(
+            source = accountLoginTarget,
+            onDismiss = { accountLoginSource = null },
+            onLoggedIn = {
+                accountLoginSource = null
+                accountRevision++
+            },
+        )
+        return
+    }
     val context = LocalContext.current
     var search by remember { mutableStateOf("") }
     // Section headers are tappable. Persist the collapsed titles in the saved
@@ -355,28 +449,57 @@ fun SettingsScreen(
     //   (41dp)，滚上去的内容一律在 y=41dp 被裁掉、**永远进不了状态栏/挖孔区域**。
     //   改成内边距后静止态位置不变（18+41），滚动时头部从状态栏底下穿出。
     val statusBarTop = rememberMeloXStableStatusBarHeight()
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rootScrollState)
-            .padding(horizontal = 20.dp)
-            .padding(top = 18.dp + statusBarTop, bottom = MeloXBottomContentClearance),
-    ) {
-        MeloXIosTopBar(
-            title = stringResource(R.string.tab_settings),
-            modifier = Modifier.padding(horizontal = 0.dp),
-            contentPadding = PaddingValues(horizontal = 0.dp),
-        )
+    // 🔴 2026-11-15（渐进模糊折叠版）：大标题→小标题断点弹簧 + 顶部渐进模糊玻璃。
+    val settingsHeaderCollapse = rememberMeloXHeaderCollapse(rootScrollState)
+    val settingsHeaderEdge = rememberMeloXHeaderScrollEdge(rootScrollState)
+    // 页面自建 glasmio 录制层：scrim 玻璃采样**页面自身**（不含 scrim 自己），避免自反馈。
+    val headerBackdrop = rememberGlasmioLayerBackdrop()
+    Box(Modifier.fillMaxSize()) {
+        // 录制层（官方结构：链上只挂 layerBackdrop + track，fade 在内部子层 ——
+        // 同一链会让 Offscreen 与录制互为引用 ⇒ libhwui 渲染树环栈溢出）。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .glasmioLayerBackdrop(headerBackdrop)
+                .glasmioTrackBackdropPosition(headerBackdrop),
+        ) {
+        // 🔴 2026-11-16：录制层内不透明实底（官方 GlasmioPageBody 结构）——
+        //   模糊采样有实底才真糊，避免「白纱漏东西」。普通 background 不成环。
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        // 前景内容渐隐（录制层内部子层，官方 GlasmioPageBody 结构）。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .meloXScrollEdgeContentFade(settingsHeaderEdge, statusBarTop),
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rootScrollState)
+                .padding(horizontal = 20.dp)
+                // 横屏关分屏：大标题不画，页面整体上移到顶部 tab 胶囊栏下沿。
+                .padding(top = com.lladlam.melox.ui.glass.meloXRootPageTopInset(statusBarTop), bottom = MeloXBottomContentClearance),
+        ) {
+            MeloXIosTopBar(
+                title = stringResource(R.string.tab_settings),
+                modifier = Modifier.padding(horizontal = 0.dp),
+                contentPadding = PaddingValues(horizontal = 0.dp),
+                collapseProgress = settingsHeaderCollapse,
+            )
         Spacer(Modifier.height(14.dp))
         SettingsSearchField(value = search, onValueChange = { search = it })
         Spacer(Modifier.height(20.dp))
 
         if (normalized.isBlank() || stringResource(R.string.settings_account_keywords).contains(normalized)) {
-            if (sourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginServiceSection() else SettingsAccountCard(
+            if (sourceId.builtIn == null) com.lladlam.melox.ui.provider.SelectedPluginServicesCard(sourceId, onOpenServices) else SettingsAccountCard(
+                source = sourceId.builtIn ?: source,
+                revision = accountRevision,
                 session = session,
                 onLogin = onLogin,
+                onLoginForSource = { accountLoginSource = it },
                 onOpenAccount = onOpenAccount,
                 onOpenServices = onOpenServices,
+                onOpenProviderAccount = { accountCenterSource = it },
             )
             Spacer(Modifier.height(24.dp))
         }
@@ -444,6 +567,17 @@ fun SettingsScreen(
                 SettingsDangerButton(stringResource(R.string.settings_sign_out)) { session.clear() }
             }
         }
+        } // 设置滚动 Column 闭合
+        } // 前景渐隐内部层 Box 闭合（官方结构）
+        } // 页面录制层 Box 闭合（防自反馈）
+        // 🔴 2026-11-15（渐进模糊折叠版）：悬浮顶栏（玻璃 scrim + 折叠小标题）。
+        MeloXGlassHeaderScrim(
+            title = stringResource(R.string.tab_settings),
+            backdrop = headerBackdrop,
+            collapseProgress = settingsHeaderCollapse,
+            blurProgress = settingsHeaderEdge,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 }
 
@@ -471,12 +605,65 @@ private fun SettingsSearchField(value: String, onValueChange: (String) -> Unit) 
 
 @Composable
 private fun SettingsAccountCard(
+    source: MusicSource,
+    revision: Int,
     session: NeteaseSessionStore,
     onLogin: () -> Unit,
+    onLoginForSource: (MusicSource) -> Unit,
     onOpenAccount: (() -> Unit)?,
     onOpenServices: (() -> Unit)?,
+    onOpenProviderAccount: (MusicSource) -> Unit,
 ) {
     val accent = com.lladlam.melox.ui.theme.meloXAccent()
+    val context = LocalContext.current.applicationContext
+    val cached = remember(source, revision) { ProviderProfileCache.read(context, source) }
+    var remoteProfile by remember(source, revision) { mutableStateOf<ProviderAccountProfile?>(null) }
+    // 无账号体系的音源（本地音乐 / Jellyfin）⇒ 整张账号卡隐藏，只保留「音乐服务」入口。
+    val info = settingsAccountInfo(context, source, session, revision, cached, remoteProfile)
+    // 昵称/头像是网络资料：进页面时异步拉一次，落本地缓存供下次同步渲染。
+    LaunchedEffect(source, revision, info?.loggedIn) {
+        if (info?.loggedIn != true) return@LaunchedEffect
+        val target = MeloXMusicProviders.create(context)[
+            com.lladlam.melox.core.music.model.SourceId.fromBuiltIn(source)
+        ] ?: return@LaunchedEffect
+        val loaded = runCatching {
+            (target as? AccountProfileCapability)?.accountProfile()
+                ?: (target as? UserLibraryCapability)?.accountSummary()?.let {
+                    ProviderAccountProfile(it.id, it.displayName, it.avatarUrl)
+                }
+        }.getOrNull()
+        if (loaded != null) {
+            ProviderProfileCache.write(context, source, loaded.id, loaded.nickname, loaded.avatarUrl)
+            remoteProfile = loaded
+        }
+    }
+    if (info == null) {
+        if (onOpenServices == null) return
+        Text(
+            stringResource(R.string.accessibility_account),
+            modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.48f),
+        )
+        MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
+            MeloXIosListRow(
+                title = stringResource(R.string.tab_services),
+                leading = { MeloXSymbolIcon(MeloXSymbol.MusicNote, Modifier.size(30.dp), accent) },
+                chevronTint = accent,
+                onClick = onOpenServices,
+                showTopSeparator = false,
+            )
+        }
+        return
+    }
+    // 点击语义：未登录 ⇒ 进**该音源**的登录页；已登录 ⇒ 网易云进账号页（原行为），
+    // 其它音源进「音乐服务」页（那里能退出登录 / 换账号）。
+    val notLoggedInClick: () -> Unit = {
+        if (source == MusicSource.Netease) onLogin() else onLoginForSource(source)
+    }
+    val loggedInClick: () -> Unit = {
+        if (source == MusicSource.Netease) (onOpenAccount ?: onLogin)() else onOpenProviderAccount(source)
+    }
     Text(
         stringResource(R.string.accessibility_account),
         modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
@@ -485,28 +672,41 @@ private fun SettingsAccountCard(
     )
     MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
         when {
-            session.isLoggedIn && session.profile != null -> {
-                val profile = session.profile!!
-                MeloXIosListRow(
-                    title = profile.nickname,
-                    leading = { AsyncImage(model = profile.avatarUrl, contentDescription = null, modifier = Modifier.size(30.dp).clip(CircleShape)) },
-                    detail = stringResource(R.string.provider_logged_in),
-                    chevronTint = accent,
-                     onClick = onOpenAccount ?: onLogin,
-                    showTopSeparator = false,
-                )
-            }
-            session.isLoggedIn && session.isRefreshing -> MeloXIosListRow(
+            info.loggedIn && source == MusicSource.Netease && session.isRefreshing -> MeloXIosListRow(
                 title = stringResource(R.string.settings_account_loading),
                 leading = { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = accent) },
                 onClick = onOpenServices,
                 showTopSeparator = false,
             )
+            info.loggedIn && info.nickname != null -> MeloXIosListRow(
+                title = info.nickname!!,
+                leading = {
+                    val avatar = info.avatarUrl
+                    if (avatar != null) {
+                        AsyncImage(model = avatar, contentDescription = null, modifier = Modifier.size(30.dp).clip(CircleShape))
+                    } else {
+                        MeloXSymbolIcon(MeloXSymbol.Person, Modifier.size(30.dp), accent, MeloXSymbolVariant.Fill)
+                    }
+                },
+                detail = stringResource(R.string.provider_logged_in),
+                chevronTint = accent,
+                onClick = loggedInClick,
+                showTopSeparator = false,
+            )
+            info.loggedIn -> MeloXIosListRow(
+                title = if (source == MusicSource.Netease) stringResource(R.string.account_netease) else source.displayName,
+                leading = { MeloXSymbolIcon(MeloXSymbol.Person, Modifier.size(30.dp), accent, MeloXSymbolVariant.Fill) },
+                detail = stringResource(R.string.provider_logged_in),
+                chevronTint = accent,
+                onClick = loggedInClick,
+                showTopSeparator = false,
+            )
             else -> MeloXIosListRow(
-                title = stringResource(R.string.app_login_netease),
+                title = stringResource(R.string.account_login_service,
+                    if (source == MusicSource.Netease) stringResource(R.string.account_netease) else source.displayName),
                 leading = { MeloXSymbolIcon(MeloXSymbol.Person, Modifier.size(30.dp), accent, MeloXSymbolVariant.Fill) },
                 chevronTint = accent,
-                 onClick = onOpenAccount ?: onLogin,
+                onClick = notLoggedInClick,
                 showTopSeparator = false,
             )
         }
@@ -522,6 +722,152 @@ private fun SettingsAccountCard(
     }
 }
 
+/** 账号卡状态：null = 该音源没有账号体系（隐藏整卡）。 */
+private data class SettingsAccountInfo(
+    val loggedIn: Boolean,
+    val nickname: String? = null,
+    val avatarUrl: String? = null,
+    val accountId: String? = null,
+)
+
+/**
+ * 按当前音源读登录态 + 展示资料。
+ *
+ * ⚠ 这些 `SessionStore` 都是**同步读 SharedPreferences**、不是可观察状态 ⇒ 用 `revision` 做
+ *   `remember` 的 key：页面 ON_RESUME（从登录页/外部 Activity 回来）时自增一次，强制重读。
+ *   `remote` 是异步拉到的网络资料，`cached` 是上次落盘的资料；优先 remote，其次 cached，
+ *   最后回退各 SessionStore 里本来就有的昵称。
+ */
+@Composable
+private fun settingsAccountInfo(
+    context: android.content.Context,
+    source: MusicSource,
+    session: NeteaseSessionStore,
+    revision: Int,
+    cached: ProviderProfileCache.Entry?,
+    remote: ProviderAccountProfile?,
+): SettingsAccountInfo? = when (source) {
+    MusicSource.Netease -> remember(session.isLoggedIn, session.profile, revision) {
+        if (session.isLoggedIn) {
+            SettingsAccountInfo(
+                loggedIn = true,
+                nickname = session.profile?.nickname,
+                avatarUrl = session.profile?.avatarUrl,
+                accountId = session.profile?.userId?.toString(),
+            )
+        } else {
+            SettingsAccountInfo(false)
+        }
+    }
+    MusicSource.QQMusic -> remember(revision, cached, remote) {
+        QQMusicSessionStore.read(context).let { value ->
+            SettingsAccountInfo(
+                value.isLoggedIn,
+                remote?.nickname ?: cached?.nickname,
+                remote?.avatarUrl ?: cached?.avatarUrl,
+                accountId = remote?.id ?: cached?.accountId ?: value.uin.takeIf(String::isNotBlank),
+            )
+        }
+    }
+    MusicSource.Kugou -> remember(revision) {
+        KugouSessionStore.read(context).let { value ->
+            SettingsAccountInfo(
+                value.isLoggedIn,
+                accountId = value.userId.takeIf { it > 0L }?.toString(),
+            )
+        }
+    }
+    MusicSource.KugouLite -> remember(revision) {
+        KugouSessionStore.readLite(context).let { value ->
+            SettingsAccountInfo(
+                value.isLoggedIn,
+                accountId = value.userId.takeIf { it > 0L }?.toString(),
+            )
+        }
+    }
+    MusicSource.Kuwo -> remember(revision, cached, remote) {
+        KuwoSessionStore.read(context).let { value ->
+            SettingsAccountInfo(
+                value.isLoggedIn,
+                remote?.nickname ?: cached?.nickname ?: value.nickname.takeIf(String::isNotBlank),
+                remote?.avatarUrl ?: cached?.avatarUrl,
+                accountId = remote?.id ?: cached?.accountId ?: value.userId.takeIf(String::isNotBlank),
+            )
+        }
+    }
+    MusicSource.Qishui -> remember(revision, cached, remote) {
+        QishuiSessionStore.read(context).let { value ->
+            SettingsAccountInfo(
+                value.isLoggedIn,
+                remote?.nickname ?: cached?.nickname ?: value.nickname.takeIf(String::isNotBlank),
+                remote?.avatarUrl ?: cached?.avatarUrl,
+                accountId = remote?.id ?: cached?.accountId ?: value.userId.takeIf(String::isNotBlank),
+            )
+        }
+    }
+    MusicSource.Spotify -> remember(revision, cached, remote) {
+        SpotifySessionStore.read(context).let { value ->
+            SettingsAccountInfo(
+                value.isLoggedIn,
+                remote?.nickname ?: cached?.nickname,
+                remote?.avatarUrl ?: cached?.avatarUrl,
+                accountId = remote?.id ?: cached?.accountId ?: value.accountId.takeIf(String::isNotBlank),
+            )
+        }
+    }
+    MusicSource.Bilibili -> remember(revision, cached, remote) {
+        BilibiliSessionStore.read(context).let { value ->
+            SettingsAccountInfo(
+                value.isLoggedIn,
+                remote?.nickname ?: cached?.nickname,
+                remote?.avatarUrl ?: cached?.avatarUrl,
+                accountId = remote?.id ?: cached?.accountId ?: value.userId.takeIf(String::isNotBlank),
+            )
+        }
+    }
+    MusicSource.YouTubeMusic -> remember(revision, cached, remote) {
+        YouTubeSessionStore.read(context).let { value ->
+            SettingsAccountInfo(
+                value.isLoggedIn,
+                remote?.nickname ?: cached?.nickname ?: value.accountName.takeIf(String::isNotBlank),
+                remote?.avatarUrl ?: cached?.avatarUrl,
+                accountId = remote?.id ?: cached?.accountId ?: value.pageId.takeIf(String::isNotBlank),
+            )
+        }
+    }
+    MusicSource.AppleMusic -> remember(revision) {
+        AppleMusicSessionStore.read(context).let { value ->
+            SettingsAccountInfo(
+                value.hasUserAuthorization,
+                accountId = value.storefront.uppercase().takeIf(String::isNotBlank),
+            )
+        }
+    }
+    MusicSource.Local, MusicSource.Jellyfin -> null
+}
+
+/** 账号卡点进登录页时整页让位：各音源登录页都是 fillMaxSize 的整屏组件。 */
+@Composable
+private fun SettingsAccountLogin(
+    source: MusicSource,
+    onDismiss: () -> Unit,
+    onLoggedIn: () -> Unit,
+) {
+    when (source) {
+        MusicSource.QQMusic -> QQMusicLoginScreen(onDismiss = onDismiss, onLoggedIn = onLoggedIn)
+        MusicSource.Kugou -> KugouLoginScreen(lite = false, onDismiss = onDismiss, onLoggedIn = onLoggedIn)
+        MusicSource.KugouLite -> KugouLoginScreen(lite = true, onDismiss = onDismiss, onLoggedIn = onLoggedIn)
+        MusicSource.Kuwo -> KuwoLoginScreen(onDismiss = onDismiss, onLoggedIn = onLoggedIn)
+        MusicSource.Qishui -> QishuiLoginScreen(onDismiss = onDismiss, onLoggedIn = onLoggedIn)
+        MusicSource.Spotify -> SpotifyLoginScreen(onDismiss = onDismiss, onLoggedIn = onLoggedIn)
+        MusicSource.Bilibili -> BilibiliLoginScreen(onDismiss = onDismiss, onLoggedIn = onLoggedIn)
+        MusicSource.YouTubeMusic -> YouTubeLoginScreen(onDismiss = onDismiss, onLoggedIn = onLoggedIn)
+        MusicSource.AppleMusic -> AppleMusicLoginScreen(onDismiss = onDismiss, onLoggedIn = onLoggedIn)
+        // 网易走 Activity（`onLogin`），其余源没有登录页 ⇒ 兜底直接关掉，避免空白页卡住。
+        else -> LaunchedEffect(Unit) { onDismiss() }
+    }
+}
+
 @Composable
 private fun SettingsSectionCard(section: SettingsSection, onOpen: (SettingsRoute) -> Unit) {
     val accent = com.lladlam.melox.ui.theme.meloXAccent()
@@ -531,7 +877,15 @@ private fun SettingsSectionCard(section: SettingsSection, onOpen: (SettingsRoute
                 title = item.route.title,
                 leading = {
                     Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                        MeloXActionIcon(item.symbol, Modifier.size(22.dp), accent)
+                        val symbol = when (item.route) {
+                            SettingsRoute.NetworkUsage -> MeloXSymbol.RadioWaves
+                            SettingsRoute.Plugins -> MeloXSymbol.Apps
+                            SettingsRoute.PlaylistMigration -> MeloXSymbol.Switch
+                            SettingsRoute.RearDisplay -> MeloXSymbol.Devices
+                            else -> null
+                        }
+                        if (symbol == null) MeloXActionIcon(item.symbol, Modifier.size(22.dp), accent)
+                        else MeloXSymbolIcon(symbol, Modifier.size(22.dp), accent, iconSize = 22.sp)
                     }
                 },
                 chevronTint = accent,
@@ -552,19 +906,33 @@ internal fun SettingsDetailScreen(route: SettingsRoute, source: MusicSource, ses
         DailyHistoryRoute(title = route.title, onBack = onBack)
         return
     }
+    if (route == SettingsRoute.PlaylistMigration) {
+        PlaylistMigrationScreen(onBack)
+        return
+    }
+    var marketOpen by androidx.compose.runtime.saveable.rememberSaveable(route) { mutableStateOf(false) }
+    if (route == SettingsRoute.Plugins && marketOpen) {
+        PluginMarketScreen { marketOpen = false }
+        return
+    }
     MeloXPinnedListPage(
         title = route.title,
         onNavigateBack = onBack,
         bottomPadding = MeloXBottomContentClearance,
+        // 设置页返回键 = glasmio 材质（2026-12-13 用户要求）。
+        glasmioBackButton = true,
     ) {
         item(key = "settings-detail:${route.name}") {
             Column {
                 when (route) {
                     SettingsRoute.Playback -> PlaybackSettings(context)
-                    SettingsRoute.PlayerAppearance -> PlayerAppearanceSettings(context)
+                    SettingsRoute.PlayerAppearance -> PlayerAppearanceSettings(context, source)
+                    SettingsRoute.FullscreenCover -> FullscreenCoverSettings(context)
+                    SettingsRoute.Material -> MaterialSettings(context)
                     SettingsRoute.Lyrics -> LyricsSettings(context, source)
                     SettingsRoute.SystemPlayback -> SystemPlaybackSettings(context)
                     SettingsRoute.FloatingLyrics -> FloatingLyricsSettings(context)
+                    SettingsRoute.StatusBarLyrics -> StatusBarLyricsSettings(context)
                     SettingsRoute.ContentFeatures -> ContentFeatureSettings(context)
                     SettingsRoute.Recognition -> MeloXRecognitionPanel(context)
                     SettingsRoute.Messages -> MessagesSettings(context)
@@ -578,7 +946,7 @@ internal fun SettingsDetailScreen(route: SettingsRoute, source: MusicSource, ses
                     SettingsRoute.RemoteConfig -> RemoteConfigSettings()
                     SettingsRoute.About -> AboutSettings(context)
                     SettingsRoute.RearDisplay -> RearDisplaySettings(context)
-                    SettingsRoute.Plugins -> PluginSettings()
+                    SettingsRoute.Plugins -> PluginSettings { marketOpen = true }
                     SettingsRoute.Legal -> LegalSettings(context)
                     SettingsRoute.Privacy -> PrivacySettings(context)
                     SettingsRoute.Developer -> DeveloperSettings()
@@ -1467,14 +1835,313 @@ private fun FloatingLyricsSettings(context: android.content.Context) {
 }
 
 @Composable
+private fun StatusBarLyricsSettings(context: android.content.Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+        Text(
+            text = stringResource(R.string.settings_floating_requires_android_8),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f),
+            fontSize = 14.sp,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+        )
+        return
+    }
+    var enabled by remember { mutableStateOf(MeloXSettingsPreferences.boolean(context, "status_bar_lyrics_enabled", false)) }
+    var permissionGranted by remember { mutableStateOf(AndroidSettings.canDrawOverlays(context)) }
+    // Bumped by「恢复默认」so the preference-backed rows below are recreated and
+    // re-read their stored values (their `remember` caches would otherwise keep
+    // showing the pre-reset numbers).
+    var resetNonce by remember { mutableStateOf(0) }
+
+    fun startStatusBarLyrics() {
+        MeloXSettingsPreferences.setBoolean(context, "status_bar_lyrics_enabled", true)
+        enabled = true
+        ContextCompat.startForegroundService(context, Intent(context, MeloXStatusBarLyricsService::class.java))
+    }
+
+    // Auto-revive: after an APK update (or a force-stop) the foreground service is
+    // killed and START_STICKY does NOT bring it back, so the toggle still reads "on"
+    // while no lyric is actually showing — the user had to flip it off/on by hand.
+    // Re-start the service on entering this page whenever it's enabled but not running.
+    DisposableEffect(Unit) {
+        if (enabled && AndroidSettings.canDrawOverlays(context) && !isStatusBarLyricsServiceRunning(context)) {
+            startStatusBarLyrics()
+        }
+        onDispose { }
+    }
+
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        permissionGranted = AndroidSettings.canDrawOverlays(context)
+        if (permissionGranted) startStatusBarLyrics()
+    }
+
+    // Recreating the whole group on reset keeps every preference-backed row in
+    // sync: their `remember` caches would otherwise keep showing pre-reset values.
+    key(resetNonce) {
+        SettingsGlassGroup {
+            SettingsExternalToggleRow(
+                title = stringResource(R.string.settings_status_bar_show),
+                value = enabled,
+                note = stringResource(R.string.settings_status_bar_show_note),
+                grouped = true,
+            ) { shouldEnable ->
+                if (!shouldEnable) {
+                    enabled = false
+                    MeloXSettingsPreferences.setBoolean(context, "status_bar_lyrics_enabled", false)
+                    context.stopService(Intent(context, MeloXStatusBarLyricsService::class.java))
+                } else if (AndroidSettings.canDrawOverlays(context)) {
+                    permissionGranted = true
+                    startStatusBarLyrics()
+                } else {
+                    overlayPermissionLauncher.launch(
+                        Intent(
+                            AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}"),
+                        ),
+                    )
+                }
+            }
+            // Font size — live while dragging (service listens for pref change)
+            PreferenceFloatSlider(
+                context,
+                stringResource(R.string.settings_status_bar_font_size),
+                "status_bar_lyrics_font_size",
+                14f,
+                10f..30f,
+                20,
+                live = true,
+            ) { "${it.roundToInt()} sp" }
+            // Width (0 = auto/WRAP_CONTENT) — live
+            val widthAutoLabel = stringResource(R.string.settings_status_bar_width_auto)
+            PreferenceFloatSlider(
+                context,
+                stringResource(R.string.settings_status_bar_width),
+                "status_bar_lyrics_width",
+                0f,
+                0f..600f,
+                60,
+                live = true,
+            ) { if (it < 1f) widthAutoLabel else "${it.roundToInt()} dp" }
+            // Opacity — live
+            PreferenceFloatSlider(
+                context,
+                stringResource(R.string.settings_status_bar_alpha),
+                "status_bar_lyrics_alpha",
+                1f,
+                0.1f..1f,
+                0,
+                live = true,
+            ) { "${(it * 100).roundToInt()}%" }
+            // Horizontal position — offset from the alignment anchor; 0 = at the
+            // anchor (exactly centred for the default "center" alignment).
+            PreferenceFloatSlider(
+                context,
+                stringResource(R.string.settings_status_bar_x),
+                "status_bar_lyrics_x",
+                0f,
+                -400f..400f,
+                0,
+                live = true,
+            ) { "${it.roundToInt()} dp" }
+            // Vertical position — live. Negative values pull the lyric up past
+            // the content top, into the status bar / camera-cutout area.
+            PreferenceFloatSlider(
+                context,
+                stringResource(R.string.settings_status_bar_y),
+                "status_bar_lyrics_y",
+                2f,
+                -100f..300f,
+                0,
+                live = true,
+            ) { "${it.roundToInt()} dp" }
+            // Alignment
+            MeloXSettingsDropdown(
+                context = context,
+                title = stringResource(R.string.settings_status_bar_align),
+                prefKey = "status_bar_lyrics_align",
+                default = "center",
+                items = listOf(
+                    "start" to stringResource(R.string.settings_status_bar_align_left),
+                    "center" to stringResource(R.string.settings_status_bar_align_center),
+                    "end" to stringResource(R.string.settings_status_bar_align_right),
+                ),
+                grouped = true,
+            )
+            // Show the song title instead of a frozen lyric line while paused
+            SettingsToggleRow(
+                context = context,
+                title = stringResource(R.string.settings_status_bar_pause_title),
+                key = "status_bar_lyrics_pause_title",
+                default = true,
+                note = stringResource(R.string.settings_status_bar_pause_title_note),
+                grouped = true,
+            )
+            // Hide the whole overlay after a long pause; reappear on resume
+            SettingsToggleRow(
+                context = context,
+                title = stringResource(R.string.settings_status_bar_hide_on_pause),
+                key = "status_bar_lyrics_hide_on_long_pause",
+                default = true,
+                note = stringResource(R.string.settings_status_bar_hide_on_pause_note),
+                grouped = true,
+            )
+            // Color picker (preset swatches + custom RGB)
+            StatusBarLyricsColorRow(context)
+            // Transition effect
+            MeloXSettingsDropdown(
+                context = context,
+                title = stringResource(R.string.settings_status_bar_transition),
+                prefKey = "status_bar_lyrics_transition",
+                default = MeloXStatusBarLyricsService.TRANSITION_FADE,
+                items = listOf(
+                    MeloXStatusBarLyricsService.TRANSITION_NONE to stringResource(R.string.settings_status_bar_transition_none),
+                    MeloXStatusBarLyricsService.TRANSITION_FADE to stringResource(R.string.settings_status_bar_transition_fade),
+                    MeloXStatusBarLyricsService.TRANSITION_BLUR to stringResource(R.string.settings_status_bar_transition_blur),
+                    MeloXStatusBarLyricsService.TRANSITION_SLIDE_UP to stringResource(R.string.settings_status_bar_transition_slide_up),
+                    MeloXStatusBarLyricsService.TRANSITION_SLIDE_DOWN to stringResource(R.string.settings_status_bar_transition_slide_down),
+                    MeloXStatusBarLyricsService.TRANSITION_SLIDE_LEFT to stringResource(R.string.settings_status_bar_transition_slide_left),
+                    MeloXStatusBarLyricsService.TRANSITION_SLIDE_RIGHT to stringResource(R.string.settings_status_bar_transition_slide_right),
+                    MeloXStatusBarLyricsService.TRANSITION_SPRING_UP to stringResource(R.string.settings_status_bar_transition_spring),
+                    MeloXStatusBarLyricsService.TRANSITION_SCALE_FADE to stringResource(R.string.settings_status_bar_transition_scale),
+                ),
+                grouped = true,
+            )
+            // Restore defaults
+            MeloXIosListRow(
+                title = stringResource(R.string.settings_status_bar_reset),
+                onClick = {
+                    MeloXSettingsPreferences.setFloat(context, "status_bar_lyrics_font_size", 14f)
+                    MeloXSettingsPreferences.setFloat(context, "status_bar_lyrics_width", 0f)
+                    MeloXSettingsPreferences.setFloat(context, "status_bar_lyrics_alpha", 1f)
+                    MeloXSettingsPreferences.setFloat(context, "status_bar_lyrics_x", 0f)
+                    MeloXSettingsPreferences.setFloat(context, "status_bar_lyrics_y", 2f)
+                    MeloXSettingsPreferences.setString(context, "status_bar_lyrics_color", "#FFE53935")
+                    MeloXSettingsPreferences.setString(context, "status_bar_lyrics_align", "center")
+                    MeloXSettingsPreferences.setString(context, "status_bar_lyrics_transition", MeloXStatusBarLyricsService.TRANSITION_FADE)
+                    // Recreate the rows so they display the restored values.
+                    resetNonce++
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Best-effort check for whether [MeloXStatusBarLyricsService] is currently alive.
+ * `getRunningServices` is deprecated and only reports the caller's own services, but
+ * that's exactly what we query for here, and it still works for an app's own foreground
+ * service. If the API ever stops reporting it, this returns false — which just means we
+ * restart a service that was maybe already up (harmless: startForegroundService is
+ * idempotent for an already-running service), never one that stays dead.
+ */
+private fun isStatusBarLyricsServiceRunning(context: android.content.Context): Boolean {
+    val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? ActivityManager
+        ?: return false
+    @Suppress("DEPRECATION")
+    return am.getRunningServices(Int.MAX_VALUE).any {
+        it.service.className == MeloXStatusBarLyricsService::class.java.name
+    }
+}
+
+private val StatusBarLyricPaletteColors = listOf(
+    0xFFE53935.toInt(), 0xFFFF6F91.toInt(), 0xFFFB8C00.toInt(), 0xFFFDD835.toInt(),
+    0xFF43A047.toInt(), 0xFF26C6DA.toInt(), 0xFF1E88E5.toInt(), 0xFF8E24AA.toInt(),
+    0xFFFFFFFF.toInt(), 0xFF000000.toInt(),
+)
+
+private fun formatStatusBarLyricColor(color: Int): String =
+    String.format(java.util.Locale.ROOT, "#%08X", color)
+
+@Composable
+private fun StatusBarLyricsColorRow(context: android.content.Context) {
+    val groupRowIndex = LocalSettingsGroupRowIndex.current
+    var expanded by remember { mutableStateOf(false) }
+    var showTopSeparator by remember { mutableStateOf(false) }
+    val color = remember { mutableStateOf(MeloXSettingsPreferences.string(context, "status_bar_lyrics_color", "#FFE53935")) }
+
+    fun persist(value: Int) {
+        color.value = formatStatusBarLyricColor(value)
+        MeloXSettingsPreferences.setString(context, "status_bar_lyrics_color", color.value)
+    }
+
+    MeloXIosListRow(
+        title = stringResource(R.string.settings_status_bar_color),
+        trailing = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(runCatching { Color(AwtColor.parseColor(color.value)) }.getOrDefault(Color(0xFFE53935))),
+                )
+                MeloXSymbolIcon(
+                    symbol = MeloXSymbol.ChevronRight,
+                    modifier = Modifier.size(18.dp).rotate(if (expanded) 90f else 0f),
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.38f),
+                )
+            }
+        },
+        showTopSeparator = showTopSeparator,
+        onClick = { expanded = !expanded },
+    )
+    LaunchedEffect(Unit) { showTopSeparator = groupRowIndex.intValue++ > 0 }
+
+    if (expanded) {
+        Column(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                StatusBarLyricPaletteColors.forEach { preset ->
+                    val selected = runCatching { AwtColor.parseColor(color.value) }.getOrNull() == preset
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(preset))
+                            .then(if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape) else Modifier)
+                            .clickable { persist(preset) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                stringResource(R.string.settings_floating_text_color_custom),
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f),
+            )
+            var base by remember { mutableStateOf(runCatching { AwtColor.parseColor(color.value) }.getOrDefault(0xFFE53935.toInt())) }
+            listOf(
+                Triple(stringResource(R.string.settings_floating_color_red), 0xFF0000, { c: Int -> AwtColor.red(c) }),
+                Triple(stringResource(R.string.settings_floating_color_green), 0x00FF00, { c: Int -> AwtColor.green(c) }),
+                Triple(stringResource(R.string.settings_floating_color_blue), 0x0000FF, { c: Int -> AwtColor.blue(c) }),
+            ).forEach { (label, mask, channel) ->
+                var channelValue by remember(mask) { mutableStateOf(((base and mask.toInt()) shr (if (mask == 0xFF0000) 16 else if (mask == 0x00FF00) 8 else 0)).toFloat()) }
+                SettingsFloatSlider(
+                    label,
+                    channelValue,
+                    0f..255f,
+                    255,
+                ) { value ->
+                    channelValue = value
+                    val shifted = if (mask == 0xFF0000) 16 else if (mask == 0x00FF00) 8 else 0
+                    base = (base and mask.toInt().inv()) or (value.roundToInt() shl shifted)
+                    persist(base or 0xFF000000.toInt())
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
 private fun PlaybackSettings(context: android.content.Context) {
     var quality by remember { mutableStateOf(MusicQualityPreferences.read(context)) }
+    val qualityOptions = MusicQuality.entries.map { it to it.displayLabel() }
     var volumeMode by remember { mutableStateOf(MeloXSettingsRuntime.volumeControlMode) }
     SettingsGlassGroup {
         MeloXSettingsDropdown(
             title = stringResource(R.string.settings_playback_quality),
             selected = quality,
-            items = MusicQuality.entries.map { it to it.title },
+            items = qualityOptions,
             onSelected = { quality = it; PlaybackCommands.changeQuality(context, it) },
             grouped = true,
         )
@@ -1501,7 +2168,7 @@ private fun PlaybackSettings(context: android.content.Context) {
             MeloXSettingsDropdown(
                 title = stringResource(R.string.settings_network_quality_wifi),
                 selected = wifiQuality,
-                items = MusicQuality.entries.map { it to it.title },
+                items = qualityOptions,
                 onSelected = {
                     wifiQuality = it
                     com.lladlam.melox.core.audio.MeloXNetworkQualityPolicy.setWifiQuality(context, it)
@@ -1512,7 +2179,7 @@ private fun PlaybackSettings(context: android.content.Context) {
             MeloXSettingsDropdown(
                 title = stringResource(R.string.settings_network_quality_mobile),
                 selected = mobileQuality,
-                items = MusicQuality.entries.map { it to it.title },
+                items = qualityOptions,
                 onSelected = {
                     mobileQuality = it
                     com.lladlam.melox.core.audio.MeloXNetworkQualityPolicy.setMobileQuality(context, it)
@@ -1529,14 +2196,6 @@ private fun PlaybackSettings(context: android.content.Context) {
                 MeloXVolumeControlMode.Player to stringResource(R.string.settings_volume_player),
             ),
             onSelected = { volumeMode = it; MeloXSettingsPreferences.setString(context, "playback_volume_mode", it.name) },
-            grouped = true,
-        )
-        SettingsToggleRow(
-            context,
-            stringResource(R.string.settings_show_volume_slider),
-            "playback_show_volume_slider",
-            true,
-            stringResource(R.string.settings_show_volume_slider_note),
             grouped = true,
         )
         SettingsToggleRow(
@@ -1846,7 +2505,42 @@ private fun AnalysisCacheSettings(context: android.content.Context) {
 }
 
 @Composable
-private fun PlayerAppearanceSettings(context: android.content.Context) {
+private fun FullscreenCoverSettings(context: android.content.Context) {
+    // ★ 2026-12-12：「全屏封面」独立二级页 —— 竖屏 / 横屏各自一个独立开关（都默认关）。
+    //   竖屏沿用原有 key `player_portrait_fullscreen_cover`；横屏新 key
+    //   `player_landscape_fullscreen_cover`。两开关互不影响。
+    SettingsGlassGroup {
+        SettingsToggleRow(
+            context,
+            stringResource(R.string.settings_portrait_fullscreen_cover),
+            "player_portrait_fullscreen_cover",
+            false,
+            stringResource(R.string.settings_portrait_fullscreen_cover_note),
+            grouped = true,
+        )
+        SettingsToggleRow(
+            context,
+            stringResource(R.string.settings_landscape_fullscreen_cover),
+            "player_landscape_fullscreen_cover",
+            false,
+            stringResource(R.string.settings_landscape_fullscreen_cover_note),
+            grouped = true,
+        )
+    }
+    Spacer(Modifier.height(10.dp))
+    SettingsGlassGroup {
+        SettingsToggleRow(context, stringResource(R.string.mv_cover_title), "bilibili_mv_cover", false, grouped = true)
+        SettingsToggleRow(context, stringResource(R.string.mv_unmetered_title), "bilibili_mv_unmetered_only", true, grouped = true)
+    }
+    val policy = if (MeloXSettingsRuntime.bilibiliMvUnmeteredOnly) R.string.mv_unmetered_note else R.string.mv_metered_note
+    Text(stringResource(policy), modifier = Modifier.padding(horizontal = 18.dp).padding(top = 8.dp),
+        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(stringResource(R.string.mv_cover_note), modifier = Modifier.padding(horizontal = 18.dp).padding(top = 6.dp),
+        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun PlayerAppearanceSettings(context: android.content.Context, source: MusicSource) {
     val scope = rememberCoroutineScope()
     // Selecting "custom image" must not persist until an image actually
     // imports; otherwise cancelling the picker leaves an image-less mode.
@@ -1890,12 +2584,6 @@ private fun PlayerAppearanceSettings(context: android.content.Context) {
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
         )
     }
-    Text(
-        stringResource(R.string.settings_page_appearance),
-        fontSize = 13.sp,
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = .48f),
-        modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
-    )
     SettingsGlassGroup {
         MeloXSettingsDropdown(
             title = stringResource(R.string.settings_page_appearance),
@@ -1924,12 +2612,29 @@ private fun PlayerAppearanceSettings(context: android.content.Context) {
         }
     }
     Spacer(Modifier.height(10.dp))
+    // ★ 2026-12-12（用户口径）：底栏/迷你栏材质分段控件 + 毛玻璃开关**收进独立
+    //   「材质」二级页**（两档液态滑块 + 液态玻璃调节）。外观页只留一行带箭头入口。
+    //   ⚠ 这一行自己必须包一层 `SettingsGlassGroup`，否则没有白底卡片（用户 2026-12-12
+    //     报「一级设置里的材质选项没有被白条框起来」）。
+    SettingsGlassGroup {
+        MeloXIosListRow(
+            title = stringResource(R.string.settings_route_material),
+            chevronTint = com.lladlam.melox.ui.theme.meloXAccent(),
+            onClick = { MeloXSettingsDetailActivity.launch(context, SettingsRoute.Material, source) },
+            showTopSeparator = false,
+        )
+    }
+    Spacer(Modifier.height(10.dp))
+    // ★ 2026-12-06（用户要求「隐藏音量条的功能，放在外观设置，默认显示」）：
+    //   从「播放」页移到「外观」页 —— 它影响的是播放页的版面布局，属于外观而非播放行为。
+    //   默认 true（显示）；隐藏后播放页控件块用 weight 消化空出的高度（见
+    //   MeloXNowPlayingCoreControls 的 Column），进度条/走带位置不动、底部三键仍贴底。
     SettingsToggleRow(
         context,
-        stringResource(R.string.settings_frosted_glass),
-        "player_frosted_glass",
-        false,
-        stringResource(R.string.settings_frosted_glass_note),
+        stringResource(R.string.settings_show_volume_slider),
+        "playback_show_volume_slider",
+        true,
+        stringResource(R.string.settings_show_volume_slider_note),
     )
     Spacer(Modifier.height(18.dp))
     // 独立的「展开 / 收起动画」分类：与背景、玻璃等外观项并列，
@@ -2062,8 +2767,29 @@ private fun PlayerAppearanceSettings(context: android.content.Context) {
                 false,
                 grouped = true,
             )
+            // 2026-11-30（方案 A+D，对照 meilox `MeshStaticModeKey`）：撑不住全屏流光的机器
+            // 会被自动静态化（只保留换歌 600ms 换色过渡）。关一次再开会清掉自动降级结果、
+            // 重新判定，用户随时可以强制回到流动。
+            SettingsToggleRow(
+                context,
+                stringResource(R.string.settings_flowing_animate),
+                "player_flowing_animate",
+                true,
+                grouped = true,
+            )
         }
         SettingsToggleRow(context, stringResource(R.string.settings_background_isolation), "player_background_isolation", true, stringResource(R.string.settings_background_isolation_note), grouped = true)
+        // ★ 2026-12-12：「全屏封面」从外观页的单个竖屏 toggle 升级为独立二级页
+        //   （竖屏 + 横屏各自独立开关）。外观页只留一行带箭头的入口。
+        //   ⚠ 这里要用 LocalSettingsGroupRowIndex 手动占位，保持玻璃分组分隔线计数连续。
+        val fullscreenCoverGroupIndex = LocalSettingsGroupRowIndex.current
+        val fullscreenCoverShowTopSeparator = remember { fullscreenCoverGroupIndex.intValue++.let { it > 0 } }
+        MeloXIosListRow(
+            title = stringResource(R.string.settings_route_fullscreen_cover),
+            chevronTint = com.lladlam.melox.ui.theme.meloXAccent(),
+            onClick = { MeloXSettingsDetailActivity.launch(context, SettingsRoute.FullscreenCover, source) },
+            showTopSeparator = fullscreenCoverShowTopSeparator,
+        )
         // 只显示档位本身（用户要求）：不再带「· 省电 / · 均衡 / · 推荐」这类副文案。
         // 之前那串说明让每个条目变成两行，Glasmio 菜单按 `itemCount × 单行高` 估高度，
         // 最后一项（60 FPS）就会被底板裁掉——「看不见但点得到」。
@@ -2074,6 +2800,17 @@ private fun PlayerAppearanceSettings(context: android.content.Context) {
     Spacer(Modifier.height(10.dp))
     SettingsGlassGroup {
         SettingsToggleRow(context, stringResource(R.string.settings_reduce_motion), "reduce_motion", false, stringResource(R.string.settings_reduce_motion_note), grouped = true)
+        // 🔴 2026-12-08 R111：转场时背景页缩小下沉（默认关）。
+        //   关掉后那 5 条逐帧链路整块不挂载（缩放层 / chrome 变换层 / 背板逐帧重录 /
+        //   压暗 scrim / 黑色舞台）；打开会恢复 iOS 那套背景后退观感，代价是每帧整屏重录。
+        SettingsToggleRow(
+            context,
+            stringResource(R.string.settings_recede_on_transition),
+            "general_recede_enabled",
+            false,
+            stringResource(R.string.settings_recede_on_transition_note),
+            grouped = true,
+        )
         SettingsToggleRow(context, stringResource(R.string.settings_artwork_motion), "player_artwork_motion", true, grouped = true)
         MeloXSettingsDropdown(
             title = stringResource(R.string.settings_screen_awake_scope),
@@ -2133,15 +2870,6 @@ private fun PlayerAppearanceSettings(context: android.content.Context) {
 
 @Composable
 private fun LyricsSettings(context: android.content.Context, source: MusicSource) {
-    var lyricsStyle by remember { mutableStateOf(MeloXSettingsRuntime.lyricsStyle) }
-    // Eva/TextPV are kept in the codebase for compatibility, but the visible
-    // appearance picker exposes the MeloX and Sonify Apple Music renderers.
-    LaunchedEffect(Unit) {
-        if (lyricsStyle !in setOf(MeloXLyricsStyle.AppleMusic, MeloXLyricsStyle.SonifyAppleMusic)) {
-            lyricsStyle = MeloXLyricsStyle.AppleMusic
-            MeloXSettingsPreferences.setString(context, "lyrics_style", MeloXLyricsStyle.AppleMusic.name)
-        }
-    }
     var contributed by remember { mutableStateOf(MeloXSharedLyrics.uploadCount(context)) }
     var withdrawMessage by remember { mutableStateOf<String?>(null) }
     var withdrawConfirmVisible by remember { mutableStateOf(false) }
@@ -2218,18 +2946,8 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f),
         )
     }
-    // Group 1: 歌词样式-歌词渲染质量-逐字歌词-普通LRC-点击跳转-长按分享-间奏倒计时-自动跟随-手动滚动恢复-减弱动画
+    // Group 1: 歌词渲染质量-逐字歌词-普通LRC-点击跳转-长按分享-间奏倒计时-自动跟随-手动滚动恢复-减弱动画
     SettingsGlassGroup {
-        MeloXSettingsDropdown(
-            title = stringResource(R.string.settings_lyrics_appearance),
-            selected = lyricsStyle,
-            items = listOf(
-                MeloXLyricsStyle.AppleMusic to stringResource(R.string.settings_lyrics_appearance_melox),
-                MeloXLyricsStyle.SonifyAppleMusic to stringResource(R.string.settings_lyrics_appearance_apple_music),
-            ),
-            onSelected = { lyricsStyle = it; MeloXSettingsPreferences.setString(context, "lyrics_style", it.name) },
-            grouped = true,
-        )
         MeloXSettingsDropdown(
             title = stringResource(R.string.settings_lyrics_rendering),
             selected = MeloXSettingsRuntime.lyricRenderingQuality,
@@ -2241,16 +2959,38 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
             onSelected = { MeloXSettingsPreferences.setString(context, "lyrics_rendering_quality", it.name) },
             grouped = true,
         )
+        SettingsRowNote(stringResource(R.string.settings_lyrics_quality_note))
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_auto_select), "lyrics_auto_select", true, grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_word_by_word), "lyrics_word_by_word", true, grouped = true)
-        SettingsToggleRow(
-            context,
-            stringResource(R.string.settings_lyrics_recognition_fallback),
-            "lyrics_recognition_fallback",
-            false,
-            stringResource(R.string.settings_lyrics_recognition_fallback_note),
+        var recognitionEnabled by remember {
+            mutableStateOf(MeloXSettingsPreferences.boolean(context, "lyrics_recognition_fallback", false))
+        }
+        var confirmRecognition by remember { mutableStateOf(false) }
+        fun updateRecognition(enabled: Boolean) {
+            MeloXSettingsPreferences.setBoolean(context, "lyrics_recognition_fallback", enabled)
+            recognitionEnabled = enabled
+        }
+        SettingsExternalToggleRow(
+            title = stringResource(R.string.settings_lyrics_recognition_fallback),
+            value = recognitionEnabled,
             grouped = true,
-        )
+        ) { enabled ->
+            if (enabled) confirmRecognition = true else updateRecognition(false)
+        }
+        MeloXAlertDialog(
+            visible = confirmRecognition,
+            onDismiss = { confirmRecognition = false },
+            title = stringResource(R.string.settings_lyrics_recognition_fallback),
+        ) {
+            Text(stringResource(R.string.settings_lyrics_recognition_fallback_note))
+            Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SettingsActionButton(stringResource(R.string.action_cancel), Modifier.weight(1f)) { confirmRecognition = false }
+                SettingsActionButton(stringResource(R.string.settings_action_enable), Modifier.weight(1f)) {
+                    confirmRecognition = false
+                    updateRecognition(true)
+                }
+            }
+        }
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_pseudo_timing), "lyrics_pseudo_timing", false, stringResource(R.string.settings_lyrics_pseudo_timing_note), grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_qq_bracket_backing), "lyrics_qq_bracket_backing", false, stringResource(R.string.settings_lyrics_qq_bracket_backing_note), grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_tap_seek), "lyrics_tap_seek", true, grouped = true)
@@ -2273,59 +3013,9 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
         )
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_interlude), "lyrics_interlude_countdown", true, stringResource(R.string.settings_lyrics_interlude_note), grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_auto_follow), "lyrics_auto_follow", true, grouped = true)
-        LyricsChoiceSetting(context, stringResource(R.string.settings_lyrics_follow_delay), "lyrics_follow_delay_ms", 3_000, listOf(1_500, 3_000, 5_000, 8_000), grouped = true) { "${it / 1_000f} 秒" }
+        LyricsChoiceSetting(context, stringResource(R.string.settings_lyrics_follow_delay), "lyrics_follow_delay_ms", 3_000, listOf(1_500, 3_000, 5_000, 8_000), grouped = true) { context.getString(R.string.settings_seconds_float, it / 1_000f) }
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_reduce_motion), "lyrics_reduce_motion", false, stringResource(R.string.settings_lyrics_reduce_motion_note), grouped = true)
     }
-    if (lyricsStyle == MeloXLyricsStyle.TextPV) {
-        var pvStyle by remember { mutableStateOf(MeloXSettingsRuntime.textPVStyle) }
-        var pvMotionIntensity by remember { mutableStateOf(MeloXSettingsRuntime.textPVMotionIntensity) }
-        var pvAnimationSpeed by remember { mutableStateOf(MeloXSettingsRuntime.textPVAnimationSpeed) }
-        Spacer(Modifier.height(10.dp))
-        SettingsGlassGroup {
-            Text(stringResource(R.string.settings_text_pv_style), modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .48f))
-            listOf(
-                MeloXTextPVStyle.BlueBold to stringResource(R.string.settings_pv_blue_bold),
-                MeloXTextPVStyle.KineticSplit to stringResource(R.string.settings_pv_kinetic_split),
-                MeloXTextPVStyle.BluePlane to stringResource(R.string.settings_pv_blue_plane),
-                MeloXTextPVStyle.CyberGrunge to stringResource(R.string.settings_pv_cyber_grunge),
-                MeloXTextPVStyle.Geometric to stringResource(R.string.settings_pv_geometric),
-                MeloXTextPVStyle.RainCity to stringResource(R.string.settings_pv_rain_city),
-                MeloXTextPVStyle.CyberpunkHUD to stringResource(R.string.settings_pv_cyberpunk_hud),
-                MeloXTextPVStyle.EmotionCinema to stringResource(R.string.settings_pv_emotion_cinema),
-                MeloXTextPVStyle.HystericNight to stringResource(R.string.settings_pv_hysteric_night),
-                MeloXTextPVStyle.SpiderWeb to stringResource(R.string.settings_pv_spider_web),
-                MeloXTextPVStyle.StaggeredText to stringResource(R.string.settings_pv_staggered),
-                MeloXTextPVStyle.CalmVillain to stringResource(R.string.settings_pv_calm_villain),
-                MeloXTextPVStyle.GirlyClouds to stringResource(R.string.settings_pv_girly_clouds),
-                MeloXTextPVStyle.SweetPink to stringResource(R.string.settings_pv_sweet_pink),
-                MeloXTextPVStyle.FlyMeToTheMoon to "Fly Me to the Moon",
-                MeloXTextPVStyle.KawaiiPixel to stringResource(R.string.settings_pv_kawaii_pixel),
-                MeloXTextPVStyle.CrimeScene to stringResource(R.string.settings_pv_crime_scene),
-                MeloXTextPVStyle.Haruhikage to stringResource(R.string.settings_pv_haruhikage),
-            ).forEach { (style, title) ->
-                SettingsChoiceRow(title, pvStyle == style) {
-                    MeloXSettingsPreferences.setString(context, "lyrics_text_pv_style", style.name)
-                    pvStyle = style
-                    pvAnimationSpeed = style.referenceAnimationSpeed
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        SettingsFloatSlider(stringResource(R.string.settings_pv_motion_intensity), pvMotionIntensity, 0f..2f, 19) {
-            pvMotionIntensity = it; MeloXSettingsPreferences.setFloat(context, "lyrics_text_pv_motion_intensity", it)
-        }
-        SettingsFloatSlider(stringResource(R.string.settings_pv_animation_speed), pvAnimationSpeed, 0f..4f, 39) {
-            pvAnimationSpeed = it; MeloXSettingsPreferences.setFloat(context, "lyrics_text_pv_animation_speed", it)
-        }
-        Spacer(Modifier.height(10.dp))
-        SettingsActionButton(stringResource(R.string.settings_pv_reset)) {
-            MeloXSettingsPreferences.setString(context, "lyrics_text_pv_style", MeloXTextPVStyle.BlueBold.name)
-            MeloXSettingsPreferences.setFloat(context, "lyrics_text_pv_motion_intensity", 1f)
-            MeloXSettingsPreferences.setFloat(context, "lyrics_text_pv_animation_speed", 2f)
-            pvStyle = MeloXTextPVStyle.BlueBold; pvMotionIntensity = 1f; pvAnimationSpeed = 2f
-        }
-    }
-
     // Group 2: 显示翻译-翻译歌词大小-翻译歌词亮度
     Spacer(Modifier.height(10.dp))
     SettingsGlassGroup {
@@ -2335,12 +3025,12 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
         LyricsStringChoiceSetting(
             context, stringResource(R.string.settings_translation_scope), "lyrics_translation_display_mode",
             MeloXLyricAnnotationDisplayMode.AllLines.name, MeloXLyricAnnotationDisplayMode.entries.map { it.name }, grouped = true,
-        ) { if (it == MeloXLyricAnnotationDisplayMode.FocusedLine.name) "仅当前播放行" else "全部歌词行" }
+        ) { if (it == MeloXLyricAnnotationDisplayMode.FocusedLine.name) context.getString(R.string.settings_annotation_focused) else context.getString(R.string.settings_annotation_all) }
         SettingsToggleRow(context, stringResource(R.string.settings_show_romanization), "lyrics_romanization", false, grouped = true)
         LyricsStringChoiceSetting(
             context, stringResource(R.string.settings_romanization_scope), "lyrics_romanization_display_mode",
             MeloXLyricAnnotationDisplayMode.FocusedLine.name, MeloXLyricAnnotationDisplayMode.entries.map { it.name }, grouped = true,
-        ) { if (it == MeloXLyricAnnotationDisplayMode.FocusedLine.name) "仅当前播放行" else "全部歌词行" }
+        ) { if (it == MeloXLyricAnnotationDisplayMode.FocusedLine.name) context.getString(R.string.settings_annotation_focused) else context.getString(R.string.settings_annotation_all) }
         LyricsFloatChoiceSetting(context, stringResource(R.string.settings_romanization_size), "lyrics_romanization_font_scale", .65f, listOf(.5f, .55f, .6f, .65f, .7f, .75f, .8f), grouped = true) { "${(it * 100).toInt()}%" }
         LyricsFloatChoiceSetting(context, stringResource(R.string.settings_romanization_brightness), "lyrics_romanization_opacity", .9f, listOf(.4f, .5f, .6f, .7f, .8f, .9f), grouped = true) { "${(it * 100).toInt()}%" }
     }
@@ -2349,7 +3039,7 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
     Spacer(Modifier.height(10.dp))
     SettingsGlassGroup {
         LyricsChoiceSetting(context, stringResource(R.string.settings_lyrics_advance), "lyrics_advance_ms", 0, listOf(-1_000, -500, -200, 0, 200, 500, 1_000, 2_000, 5_000), grouped = true) { value ->
-            if (value == 0) "同步" else if (value > 0) "提前 ${value}ms" else "延后 ${-value}ms"
+            if (value == 0) context.getString(R.string.player_lyric_sync) else if (value > 0) context.getString(R.string.settings_lyrics_ahead_ms, value) else context.getString(R.string.settings_lyrics_behind_ms, -value)
         }
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_advance_words), "lyrics_advance_word_by_word", false, grouped = true)
         LyricsChoiceSetting(context, stringResource(R.string.settings_lyrics_refresh_rate), "lyrics_refresh_rate", 60, listOf(30, 60, 90, 120), grouped = true) { "$it FPS" }
@@ -2359,18 +3049,18 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
             MeloXLyricsFontWeight.entries.map { it.name }, grouped = true,
         ) { value ->
             when (MeloXLyricsFontWeight.valueOf(value)) {
-                MeloXLyricsFontWeight.Light -> "细体"
-                MeloXLyricsFontWeight.Regular -> "常规"
-                MeloXLyricsFontWeight.Medium -> "中等"
-                MeloXLyricsFontWeight.SemiBold -> "半粗体"
-                MeloXLyricsFontWeight.Bold -> "粗体"
-                MeloXLyricsFontWeight.Heavy -> "特粗体"
+                MeloXLyricsFontWeight.Light -> context.getString(R.string.settings_weight_light)
+                MeloXLyricsFontWeight.Regular -> context.getString(R.string.settings_weight_regular)
+                MeloXLyricsFontWeight.Medium -> context.getString(R.string.settings_weight_medium)
+                MeloXLyricsFontWeight.SemiBold -> context.getString(R.string.settings_weight_semibold)
+                MeloXLyricsFontWeight.Bold -> context.getString(R.string.settings_weight_bold)
+                MeloXLyricsFontWeight.Heavy -> context.getString(R.string.settings_weight_heavy)
             }
         }
         LyricsStringChoiceSetting(
             context, stringResource(R.string.settings_lyrics_lift), "lyrics_lift_mode", MeloXLyricsGroupingMode.Character.name,
             MeloXLyricsGroupingMode.entries.map { it.name }, grouped = true,
-        ) { if (it == MeloXLyricsGroupingMode.Word.name) "按词抬升" else "按字抬升" }
+        ) { if (it == MeloXLyricsGroupingMode.Word.name) context.getString(R.string.settings_lift_word) else context.getString(R.string.settings_lift_character) }
     }
 
     // Group 4: 长音识别方式-逐字歌词光效-仅长音显示光晕-逐字光晕-长音延展-长音判定时长-行间距-远近模糊
@@ -2379,14 +3069,14 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
         LyricsStringChoiceSetting(
             context, stringResource(R.string.settings_long_tone_detection), "lyrics_long_tone_detection", MeloXLyricsGroupingMode.Character.name,
             MeloXLyricsGroupingMode.entries.map { it.name }, grouped = true,
-        ) { if (it == MeloXLyricsGroupingMode.Word.name) "按词识别" else "按字识别" }
+        ) { if (it == MeloXLyricsGroupingMode.Word.name) context.getString(R.string.settings_detect_word) else context.getString(R.string.settings_detect_character) }
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_glow), "lyrics_glow_enabled", true, grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_glow_long_tones_only), "lyrics_glow_long_tones_only", true, grouped = true)
-        LyricsFloatChoiceSetting(context, "逐字光晕", "lyrics_glow_strength", 1f, listOf(0f, .6f, 1f, 1.4f), grouped = true) { if (it == 0f) "关闭" else "${(it * 100).toInt()}%" }
-        LyricsFloatChoiceSetting(context, "长音延展", "lyrics_long_tone_strength", 1f, listOf(0f, .6f, 1f, 1.4f), grouped = true) { if (it == 0f) "关闭" else "${(it * 100).toInt()}%" }
-        LyricsChoiceSetting(context, stringResource(R.string.settings_long_tone_threshold), "lyrics_long_tone_threshold_ms", 950, listOf(300, 500, 700, 950, 1_200, 1_500), grouped = true) { "${it / 1000f} 秒" }
+        LyricsFloatChoiceSetting(context, stringResource(R.string.settings_glow_strength), "lyrics_glow_strength", 1f, listOf(0f, .6f, 1f, 1.4f), grouped = true) { if (it == 0f) context.getString(R.string.settings_skyline_off) else "${(it * 100).toInt()}%" }
+        LyricsFloatChoiceSetting(context, stringResource(R.string.settings_long_tone_stretch), "lyrics_long_tone_strength", 1f, listOf(0f, .6f, 1f, 1.4f), grouped = true) { if (it == 0f) context.getString(R.string.settings_skyline_off) else "${(it * 100).toInt()}%" }
+        LyricsChoiceSetting(context, stringResource(R.string.settings_long_tone_threshold), "lyrics_long_tone_threshold_ms", 950, listOf(300, 500, 700, 950, 1_200, 1_500), grouped = true) { context.getString(R.string.settings_seconds_2f, it / 1000f) }
         LyricsFloatChoiceSetting(context, stringResource(R.string.settings_line_spacing), "lyrics_spacing_scale", 1f, listOf(.8f, 1f, 1.2f, 1.4f), grouped = true) { "${(it * 100).toInt()}%" }
-        LyricsFloatChoiceSetting(context, "远近模糊", "lyrics_blur_strength", 1f, listOf(0f, .5f, .8f, 1f), grouped = true) { if (it == 0f) "关闭" else "${(it * 100).toInt()}%" }
+        LyricsFloatChoiceSetting(context, stringResource(R.string.settings_depth_blur), "lyrics_blur_strength", 1f, listOf(0f, .5f, .8f, 1f), grouped = true) { if (it == 0f) context.getString(R.string.settings_skyline_off) else "${(it * 100).toInt()}%" }
     }
 
     // Group 5: 当前行放大-未播放文字亮度-控制栏自动隐藏-滚动隐藏UI阈值
@@ -2394,7 +3084,7 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
     SettingsGlassGroup {
         LyricsFloatChoiceSetting(context, stringResource(R.string.settings_focus_scale), "lyrics_focus_scale", 1.02f, listOf(1f, 1.02f, 1.04f, 1.08f), grouped = true) { "${(it * 100).toInt()}%" }
         LyricsFloatChoiceSetting(context, stringResource(R.string.settings_inactive_opacity), "lyrics_inactive_opacity", .42f, listOf(.3f, .42f, .5f, .6f), grouped = true) { "${(it * 100).toInt()}%" }
-        LyricsChoiceSetting(context, stringResource(R.string.settings_controls_auto_hide), "lyrics_interface_auto_hide_ms", 5_000, (3..15).map { it * 1_000 }, grouped = true) { "${it / 1_000} 秒" }
+        LyricsChoiceSetting(context, stringResource(R.string.settings_controls_auto_hide), "lyrics_interface_auto_hide_ms", 5_000, (3..15).map { it * 1_000 }, grouped = true) { context.getString(R.string.settings_seconds, it / 1_000) }
         LyricsChoiceSetting(context, stringResource(R.string.settings_scroll_hide_threshold), "lyrics_scroll_hide_threshold_dp", 200, listOf(40, 80, 120, 160, 200, 240), grouped = true) { "$it dp" }
     }
 
@@ -2404,7 +3094,7 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
         SettingsToggleRow(context, stringResource(R.string.settings_cascade_bounce_enabled), "lyrics_cascade_bounce_enabled", true, grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_scale_bounce_enabled), "lyrics_scale_bounce_enabled", true, grouped = true)
         LyricsChoiceSetting(context, stringResource(R.string.settings_scale_bounce_duration), "lyrics_scale_bounce_duration_ms", 580, listOf(150, 250, 350, 450, 580, 700, 800), grouped = true) { "${it}ms" }
-        LyricsChoiceSetting(context, "焦点回弹时长", "lyrics_focus_color_lead_ms", 0, listOf(-300, -200, -100, -50, 0, 50, 100, 200, 300), grouped = true) { if (it == 0) "同步" else "${it}ms" }
+        LyricsChoiceSetting(context, stringResource(R.string.settings_focus_bounce_duration), "lyrics_focus_color_lead_ms", 0, listOf(-300, -200, -100, -50, 0, 50, 100, 200, 300), grouped = true) { if (it == 0) context.getString(R.string.player_lyric_sync) else "${it}ms" }
     }
 
     // Group 7: 最大回弹弹性-回弹强度梯度-升格回弹弹性
@@ -2415,24 +3105,24 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
 
     // Group 8: 高光渐变宽度-渐变削减程度
     Spacer(Modifier.height(10.dp))
-    PreferenceFloatSlider(context, stringResource(R.string.settings_highlight_width), "lyrics_highlight_gradient_width", .7f, .4f..3f, 25) { "%.1f 字宽".format(it) }
+    PreferenceFloatSlider(context, stringResource(R.string.settings_highlight_width), "lyrics_highlight_gradient_width", .7f, .4f..3f, 25) { context.getString(R.string.settings_char_widths, it) }
     PreferenceFloatSlider(context, stringResource(R.string.settings_gradient_reduction), "lyrics_highlight_gradient_reduction", .65f, 0f..1f, 19) { "${(it * 100).toInt()}%" }
 
     // Group 9: 焦点垂直位置-默认逐句模糊加强-隐藏UI逐句模糊加强-非焦点歌词变暗
     Spacer(Modifier.height(10.dp))
-    PreferenceFloatSlider(context, stringResource(R.string.settings_focus_position), "lyrics_focus_position", .25f, .05f..8f / 10f, 74) { "距顶部 ${(it * 100).toInt()}%" }
+    PreferenceFloatSlider(context, stringResource(R.string.settings_focus_position), "lyrics_focus_position", .25f, .05f..8f / 10f, 74) { context.getString(R.string.settings_focus_from_top, (it * 100).toInt()) }
     PreferenceFloatSlider(context, stringResource(R.string.settings_distance_blur), "lyrics_distance_blur_scale", 1.05f, 0f..1.5f, 29) { "${(it * 100).toInt()}%" }
     PreferenceFloatSlider(context, stringResource(R.string.settings_hidden_blur), "lyrics_hidden_blur_scale", .85f, 0f..1.5f, 29) { "${(it * 100).toInt()}%" }
     PreferenceFloatSlider(context, stringResource(R.string.settings_dim_amount), "lyrics_dim_amount", 1f, 0f..1f, 49) { "${(it * 100).toInt()}%" }
 
     // Group 10: 基础拖尾延迟-逐句拖尾增量-后续歌词启动延迟-拖尾追赶节奏-追赶速度梯度-位移收束时长
     Spacer(Modifier.height(10.dp))
-    PreferenceFloatSlider(context, stringResource(R.string.settings_cascade_delay), "lyrics_cascade_delay_ms", 21f, 0f..100f, 99) { "${it.toInt()} ms" }
-    PreferenceFloatSlider(context, stringResource(R.string.settings_cascade_delay_increase), "lyrics_cascade_delay_increase_ms", 5f, 0f..100f, 99) { "${it.toInt()} ms/句" }
-    PreferenceFloatSlider(context, stringResource(R.string.settings_following_delay), "lyrics_cascade_following_delay_ms", 30f, 0f..200f, 199) { "${it.toInt()} ms" }
+    PreferenceFloatSlider(context, stringResource(R.string.settings_cascade_delay), "lyrics_cascade_delay_ms", 0f, 0f..100f, 99) { "${it.toInt()} ms" }
+    PreferenceFloatSlider(context, stringResource(R.string.settings_cascade_delay_increase), "lyrics_cascade_delay_increase_ms", 0f, 0f..100f, 99) { context.getString(R.string.settings_ms_per_line, it.toInt()) }
+    PreferenceFloatSlider(context, stringResource(R.string.settings_following_delay), "lyrics_cascade_following_delay_ms", 0f, 0f..200f, 199) { "${it.toInt()} ms" }
     PreferenceFloatSlider(context, stringResource(R.string.settings_catch_up_ratio), "lyrics_cascade_catch_up_ratio", .97f, .5f..1f, 49) { "${(it * 100).toInt()}%" }
     PreferenceFloatSlider(context, stringResource(R.string.settings_chase_gradient), "lyrics_cascade_chase_gradient", .70f, 0f..1f, 99) { "${(it * 100).toInt()}%" }
-    PreferenceFloatSlider(context, stringResource(R.string.settings_cascade_duration), "lyrics_cascade_duration_ms", 740f, 200f..1_200f, 99) { "%.2f 秒".format(it / 1_000f) }
+    PreferenceFloatSlider(context, stringResource(R.string.settings_cascade_duration), "lyrics_cascade_duration_ms", 450f, 200f..1_200f, 99) { context.getString(R.string.settings_seconds_2f, it / 1_000f) }
 
     // Group 11: 最短滚动时长
     Spacer(Modifier.height(10.dp))
@@ -2602,10 +3292,12 @@ private fun SettingsFloatSlider(
     range: ClosedFloatingPointRange<Float>,
     steps: Int,
     label: (Float) -> String = { "${(it * 100).toInt()}%" },
+    onTransientValueChange: ((Float) -> Unit)? = null,
     onValueChange: (Float) -> Unit,
 ) {
     // Show the value the finger is currently on while dragging; the setting is
-    // still only committed once the drag ends.
+    // committed on drag end. Callers that need live application while the finger
+    // is still down (overlay position/size) pass [onTransientValueChange].
     var draggingValue by remember { mutableStateOf<Float?>(null) }
     val shownValue = draggingValue ?: value
     Row(
@@ -2614,13 +3306,19 @@ private fun SettingsFloatSlider(
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(title, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .48f))
-        Text(label(shownValue), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .58f))
+        Text(title, Modifier.weight(1f).padding(end = 12.dp), fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = .48f))
+        Text(label(shownValue), Modifier.widthIn(max = 132.dp), fontSize = 13.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = .58f))
     }
     MeloXLiquidSlider(
         value = value,
         onValueChange = onValueChange,
-        onTransientValueChange = { draggingValue = it },
+        onTransientValueChange = {
+            draggingValue = it
+            onTransientValueChange?.invoke(it)
+        },
         onValueChangeFinished = { draggingValue = null },
         valueRange = range,
         stepSize = if (steps > 0) (range.endInclusive - range.start) / (steps + 1) else 0f,
@@ -2637,10 +3335,24 @@ private fun PreferenceFloatSlider(
     default: Float,
     range: ClosedFloatingPointRange<Float>,
     steps: Int,
+    live: Boolean = false,
     label: (Float) -> String,
 ) {
     var value by remember(key) { mutableStateOf(MeloXSettingsPreferences.float(context, key, default)) }
-    SettingsFloatSlider(title, value, range, steps, label) {
+    SettingsFloatSlider(
+        title = title,
+        value = value,
+        range = range,
+        steps = steps,
+        label = label,
+        onTransientValueChange = if (live) {
+            { pending ->
+                // Write on every drag sample so the overlay follows the finger
+                // instead of jumping only when the gesture ends.
+                MeloXSettingsPreferences.setFloat(context, key, pending)
+            }
+        } else null,
+    ) {
         value = it
         MeloXSettingsPreferences.setFloat(context, key, it)
     }
@@ -2659,7 +3371,7 @@ private fun ContentFeatureSettings(context: android.content.Context) {
 @Composable
 private fun MessagesSettings(context: android.content.Context) {
     val ops = remember(context) {
-        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
+        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(context) }, context = context.applicationContext)
     }
     val account = remember(context) {
         NeteaseSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
@@ -2686,7 +3398,7 @@ private fun MessagesSettings(context: android.content.Context) {
                 val follows = ops.messageContacts(profile.userId)
                 contacts = (recent + follows).filter { it.id != profile.userId }.distinctBy(MeloXMessageContact::id)
             } else {
-                messages = ops.privateMessageHistory(contact.id)
+                messages = ops.privateMessageHistory(contact.id, expectedOwner = contact.accountOwnerId ?: currentUserId)
             }
         }.onFailure { error = it.message ?: "私信读取失败" }
         busy = false
@@ -2775,11 +3487,15 @@ private fun MessagesSettings(context: android.content.Context) {
             modifier = Modifier.clickable(enabled = !busy && draft.isNotBlank()) {
                 val text = draft.trim()
                 busy = true
+                val owner = contact.accountOwnerId ?: currentUserId
                 scope.launch {
-                    runCatching { ops.sendPrivateText(text, contact.id) }
-                        .onSuccess { draft = ""; messages = ops.privateMessageHistory(contact.id) }
-                        .onFailure { error = it.message ?: "发送失败" }
-                    busy = false
+                    try {
+                        ops.sendPrivateText(text, contact.id, owner)
+                        draft = ""
+                        messages = ops.privateMessageHistory(contact.id, expectedOwner = owner)
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { error = e.message ?: "发送失败" }
+                    finally { busy = false }
                 }
             }.padding(horizontal = 10.dp, vertical = 8.dp),
         )
@@ -2800,8 +3516,7 @@ private fun ContentSettings(context: android.content.Context) {
     val migrationCandidates = remember(app) {
         accountManager.allStates().filter { state ->
             state.loggedIn &&
-                state.source != MusicSource.Bilibili &&
-                state.source != MusicSource.Jellyfin && (
+                state.source != MusicSource.Bilibili && (
                 state.source == MusicSource.Netease ||
                     state.source == MusicSource.Local ||
                     providers[state.source] is UserLibraryCapability
@@ -2821,7 +3536,13 @@ private fun ContentSettings(context: android.content.Context) {
         MeloXSettingsDropdown(
             title = stringResource(R.string.settings_content_area),
             selected = area,
-            items = listOf("全部" to "全部", "华语" to "华语", "欧美" to "欧美", "日本" to "日本", "韩国" to "韩国"),
+            items = listOf(
+                "全部" to stringResource(R.string.settings_content_area_all),
+                "华语" to stringResource(R.string.settings_content_area_chinese),
+                "欧美" to stringResource(R.string.settings_content_area_western),
+                "日本" to stringResource(R.string.settings_content_area_japan),
+                "韩国" to stringResource(R.string.settings_content_area_korea),
+            ),
             onSelected = { area = it; MeloXSettingsPreferences.setString(context, "music_area", it) },
             grouped = true,
         )
@@ -2855,7 +3576,7 @@ private fun ContentSettings(context: android.content.Context) {
                     MeloXUnifiedFavorites.setEnabled(app, true)
                 }
                 else -> {
-                    selectedMigrationSources = migrationCandidates.map { it.source }.toSet()
+                    selectedMigrationSources = migrationCandidates.map { it.source }.filterNot { it == MusicSource.Jellyfin }.toSet()
                     unifiedFavoritesNotice = null
                     showUnifiedFavoritesSetup = true
                 }
@@ -3018,7 +3739,7 @@ private fun ListenTogetherSettings(context: android.content.Context) {
     val room = state.room
     val scope = rememberCoroutineScope()
     val ops = remember(app) {
-        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(app) })
+        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(app) }, context = app.applicationContext)
     }
     var invitation by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -3149,7 +3870,7 @@ private fun StorageSettings(context: android.content.Context) {
         }
         loading = false
     }
-    LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(downloads.totalByteCount) { refresh() }
 
     var autoCache by remember { mutableStateOf(MeloXSettingsPreferences.boolean(context, "downloads_auto_cache", false)) }
     var selectedDownloadFolder by remember { mutableStateOf(MeloXSettingsPreferences.string(context, DownloadFolderStorage.preferenceKey)) }
@@ -3228,7 +3949,11 @@ private fun StorageSettings(context: android.content.Context) {
 
     SettingsGlassGroup {
         StorageActionRow(MeloXSymbol.Storage, stringResource(R.string.settings_download_folder), true) {
-            downloadFolderLauncher.launch(selectedDownloadFolder.takeIf(String::isNotBlank)?.let(Uri::parse))
+            try {
+                downloadFolderLauncher.launch(selectedDownloadFolder.takeIf(String::isNotBlank)?.let(Uri::parse))
+            } catch (_: android.content.ActivityNotFoundException) {
+                maintenanceMessage = context.getString(R.string.settings_file_picker_unavailable)
+            }
         }
         Text(
             selectedDownloadFolder.takeIf(String::isNotBlank)?.let { uri ->
@@ -3256,7 +3981,7 @@ private fun StorageSettings(context: android.content.Context) {
         Spacer(Modifier.height(8.dp))
         SettingsGlassGroup {
             MusicQuality.entries.forEach { value ->
-                SettingsChoiceRow(value.title, cacheQuality == value.name) {
+                SettingsChoiceRow(value.displayLabel(), cacheQuality == value.name) {
                     cacheQuality = value.name
                     MeloXSettingsPreferences.setString(context, "downloads_auto_cache_quality", value.name)
                 }
@@ -3274,7 +3999,7 @@ private fun StorageSettings(context: android.content.Context) {
                 Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(active.song.name, maxLines=1, overflow=TextOverflow.Ellipsis)
-                        Text(active.fractionCompleted?.let { "${(it*100).toInt()}% · ${active.quality.title}" } ?: active.quality.title, color=MaterialTheme.colorScheme.onSurface.copy(alpha=.5f), fontSize=11.sp)
+                        DownloadQualityLabel(active.quality, active.fractionCompleted?.let { (it * 100).toInt() })
                     }
                     Text(stringResource(R.string.action_pause), color=MaterialTheme.colorScheme.primary, modifier=Modifier.clickable { downloads.pause(active.song.id) }.padding(8.dp))
                     Text(stringResource(R.string.action_cancel), color=MaterialTheme.colorScheme.error, modifier=Modifier.clickable { downloads.cancel(active.song.id) }.padding(8.dp))
@@ -3284,7 +4009,7 @@ private fun StorageSettings(context: android.content.Context) {
                 Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(paused.song.name, maxLines=1, overflow=TextOverflow.Ellipsis)
-                        Text("${paused.fractionCompleted?.let { "${(it*100).toInt()}%" } ?: ""} · ${paused.quality.title}".trim(), color=MaterialTheme.colorScheme.onSurface.copy(alpha=.5f), fontSize=11.sp)
+                        DownloadQualityLabel(paused.quality, paused.fractionCompleted?.let { (it * 100).toInt() })
                     }
                     Text(stringResource(R.string.action_resume), color=MaterialTheme.colorScheme.primary, modifier=Modifier.clickable { downloads.resume(paused.song.id) }.padding(8.dp))
                     Text(stringResource(R.string.action_cancel), color=MaterialTheme.colorScheme.error, modifier=Modifier.clickable { downloads.cancel(paused.song.id) }.padding(8.dp))
@@ -3293,21 +4018,27 @@ private fun StorageSettings(context: android.content.Context) {
         }
     }
 
-    if (downloads.downloads.isNotEmpty()) {
+    if (downloads.downloads.isNotEmpty() || downloads.activeDownloads.isNotEmpty() || downloads.pausedDownloads.isNotEmpty()) {
         Spacer(Modifier.height(12.dp))
-        SettingsDangerButton(stringResource(R.string.settings_storage_delete_all)) { downloads.removeAll() }
+        SettingsDangerButton(stringResource(R.string.settings_storage_delete_all)) { confirmation = "downloads" }
     }
     downloads.errorMessage?.let { Text(it, color=MaterialTheme.colorScheme.error, fontSize=12.sp, modifier=Modifier.padding(top=10.dp)) }
     maintenanceMessage?.let { Text(it, color=MaterialTheme.colorScheme.primary, fontSize=12.sp, modifier=Modifier.padding(top=10.dp)) }
     Spacer(Modifier.height(14.dp))
     SettingsActionButton(stringResource(R.string.settings_storage_repair)) {
+        if (downloads.activeDownloads.isNotEmpty()) {
+            maintenanceMessage = context.getString(R.string.storage_repair_wait)
+            return@SettingsActionButton
+        }
         downloads.repairStorage { result ->
             maintenanceMessage = result.fold(
                 onSuccess = {
-                    "已移除 ${it.missingRecordsRemoved} 条缺失记录、${it.orphanFilesRemoved} 个孤立文件，回收 ${formatBytes(it.recoveredBytes)}；索引已压缩。"
+                    context.getString(R.string.settings_storage_repair_done, it.missingRecordsRemoved,
+                        it.orphanFilesRemoved, formatBytes(it.recoveredBytes))
                 },
-                onFailure = { it.message ?: "修复失败" },
+                onFailure = { context.getString(R.string.settings_storage_repair_failed) },
             )
+            scope.launch { refresh() }
         }
     }
     Spacer(Modifier.height(10.dp))
@@ -3316,6 +4047,7 @@ private fun StorageSettings(context: android.content.Context) {
     }
     confirmation?.let { action ->
         val (title, message) = when (action) {
+            "downloads" -> stringResource(R.string.settings_storage_delete_all) to stringResource(R.string.storage_remove_downloads_body)
             "all_cache" -> stringResource(R.string.settings_storage_confirm_all_title) to stringResource(R.string.settings_storage_confirm_all_body)
             "network_cache" -> stringResource(R.string.settings_storage_confirm_network_title) to stringResource(R.string.settings_storage_confirm_network_body)
             "playback_cache" -> stringResource(R.string.settings_storage_confirm_playback_title) to stringResource(R.string.settings_storage_confirm_playback_body)
@@ -3325,19 +4057,38 @@ private fun StorageSettings(context: android.content.Context) {
             Text(message, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f))
             Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SettingsActionButton(stringResource(R.string.action_cancel), Modifier.weight(1f)) { close { confirmation = null } }
-                SettingsActionButton(stringResource(R.string.settings_storage_clear), Modifier.weight(1f)) {
+                if (action == "downloads") {
+                    SettingsDangerButton(stringResource(R.string.provider_delete), Modifier.weight(1f)) {
+                        close {
+                            confirmation = null
+                            downloads.removeAll()
+                            maintenanceMessage = null
+                        }
+                    }
+                } else SettingsActionButton(stringResource(R.string.settings_storage_clear), Modifier.weight(1f)) {
                     close {
                         confirmation = null
                         scope.launch {
-                            withContext(Dispatchers.IO) {
-                                when (action) {
-                                    "all_cache" -> { MeloXHttpClient.clearCache(); MeloXMediaCache.clear(context) }
-                                    "network_cache" -> MeloXHttpClient.clearCache()
-                                    "playback_cache" -> MeloXMediaCache.clear(context)
-                                    else -> context.cacheDir.resolve("automix_analysis").deleteRecursively()
+                            maintenanceMessage = try {
+                                withContext(Dispatchers.IO) {
+                                    if (action == "all_cache" || action == "network_cache") {
+                                        MeloXHttpClient.clearCache()
+                                        val images = coil3.SingletonImageLoader.get(context.applicationContext)
+                                        images.diskCache?.clear()
+                                        images.memoryCache?.clear()
+                                    }
+                                    if (action == "all_cache" || action == "playback_cache") MeloXMediaCache.clear(context)
+                                    if (action == "temporary" || action == "all_cache") {
+                                        val temp = context.cacheDir.resolve("automix_analysis")
+                                        check(!temp.exists() || temp.deleteRecursively())
+                                    }
                                 }
+                                context.getString(R.string.settings_storage_cleared)
+                            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                throw cancel
+                            } catch (_: Exception) {
+                                context.getString(R.string.storage_cleanup_failed)
                             }
-                            maintenanceMessage = "清理完成"
                             refresh()
                         }
                     }
@@ -3367,12 +4118,12 @@ private fun NetworkUsageSettings(context: android.content.Context) {
     var message by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val labels = listOf(
-        MeloXNetworkCategory.Playback to ("播放歌曲" to MeloXSymbol.MusicNote),
-        MeloXNetworkCategory.Prefetch to ("预下载" to MeloXSymbol.ArrowDown),
-        MeloXNetworkCategory.Download to ("本地下载" to MeloXSymbol.Download),
-        MeloXNetworkCategory.Lyrics to ("歌词" to MeloXSymbol.Quote),
-        MeloXNetworkCategory.Artwork to ("封面" to MeloXSymbol.Sparkles),
-        MeloXNetworkCategory.Other to ("其他" to MeloXSymbol.Devices),
+        MeloXNetworkCategory.Playback to (stringResource(R.string.settings_ui_play) to MeloXSymbol.MusicNote),
+        MeloXNetworkCategory.Prefetch to (stringResource(R.string.settings_ui_prefetch) to MeloXSymbol.ArrowDown),
+        MeloXNetworkCategory.Download to (stringResource(R.string.settings_ui_download) to MeloXSymbol.Download),
+        MeloXNetworkCategory.Lyrics to (stringResource(R.string.settings_ui_lyrics) to MeloXSymbol.Quote),
+        MeloXNetworkCategory.Artwork to (stringResource(R.string.settings_ui_art) to MeloXSymbol.Sparkles),
+        MeloXNetworkCategory.Other to (stringResource(R.string.settings_ui_other) to MeloXSymbol.Devices),
     )
 
     fun refresh() {
@@ -3392,22 +4143,22 @@ private fun NetworkUsageSettings(context: android.content.Context) {
     Box(Modifier.fillMaxWidth().meloXContentSurface(MeloXShapes.largeCard).padding(20.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
             MeloXSymbolIcon(MeloXSymbol.RadioWaves, Modifier.size(30.dp), MaterialTheme.colorScheme.onSurface)
-            Text("今日流量", color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f))
+            Text(stringResource(R.string.settings_ui_today), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f))
             Text(formatBytes(todayTotal), fontSize = 34.sp, fontWeight = FontWeight.Bold)
             Text(
-                "累计 ${formatBytes(allTimeTotal)}",
+                stringResource(R.string.settings_ui_all, formatBytes(allTimeTotal)),
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = .50f),
             )
             Text(
-                "统计自安装起，含播放、预下载、本地下载、歌词与封面；缓存命中的复用流量不计入。",
+                stringResource(R.string.settings_ui_note),
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = .50f),
             )
         }
     }
     Spacer(Modifier.height(18.dp))
-    Text("今日明细", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .48f))
+    Text(stringResource(R.string.settings_ui_details), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .48f))
     Spacer(Modifier.height(8.dp))
     SettingsGlassGroup {
         labels.forEachIndexed { index, (category, meta) ->
@@ -3420,7 +4171,7 @@ private fun NetworkUsageSettings(context: android.content.Context) {
         }
     }
     Spacer(Modifier.height(14.dp))
-    Text("累计", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .48f))
+    Text(stringResource(R.string.settings_ui_total), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .48f))
     Spacer(Modifier.height(8.dp))
     SettingsGlassGroup {
         labels.forEachIndexed { index, (category, meta) ->
@@ -3433,10 +4184,10 @@ private fun NetworkUsageSettings(context: android.content.Context) {
         }
     }
     Spacer(Modifier.height(14.dp))
-    SettingsActionButton("刷新") { refresh() }
-    SettingsActionButton("清空统计") {
+    SettingsActionButton(stringResource(R.string.settings_ui_refresh)) { refresh() }
+    SettingsActionButton(stringResource(R.string.settings_ui_reset)) {
         MeloXNetworkUsage.reset(context)
-        message = "已清空网络用量统计"
+        message = context.getString(R.string.settings_ui_cleared)
         refresh()
     }
     message?.let { text ->
@@ -3734,6 +4485,10 @@ private fun GeneralSettings(context: android.content.Context) {
             grouped = true,
         )
         if (MeloXFontPolicy.requiresPingFangSC(fontScope)) {
+            SettingsToggleRow(
+                context, stringResource(R.string.settings_pingfang_lyrics_compact), "lyrics_pingfang_compact", true,
+                stringResource(R.string.settings_pingfang_lyrics_compact_note), grouped = true,
+            )
             Text(
                 stringResource(R.string.settings_general_system_font_note),
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
@@ -3796,7 +4551,7 @@ fun MeloXRecognitionPanel(context: android.content.Context) {
         mutableStateOf(MeloXSettingsPreferences.string(context, "recognition_duration", "6").toIntOrNull() ?: 6)
     }
     var working by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("靠近声源后开始识别") }
+    var status by remember { mutableStateOf(context.getString(R.string.settings_recognition_ready)) }
     var error by remember { mutableStateOf<String?>(null) }
     var results by remember { mutableStateOf<List<SongRecognitionResult>>(emptyList()) }
     var recognitionJob by remember { mutableStateOf<Job?>(null) }
@@ -3815,7 +4570,7 @@ fun MeloXRecognitionPanel(context: android.content.Context) {
             if (duration != 0) results = emptyList()
             try {
                 if (duration == 0) {
-                    status = "正在持续识别；点击停止结束"
+                    status = context.getString(R.string.settings_recognition_continuous)
                     while (isActive) {
                         val found = client.recognize(9)
                         if (found.isNotEmpty()) {
@@ -3823,16 +4578,16 @@ fun MeloXRecognitionPanel(context: android.content.Context) {
                         }
                     }
                 } else {
-                    status = "正在聆听 ${duration} 秒…"
+                    status = context.getString(R.string.settings_recognition_listening, duration)
                     val found = client.recognize(duration)
                     results = found
-                    status = if (found.isEmpty()) "没有识别到歌曲，请靠近声源后重试" else "识别完成"
+                    status = context.getString(if (found.isEmpty()) R.string.settings_recognition_none else R.string.settings_recognition_done)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                status = if (results.isEmpty()) "识别已停止" else "已停止，保留识别结果"
+                status = context.getString(if (results.isEmpty()) R.string.settings_recognition_stopped else R.string.settings_recognition_stopped_kept)
             } catch (failure: Throwable) {
-                error = failure.message ?: "听歌识曲失败"
-                status = "无法完成识别"
+                error = failure.message ?: context.getString(R.string.settings_recognition_failed)
+                status = context.getString(R.string.settings_recognition_incomplete)
             } finally {
                 working = false
             }
@@ -3878,7 +4633,7 @@ fun MeloXRecognitionPanel(context: android.content.Context) {
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (!granted) {
-            error = "没有麦克风权限；请在系统设置中允许 MeloX 使用麦克风。"
+            error = context.getString(R.string.settings_recognition_mic_denied)
             pendingProjection = false
         } else if (pendingProjection) {
             pendingProjection = false
@@ -3915,7 +4670,7 @@ fun MeloXRecognitionPanel(context: android.content.Context) {
         }
     }
     Spacer(Modifier.height(8.dp))
-    SettingsActionButton("使用系统音频识别（录屏）") {
+    SettingsActionButton(stringResource(R.string.settings_recognition_system_audio)) {
         if (working) {
             recognitionJob?.cancel()
         } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || projectionManager == null) {
@@ -3928,7 +4683,7 @@ fun MeloXRecognitionPanel(context: android.content.Context) {
         }
     }
     Text(
-        "使用系统音频识别时会请求录屏授权，不会保存录屏内容。",
+        stringResource(R.string.settings_recognition_system_audio_note),
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = .46f),
         fontSize = 12.sp,
@@ -3961,7 +4716,7 @@ fun MeloXRecognitionPanel(context: android.content.Context) {
                         }.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        AsyncImage(result.song.artworkUrl, null, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(9.dp)))
+                        AsyncImage(thumbnailArtwork(result.song.artworkUrl), null, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(9.dp)))
                         Spacer(Modifier.size(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(result.song.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
@@ -4008,22 +4763,22 @@ private fun RemoteConfigSettings() {
             stringResource(R.string.settings_remote_access),
             githubRouting.effectiveRoute()?.takeIf { githubRouting.selectedSource() == MeloXGitHubSource.Auto }
                 ?.let { "${it.source.label}（${it.latencyMs}ms）" }
-                ?: githubRouting.selectedSource().label,
+                ?: if (githubRouting.selectedSource() == MeloXGitHubSource.Auto) stringResource(R.string.settings_about_source_auto) else githubRouting.selectedSource().label,
         )
         RemoteConfigStatusLine(stringResource(R.string.settings_remote_key), status.keyId ?: stringResource(R.string.settings_remote_builtin_key))
         RemoteConfigStatusLine(stringResource(R.string.settings_remote_last_check), formatRemoteConfigTime(status.lastCheckedAtEpochMs))
         RemoteConfigStatusLine(stringResource(R.string.settings_remote_last_update), formatRemoteConfigTime(status.lastUpdatedAtEpochMs))
         RemoteConfigStatusLine(
             stringResource(R.string.settings_remote_breakers),
-            status.config.disabledCapabilities.takeIf(Set<String>::isNotEmpty)?.joinToString("、") ?: "无",
+            status.config.disabledCapabilities.takeIf(Set<String>::isNotEmpty)?.joinToString("、") ?: stringResource(R.string.settings_remote_none),
         )
         RemoteConfigStatusLine(stringResource(R.string.settings_remote_fallback_order), status.config.fallback.order.joinToString(" → "))
         RemoteConfigStatusLine(stringResource(R.string.settings_remote_timeout), "${status.config.fallback.timeoutMs} ms")
-        RemoteConfigStatusLine("热更新", hotUpdateSummary())
+        RemoteConfigStatusLine(stringResource(R.string.settings_ui_hot), hotUpdateSummary())
     }
     status.error?.let { error ->
         Spacer(Modifier.height(12.dp))
-        SettingsInfoCard("最近检查失败：$error\n已继续使用上一次有效配置或内置默认值。")
+        SettingsInfoCard(stringResource(R.string.settings_remote_check_failed, error))
     }
     Spacer(Modifier.height(12.dp))
     SettingsActionButton(
@@ -4054,16 +4809,14 @@ private fun hotUpdateSummary(): String {
     val scripts by com.lladlam.melox.core.remoteconfig.MeloXHotScripts.scripts.collectAsState()
     val rules by com.lladlam.melox.core.remoteconfig.MeloXHotRules.rules.collectAsState()
     val neteaseStrategy = com.lladlam.melox.core.remoteconfig.MeloXHotStrategies.value("netease_playback")
-    return buildString {
-        append("文案 ").append(text.values.sumOf { it.size })
-        append(" · 颜色 ").append(colors.size)
-        append(" · 脚本 ").append(scripts.size)
-        append(" · 后缀 ").append(rules.searchTitleStripSuffixes.size)
-        append(" · 网易云 ").append(neteaseStrategy)
-        val overridden = text.values.sumOf { it.size } + colors.size + scripts.size +
-            rules.searchTitleStripSuffixes.size
-        if (overridden == 0 && neteaseStrategy == "v1") append("（未覆盖）")
-    }
+    val strings = text.values.sumOf { it.size }
+    val suffixes = rules.searchTitleStripSuffixes.size
+    val summary = stringResource(
+        R.string.settings_ui_summary, strings, colors.size, scripts.size, suffixes, neteaseStrategy,
+    )
+    return if (strings + colors.size + scripts.size + suffixes == 0 && neteaseStrategy == "v1") {
+        summary + " · " + stringResource(R.string.settings_ui_defaults)
+    } else summary
 }
 
 @Composable
@@ -4077,8 +4830,9 @@ private fun RemoteConfigStatusLine(title: String, value: String) {
     }
 }
 
+@Composable
 private fun formatRemoteConfigTime(value: Long): String = if (value <= 0L) {
-    "尚未"
+    stringResource(R.string.settings_remote_not_yet)
 } else {
     DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(value))
 }
@@ -4095,6 +4849,8 @@ private fun AboutSettings(context: android.content.Context) {
     var checking by remember { mutableStateOf(false) }
     var exportingLogs by remember { mutableStateOf(false) }
     var showLogExportInfo by remember { mutableStateOf(false) }
+    // ★ 2026-11-30：网易云设备标识一旦被风控拉黑就会一直是它，留一个手动重置入口。
+    var showResetDeviceId by remember { mutableStateOf(false) }
     var release by remember { mutableStateOf<MeloXRelease?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var versionTapCount by remember { mutableIntStateOf(0) }
@@ -4142,7 +4898,7 @@ private fun AboutSettings(context: android.content.Context) {
             Column(Modifier.padding(18.dp)) {
             Text("MeloX Android", fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Text(
-                "版本 ${com.lladlam.melox.core.MeloXVersion.display} · MeloX 的 Android 原生迁移版。",
+                stringResource(R.string.settings_about_version, MeloXVersion.display),
                 modifier = Modifier
                     .padding(top = 7.dp)
                     .clickable {
@@ -4164,7 +4920,7 @@ private fun AboutSettings(context: android.content.Context) {
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "首页、音乐库、歌手页及部分界面组件来自 Sonify 开源项目（GPL-3.0）：https://github.com/XiaoZhi0729/Sonify",
+                stringResource(R.string.settings_about_sonify),
                 modifier = Modifier.padding(top = 5.dp),
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = .58f),
                 fontSize = 13.sp,
@@ -4253,7 +5009,7 @@ private fun AboutSettings(context: android.content.Context) {
             checking = true
             runCatching { updateClient.latestStableRelease(forceSourceBenchmark = true) }
                 .onSuccess {
-                    if (updateClient.isNewer(it.version, BuildConfig.VERSION_NAME) &&
+                    if (updateClient.isNewerThanInstalled(it.version) &&
                         forceSecurityUpdates && it.securityCritical
                     ) {
                         release = null
@@ -4261,10 +5017,10 @@ private fun AboutSettings(context: android.content.Context) {
                         updateStatus = "发现安全更新 ${it.version}，必须安装完整 APK"
                     } else {
                         release = it
-                        updateStatus = if (updateClient.isNewer(it.version, BuildConfig.VERSION_NAME)) {
+                        updateStatus = if (updateClient.isNewerThanInstalled(it.version)) {
                             "发现新版本 ${it.version}：${it.name}"
                         } else {
-                            "当前已是最新版本（${com.lladlam.melox.core.MeloXVersion.display}）"
+                            "当前已是最新版本（${MeloXVersion.display}）"
                         }
                     }
                 }
@@ -4321,7 +5077,7 @@ private fun AboutSettings(context: android.content.Context) {
         Spacer(Modifier.height(10.dp))
         Text(message, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .58f))
     }
-    release?.takeIf { updateClient.isNewer(it.version, BuildConfig.VERSION_NAME) }?.let { available ->
+    release?.takeIf { updateClient.isNewerThanInstalled(it.version) }?.let { available ->
         Spacer(Modifier.height(10.dp))
         var deltaPatch by remember(available.version, forceSecurityUpdates) {
             mutableStateOf<com.lladlam.melox.core.remoteconfig.MeloXRemoteUpdatePatch?>(null)
@@ -4457,7 +5213,7 @@ private fun AboutSettings(context: android.content.Context) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://ifdian.net/a/lladlam"))) }
     }
     Spacer(Modifier.height(10.dp))
-    SettingsActionButton(stringResource(R.string.settings_about_view_logs)) {
+SettingsActionButton(stringResource(R.string.settings_about_view_logs)) {
         if (!logViewerLoading && !showLogViewer) {
             showLogViewer = true
             logViewerLoading = true
@@ -4474,6 +5230,50 @@ private fun AboutSettings(context: android.content.Context) {
     Spacer(Modifier.height(10.dp))
     SettingsActionButton(if (exportingLogs) stringResource(R.string.settings_about_exporting) else stringResource(R.string.settings_about_export)) {
         if (!exportingLogs) showLogExportInfo = true
+    }
+    Spacer(Modifier.height(10.dp))
+    SettingsActionButton("重置网易云设备标识") {
+        showResetDeviceId = true
+    }
+
+    if (showResetDeviceId) {
+        MeloXGlassDialog(
+            visible = true,
+            onDismiss = { showResetDeviceId = false },
+        ) {
+            Text("重置网易云设备标识", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "下次请求会以一台全新的设备身份出现。用于设备标识被网易云风控标记后换一个身份。\n\n" +
+                    "代价：这台设备在服务端的历史记录会断开，可能需要重新登录网易云。",
+                modifier = Modifier.padding(top = 8.dp),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = .64f),
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 14.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .045f))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val current = com.lladlam.melox.core.network.NeteaseDeviceIdentity.peekDeviceId()
+                Text("当前 deviceId：${current ?: "尚未生成"}", fontSize = 12.sp)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SettingsActionButton(stringResource(R.string.action_cancel), Modifier.weight(1f)) { showResetDeviceId = false }
+                SettingsActionButton("确认重置", Modifier.weight(1f)) {
+                    com.lladlam.melox.core.network.NeteaseDeviceIdentity.reset()
+                    showResetDeviceId = false
+                    updateStatus = "已重置网易云设备标识，下次请求生效"
+                }
+            }
+        }
     }
 
     MeloXAlertDialog(
@@ -4579,12 +5379,9 @@ private fun RearDisplaySettings(context: android.content.Context) {
     var error by remember { mutableStateOf<String?>(null) }
     SettingsGlassGroup {
         Column(Modifier.padding(16.dp)) {
-            Text("MeloX Rear · 实验版", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(R.string.settings_rear_experiment), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "独立背屏控制应用，基于 YTRear。安装后需授予通知读取权限并选择 MeloX；" +
-                    "它会暂缓原播放器媒体通知，改由代理通知显示。\n\n" +
-                    "此应用使用 com.luna.music 包名，不能与汽水音乐同时安装。" +
-                    "HyperOS 4 与 MeloX 尚未真机验证；当前 APK 为 Debug 签名，后续版本可能无法覆盖安装。",
+                stringResource(R.string.settings_rear_note),
                 modifier = Modifier.padding(top = 10.dp),
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f),
                 fontSize = 13.sp,
@@ -4596,13 +5393,13 @@ private fun RearDisplaySettings(context: android.content.Context) {
     fun open(url: String) {
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }.onFailure { error = it.message ?: "无法打开下载链接" }
+        }.onFailure { error = context.getString(R.string.settings_rear_error) }
     }
-    SettingsActionButton("下载 MeloX Rear 0.1.0 APK") {
+    SettingsActionButton(stringResource(R.string.settings_rear_download)) {
         open("https://github.com/lladlam/YTRear/releases/download/melox-rear-v0.1.0/MeloX-Rear-0.1.0-debug.apk")
     }
     Spacer(Modifier.height(10.dp))
-    SettingsActionButton("查看背屏应用发布页") {
+    SettingsActionButton(stringResource(R.string.settings_rear_release)) {
         open("https://github.com/lladlam/YTRear/releases")
     }
     error?.let { Text(it, modifier = Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.error) }
@@ -4642,6 +5439,27 @@ private fun DeveloperSettings() {
 
 private val LocalSettingsGroupedRows = staticCompositionLocalOf { false }
 internal val LocalSettingsGroupRowIndex = staticCompositionLocalOf { mutableIntStateOf(0) }
+
+@Composable
+private fun DownloadQualityLabel(quality: MusicQuality, percent: Int?) {
+    val label = quality.displayLabel()
+    Text(
+        text = if (percent == null) label else "$percent% · $label",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall,
+    )
+}
+
+@Composable
+private fun SettingsRowNote(note: String?) {
+    if (note.isNullOrBlank()) return
+    Text(
+        note,
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
 
 @Composable
 private fun SettingsToggleRow(
@@ -4738,13 +5556,20 @@ private fun SettingsInfoCard(value: String) {
 
 @Composable
 private fun SettingsActionButton(title: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    if (com.lladlam.melox.ui.glass.LocalDialogGlass.current != null) {
+        MeloXGlassButton(onClick = onClick, modifier = modifier.fillMaxWidth().heightIn(min = 50.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        }
+        return
+    }
     Box(
-        modifier.fillMaxWidth().height(50.dp).meloXLiquidButton(
+        modifier.fillMaxWidth().heightIn(min = 50.dp).meloXLiquidButton(
             shape = RoundedCornerShape(25.dp),
             surfaceColor = MaterialTheme.colorScheme.onBackground.copy(alpha = .06f),
-        ).clickable(onClick = onClick),
+        ).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(title, fontWeight = FontWeight.SemiBold) }
+    ) { Text(title, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center) }
 }
 
 @Composable
@@ -4778,12 +5603,14 @@ private fun SettingsResetCard() {
 
 @Composable
 private fun SettingsDangerButton(title: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val background = MaterialTheme.colorScheme.surface
+    val dark = background.luminance() < .18f
     Box(
-        modifier.fillMaxWidth().height(54.dp).meloXLiquidButton(
-            shape = RoundedCornerShape(27.dp),
-            tint = MaterialTheme.colorScheme.error.copy(alpha = .25f),
-            surfaceColor = MaterialTheme.colorScheme.error.copy(alpha = .20f),
-        ).clickable(onClick = onClick).padding(horizontal = 18.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) { Text(title, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold) }
+        modifier.fillMaxWidth().heightIn(min = 54.dp).clip(RoundedCornerShape(27.dp))
+            .background(background).clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(title, color = if (dark) Color(0xFFFF8079) else Color(0xFFB42318),
+            fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
 }

@@ -13,21 +13,24 @@ import com.lladlam.melox.playback.LegacyPluginPlayback
 import kotlinx.coroutines.CancellationException
 
 internal object LegacyLocalPlugin {
-    private const val archive = "9c202f6067cbae34766baece64bf4d91950c28fda4e5139280780a990d0b63e3"
+    internal const val CURRENT_ARCHIVE = "d78fc9b9b4d9fe1a71c9270a1dee36914a7fff64dd0b3e4df2cd6c8e2537f9e6"
+    private const val PREVIOUS_ARCHIVE = "9c202f6067cbae34766baece64bf4d91950c28fda4e5139280780a990d0b63e3"
     val search = binding("legacy_search")
     val favorites = binding("legacy_favorites")
     val playlists = binding("legacy_playlists")
     val lyrics = binding("legacy_lyrics")
+    internal fun supportsBackgroundScan(source: com.lladlam.melox.core.music.model.SourceId, archive: String): Boolean =
+        source == search.source && archive in com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.approved(MusicSource.Local)
 
     private fun binding(suffix: String) = LegacyPluginPlayback.Binding(
-        MusicSource.Local, "org.melox.local", Regex("[0-9a-f]{64}"), setOf(archive),
+        MusicSource.Local, "org.melox.local", Regex("[0-9a-f]{64}"), setOf(PREVIOUS_ARCHIVE, CURRENT_ARCHIVE) + com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.approved(MusicSource.Local),
         preferenceSuffix = suffix,
     )
 
     fun provider(context: Context, binding: LegacyPluginPlayback.Binding, capability: MusicCapability): PluginMusicProvider? {
         binding.initialize(context)
         if (!binding.enabled.value) return null
-        val provider = MeloXMusicProviders.create(context)[binding.source] as? PluginMusicProvider ?: return null
+        val provider = MeloXMusicProviders.pluginsOnly[binding.source] as? PluginMusicProvider ?: return null
         return provider.takeIf { binding.approved(it.archiveDigest) && it.supports(capability) }
     }
 
@@ -75,6 +78,7 @@ internal object LegacyLocalPlugin {
         page: Int,
         size: Int,
         fetch: suspend (Int, Int) -> MusicPage<T>,
+        distinct: Boolean = true,
         map: (T) -> R,
     ): MusicPage<R> {
         require(page > 0 && size in 1..1000)
@@ -97,7 +101,7 @@ internal object LegacyLocalPlugin {
             val skip = (offset - start).coerceAtLeast(0).toInt()
             for (item in response.items.drop(skip).take(size - items.size)) {
                 val value = map(item)
-                check(seen.add(value))
+                check(!distinct || seen.add(value))
                 items += value
             }
             if (!response.hasMore) break

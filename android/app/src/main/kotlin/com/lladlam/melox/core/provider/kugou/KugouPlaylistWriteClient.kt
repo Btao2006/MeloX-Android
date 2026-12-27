@@ -18,7 +18,9 @@ class KugouPlaylistWriteClient(
     private val sessionProvider: () -> KugouSession,
     httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
     private val source: MusicSource = MusicSource.Kugou,
+    context: android.content.Context? = null,
 ) {
+    private val migration = LegacyKugouWriter(context, source, sessionProvider)
     private val requests = KugouRequestClient(sessionProvider, httpClient)
 
     suspend fun writablePlaylists(
@@ -30,6 +32,7 @@ class KugouPlaylistWriteClient(
         val safeSize = pageSize.coerceIn(1, 50)
         if (!session.isLoggedIn) throw IOException("请先登录酷狗音乐账号")
 
+        migration.writable(session, safePage, safeSize)?.let { return@withContext it }
         val response = requests.post(
             path = "/v7/get_all_list",
             params = mapOf(
@@ -47,6 +50,7 @@ class KugouPlaylistWriteClient(
             headers = mapOf("x-router" to "cloudlist.service.kugou.com"),
         )
 
+        check(sessionProvider() == session) { "酷狗账号已切换" }
         val playlists = flattenObjects(response)
             .mapNotNull(::parseWritablePlaylist)
             .distinctBy { it.id.value }
@@ -70,6 +74,7 @@ class KugouPlaylistWriteClient(
         require(playlist.id.source == source) { "playlist must belong to Kugou" }
         val session = sessionProvider()
         if (!session.isLoggedIn) throw IOException("请先登录酷狗音乐账号")
+        if (migration.append(session, track, playlist)) return@withContext Unit
         val listId = playlist.id.value.toLongOrNull()
             ?.takeIf { it > 0L }
             ?: throw IOException("酷狗音乐没有返回可写入的歌单 listid")
@@ -103,6 +108,7 @@ class KugouPlaylistWriteClient(
 
         requests.post(
             path = "/cloudlist.service/v6/add_song",
+            expected = session,
             params = mapOf(
                 "last_time" to clientTime.toString(),
                 "last_area" to "gztx",
@@ -111,6 +117,7 @@ class KugouPlaylistWriteClient(
             ),
             body = body,
         )
+        check(sessionProvider() == session) { "酷狗账号已切换，请刷新歌单" }
     }
 
     /**

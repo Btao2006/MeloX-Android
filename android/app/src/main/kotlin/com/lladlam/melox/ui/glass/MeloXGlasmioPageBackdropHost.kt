@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
 import com.lladlam.melox.ui.theme.isMeloXDarkTheme
 import io.github.neoruaa.glasmio.core.GlassAppearance
 import io.github.neoruaa.glasmio.core.LocalGlassAppearance
@@ -88,7 +89,19 @@ internal fun MeloXGlasmioPageBackdropHost(content: @Composable () -> Unit) {
     val dark = isMeloXDarkTheme()
     val accent = MaterialTheme.colorScheme.primary
     val glassColors = remember(dark, accent) { defaultGlassColors(isDark = dark, accent = accent) }
-    val glassAppearance = remember { GlassAppearance(liquidGlassEnabled = true) }
+    // 🔴 2026-12-16（用户：「液态玻璃模式的迷你栏材质强度没有跟随设置的滑块设置」）：
+    //   这里原来写死 `GlassAppearance(liquidGlassEnabled = true)` ⇒ 扩散度恒为库默认值，
+    //   材质页那根滑块（`glassDiffusion`，液态档叫「扩散度」）根本到不了迷你栏。
+    //   为什么是这里：迷你栏（`MeiloxMiniPlayer` 的 `GlassSurface`）挂在 `collapsedContent`，
+    //   **不在**底栏 chrome 的 appearance 作用域内（那里才 provide `toGlasmioAppearance()`）
+    //   ⇒ 它读到的就是本文件这一份。同一份还被转场玻璃（`PlayerTransitionGlass`）
+    //   与页面内的 glasmio 控件（开关 / 输入框）读到 ⇒ 三者一起跟随，落定交接不跳变。
+    //   ⚠ 只补 `glassDiffusion`，**不动 `liquidGlassEnabled = true`**：后者恒 true 是刻意的
+    //     （毛玻璃档下页面内控件不该降级成白底），⛔ 不要换成 `toGlasmioAppearance()`。
+    val diffusion = MeloXSettingsRuntime.glassDiffusion
+    val glassAppearance = remember(diffusion) {
+        GlassAppearance(liquidGlassEnabled = true, glassDiffusion = diffusion)
+    }
     val captureFrame = rememberGlasmioLiveFrame(capturing)
     CompositionLocalProvider(
         LocalPlayerGlasmioBackdrop provides backdrop,

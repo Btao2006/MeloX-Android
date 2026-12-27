@@ -1,6 +1,9 @@
 package com.lladlam.melox.core.provider.qqmusic
 
 import com.lladlam.melox.core.network.MeloXHttpClient
+import com.lladlam.melox.core.network.RetryInterceptor
+import com.lladlam.melox.core.network.singleDispatch
+import com.lladlam.melox.core.network.singleUse
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.security.SecureRandom
@@ -333,11 +336,12 @@ class QQMusicQrLoginClient(
             .build()
         val authorizeRequest = Request.Builder()
             .url("https://graph.qq.com/oauth2.0/authorize")
-            .post(form)
+            .post(form.singleUse())
+            .header(RetryInterceptor.NO_RETRY_HEADER, "true")
             .header("Referer", "https://graph.qq.com/oauth2.0/login_jump")
             .header("User-Agent", QQ_LOGIN_USER_AGENT)
             .build()
-        val code = session.httpClient.newCall(authorizeRequest).execute().use { response ->
+        val code = session.httpClient.singleDispatch().newCall(authorizeRequest).execute().use { response ->
             val location = response.header("Location")
                 ?: throw IOException("QQ 音乐授权没有返回登录码")
             location.toHttpUrlOrNull()?.queryParameter("code")
@@ -375,11 +379,12 @@ class QQMusicQrLoginClient(
             )
         val request = Request.Builder()
             .url("https://u.y.qq.com/cgi-bin/musicu.fcg")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .post(payload.toString().toRequestBody("application/json".toMediaType()).singleUse())
+            .header(RetryInterceptor.NO_RETRY_HEADER, "true")
             .header("Referer", "https://y.qq.com/")
             .header("User-Agent", QQ_LOGIN_USER_AGENT)
             .build()
-        return client.newCall(request).execute().use { response ->
+        return client.singleDispatch().newCall(request).execute().use { response ->
             val root = runCatching { JSONObject(response.body.string()) }
                 .getOrElse { throw IOException("QQ 音乐登录响应解析失败", it) }
             val requestResult = root.optJSONObject("req_0") ?: JSONObject()
@@ -403,13 +408,14 @@ class QQMusicQrLoginClient(
             .url("https://u.y.qq.com/cgi-bin/musicu.fcg")
             .post(
                 buildQQMusicWechatLoginPayload(code).toString()
-                    .toRequestBody("application/x-www-form-urlencoded".toMediaType()),
+                    .toRequestBody("application/x-www-form-urlencoded".toMediaType()).singleUse(),
             )
+            .header(RetryInterceptor.NO_RETRY_HEADER, "true")
             .header("Accept", "*/*")
             .header("Referer", QQ_MUSIC_WECHAT_REDIRECT_URL)
             .header("User-Agent", QQ_LOGIN_USER_AGENT)
             .build()
-        return client.newCall(request).execute().use { response ->
+        return client.singleDispatch().newCall(request).execute().use { response ->
             val root = runCatching { JSONObject(response.body.string()) }
                 .getOrElse { throw IOException("QQ 音乐微信登录响应解析失败", it) }
             val requestResult = root.optJSONObject("req") ?: JSONObject()

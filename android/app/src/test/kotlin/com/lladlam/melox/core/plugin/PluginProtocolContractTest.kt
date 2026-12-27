@@ -22,6 +22,22 @@ class PluginProtocolContractTest {
         }
     }
 
+    @Test fun v1LibraryExclusionNarrowsDispatchButDoesNotWaiveExportValidation() {
+        val old = PluginManifestParser.parse("""{"id":"org.example.music","name":"Test","version":"1.0.0","apiVersion":1,"entry":"index.js","capabilities":["userLibrary"]}""")
+        val restricted = old.copy(unsupportedLibraryCollections = setOf("savedAlbums"))
+        val methods = PluginCapability.UserLibrary.methods
+        for (method in methods) {
+            assertEquals(true, PluginIpcPolicy.methodAllowed(old, method))
+            assertEquals(method != "savedAlbums", PluginIpcPolicy.methodAllowed(restricted, method))
+        }
+        assertEquals(false, PluginIpcPolicy.methodAllowed(restricted, "resolvePlayback"))
+        PluginIpcPolicy.requireDeclaredMethods(restricted, methods)
+        assertEquals(true, runCatching { PluginIpcPolicy.requireDeclaredMethods(restricted, methods - "savedAlbums") }.isFailure)
+        val v2 = """{"id":"org.example.music","name":"Test","version":"1.0.0","apiVersion":2,"entry":"index.js","capabilities":["userLibrary"],"catalogReads":[]}"""
+        assertEquals(2, PluginManifestParser.inspect(v2).apiVersion)
+        assertEquals(true, runCatching { PluginManifestParser.inspect(JSONObject(v2).put("unsupportedLibraryCollections", org.json.JSONArray("""["savedAlbums"]""")).toString()) }.isFailure)
+    }
+
     @Test fun everyHostCapabilityRequiresExactlyTheMethodsInThePublishedContract() {
         val schema = generateSequence(File(requireNotNull(System.getProperty("user.dir")))) { it.parentFile }
             .map { File(it, "plugin-sdk/schema/manifest.schema.json") }.first { it.isFile }

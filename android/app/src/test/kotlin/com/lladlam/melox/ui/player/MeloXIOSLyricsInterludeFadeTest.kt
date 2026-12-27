@@ -53,9 +53,9 @@ class MeloXIOSLyricsInterludeFadeTest {
         assertEquals(1f, lyricInterludeDotBrightness(.5f, 0), 0f)
         assertEquals(.5f, lyricInterludeDotBrightness(.5f, 1), 0f)
         assertEquals(0f, lyricInterludeDotBrightness(.5f, 2), 0f)
-        assertEquals(1.05f, lyricInterludeBreathingScale(750L, false), .001f)
+        assertEquals(1.575f, lyricInterludeBreathingScale(750L, false), .001f)
         assertEquals(.95f, lyricInterludeBreathingScale(2_250L, false), .001f)
-        assertEquals(1.05f, lyricInterludeBreathingScale(3_750L, false), .001f)
+        assertEquals(1.575f, lyricInterludeBreathingScale(3_750L, false), .001f)
         assertEquals(1f, lyricInterludeBreathingScale(750L, true), 0f)
     }
 }

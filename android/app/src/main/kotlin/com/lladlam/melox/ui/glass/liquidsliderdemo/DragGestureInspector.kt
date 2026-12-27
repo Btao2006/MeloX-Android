@@ -56,9 +56,9 @@ private suspend inline fun AwaitPointerEventScope.drag(
     var pointer = pointerId
     while (true) {
         val change = awaitDragOrUp(pointer) ?: return null
-        if (change.isConsumed) {
-            return null
-        }
+        // 不再因外部消费（如父级 LazyColumn 纵向滚动抢事件）而取消累加：
+        // 状态栏歌词等 live 滑块的拖动累加必须完整走完，否则拖到端点时
+        // 值会停在半途（如「拖到最左却显示 49/10」而非自动）。
         if (change.changedToUpIgnoreConsumed()) {
             return change
         }

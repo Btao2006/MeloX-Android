@@ -52,6 +52,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as colorLerp
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -59,6 +61,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -132,6 +135,13 @@ fun MeloXGlassButton(
         MeloXGlassButtonStyle.Destructive -> MeloXSystemColors.Red
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val dialogBackdrop = LocalDialogGlass.current
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && dialogBackdrop != null) {
+        CompositionLocalProvider(LocalContentColor provides contentColor) {
+            DialogGlassButton(dialogBackdrop, onClick, modifier, enabled, buttonSurface, content)
+        }
+        return
+    }
     Row(
         modifier = modifier
             .meloXGlassSurface(
@@ -150,8 +160,8 @@ fun MeloXGlassButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-             .then(if (enabled && !MeloXSettingsRuntime.frostedGlassEnabled) interactiveHighlight.modifier else Modifier)
-             .then(if (enabled && !MeloXSettingsRuntime.frostedGlassEnabled) interactiveHighlight.gestureModifier else Modifier)
+             .then(if (enabled && !meloXChromeFrosted()) interactiveHighlight.modifier else Modifier)
+             .then(if (enabled && !meloXChromeFrosted()) interactiveHighlight.gestureModifier else Modifier)
             .padding(contentPadding),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -422,11 +432,12 @@ fun MeloXGlassTextField(
      * 外层已经有一块玻璃面（例如搜索栏自己画了胶囊）时传 false：否则会套两层材质。
      */
     useGlasmioMaterial: Boolean = true,
+    inputFocusRequester: FocusRequester? = null,
 ) {
     val useGlasmio = MeloXGlasmioComponents.textFieldEnabled && useGlasmioMaterial &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         androidx.compose.ui.platform.LocalView.current.isHardwareAccelerated &&
-        leadingContent == null
+        leadingContent == null && inputFocusRequester == null
     if (useGlasmio) {
         GlasmioTextField(
             value = value,
@@ -454,6 +465,7 @@ fun MeloXGlassTextField(
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
             onFocusChanged = onFocusChanged,
+            inputFocusRequester = inputFocusRequester,
         )
     }
 }
@@ -473,6 +485,7 @@ private fun MeloXLegacyGlassTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     onFocusChanged: ((Boolean) -> Unit)? = null,
+    inputFocusRequester: FocusRequester? = null,
 ) {
     // ⚠ 深色模式可读性：`textStyle` 默认值是 `TextStyle.Default`，它的 color 是
     // `Color.Unspecified`，BasicTextField 解析不到主题色时文字会掉成黑色 ——
@@ -512,12 +525,15 @@ private fun MeloXLegacyGlassTextField(
             keyboardActions = keyboardActions,
             modifier = Modifier
                 .weight(1f)
+                .then(if (inputFocusRequester != null) Modifier.focusRequester(inputFocusRequester) else Modifier)
                 .onFocusChanged { onFocusChanged?.invoke(it.isFocused) },
             decorationBox = { innerTextField ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (value.isBlank() && !placeholder.isNullOrBlank()) {
                         Text(
                             text = placeholder,
+                            maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+                            overflow = TextOverflow.Ellipsis,
                             style = resolvedTextStyle.merge(
                                 TextStyle(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .42f)),
                             ),

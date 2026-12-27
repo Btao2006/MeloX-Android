@@ -100,7 +100,7 @@ class AutoSyncDeviceRunner : Instrumentation() {
                     val current = AutoSyncPlaybackBridge.isCurrentTrack
                     val enabled = MeloXSettingsRuntime.autoSyncWordLyricsEnabled
                     try {
-                        AutoSyncPlaybackBridge.audioResolver = { audio }
+                        AutoSyncPlaybackBridge.audioResolver = { com.lladlam.melox.playback.AnalysisFile(audio) {} }
                         AutoSyncPlaybackBridge.isCurrentTrack = { true }
                         MeloXSettingsRuntime.autoSyncWordLyricsEnabled = true
                         val generationAt = SystemClock.elapsedRealtime()

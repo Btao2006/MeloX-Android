@@ -20,11 +20,17 @@ import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.ui.MeloXPageHost
 import com.lladlam.melox.ui.finishMeloXPage
 import com.lladlam.melox.ui.glass.LocalMeloXBackdrop
+import com.lladlam.melox.ui.glass.glasmio.LocalGlasmioBackdrop
 import com.lladlam.melox.ui.prepareMeloXPageWindow
 import com.lladlam.melox.ui.startMeloXPage
 import com.lladlam.melox.ui.theme.MeloXTheme
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop as rememberGlasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
 
 /**
  * **设置详情页 —— 一个真实 Activity。**
@@ -68,14 +74,49 @@ class MeloXSettingsDetailActivity : ComponentActivity() {
                     //   无玻璃 else 分支 ⇒ 长按永远没有液态效果（真机探针实证）。
                     //   模式对齐 NeteaseLogin：稳定源层（纯背景色）+ provider 包裹内容。
                     val pageBackdrop = rememberLayerBackdrop()
+                    // ★ 2026-11-11：另建一份 **Glasmio 自己的**背板并 provide。
+                    //   段控（`GlasmioSegmentedControl`）在「按下」时打开折射去采样背板，
+                    //   拿不到真实录制就会采到纯黑（浅色模式长按整段发黑的根因）。
+                    //   ⚠ Glasmio 的 Backdrop 与 kyant0 的不是同一份实现（拿不到
+                    //     `BackdropEffectScopeImpl` 会静默退灰），所以必须各自录一份。
+                    val glasmioBackdrop = rememberGlasmioLayerBackdrop()
                     Box(Modifier.fillMaxSize()) {
+                        // 🔴🔴 2026-12-12 真机截图实证（材质页长按发黑）：
+                        //   `layerBackdrop` 录的是**自身内容**（`LayerBackdropNode.draw()`
+                        //   里就是 `drawContent()`）。修饰符是**由外到内**应用的，所以
+                        //   `.background(...)` 写在 `.layerBackdrop(...)` **之前** = 画在录制层
+                        //   **外面** ⇒ 录到的是一张空图层 ⇒ lens 采样为空（透明黑）⇒
+                        //   glasmio 的 tab 路径用 idle 矩阵（浅色三行都带 -0.2 负偏移）算出
+                        //   **纯黑**。这也是「浅色黑 / 深色偏白」这一对现象的同一个来源。
+                        //   ⇒ 底色必须作为**子节点**放进录制层里（库自己的 `BackdropHost`
+                        //     就是这个结构：`Box(layerBackdrop(...)) { 内容 }`）。
                         Box(
                             Modifier
                                 .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.background)
-                                .layerBackdrop(pageBackdrop),
-                        )
-                        CompositionLocalProvider(LocalMeloXBackdrop provides pageBackdrop) {
+                                .layerBackdrop(pageBackdrop)
+                                .glasmioLayerBackdrop(glasmioBackdrop)
+                                .glasmioTrackBackdropPosition(glasmioBackdrop),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.background),
+                            )
+                        }
+                        CompositionLocalProvider(
+                            LocalMeloXBackdrop provides pageBackdrop,
+                            LocalGlasmioBackdrop provides glasmioBackdrop,
+                            // 🔴🔴 2026-12-12（材质页长按发黑）：
+                            //   glasmio 库的玻璃/lens 读的是 **它自己**的
+                            //   `LocalGlassBackdrop` / `LocalBlurBackdrop`，而本页之前只
+                            //   provide 了 MeloX 自封装的 `LocalGlasmioBackdrop` ⇒ 库侧
+                            //   拿到的是默认空背板 ⇒ lens 采样为 0 ⇒ 浅色 idle 矩阵
+                            //   （三行都带 -0.2 负偏移）算出来就是**纯黑**；
+                            //   深色矩阵负偏移仅 -0.07 所以深色下反而偏白（用户现象完全对上）。
+                            //   ⇒ 把已经录好页面底色的那份背板同时 provide 给库侧。
+                            LocalGlassBackdrop provides glasmioBackdrop,
+                            LocalBlurBackdrop provides glasmioBackdrop,
+                        ) {
                             MeloXSettingsDetailPage(intent, ::finishMeloXPage)
                         }
                     }
@@ -127,9 +168,60 @@ internal fun MeloXSettingsDetailPage(
     onBack: () -> Unit,
     session: NeteaseSessionStore = rememberNeteaseSessionStore(),
 ) {
-    val route = intent.getStringExtra("settings_route")
-        ?.let { name -> SettingsRoute.entries.firstOrNull { it.name == name } } ?: return
-    val source = intent.getStringExtra("settings_source")
-        ?.let { runCatching { MusicSource.valueOf(it) }.getOrNull() } ?: MusicSource.Netease
-    SettingsDetailScreen(route, source, session, onBack)
+    // 🔴🔴 2026-11-14 崩溃修复（用户：「横屏点外观闪退」，RenderThread 栈溢出
+    //   SIGSEGV、512 帧全在 `computeTransformImpl` 无限递归 = 渲染树成环）：
+    //   内嵌详情 pane（横屏 list-detail）时，MainActivity 的 `LocalGlasmioBackdrop`
+    //   （录制节点 = 外层 recede Box，录制内容**包含整个页面含本 pane**）顺着
+    //   CompositionLocal 传进来 ⇒ 本页玻璃控件（GlasmioSegmentedControl / 玻璃开关
+    //   / 液态滑杆）采样它 = **录制内容包含采样者自身** ⇒ RenderNode 自包含环。
+    //   竖屏开独立 Activity 不崩，是因为 Activity 自己录了一份**纯背景兄弟层**
+    //   （L81-95，录制节点在内容之外、采到的只有背景色）。
+    //   ⇒ 内嵌版与独立版同构：本页自己录纯背景兄弟层再 provide，玻璃控件采到的
+    //   只有背景纯色，结构上不存在成环路径；`LocalGlassAppearance` 不降级 ⇒
+    //   液态玻璃材质（折射轨道等）完整保留。
+    val pageBackdrop = rememberLayerBackdrop()
+    val glasmioBackdrop = rememberGlasmioLayerBackdrop()
+    Box(Modifier.fillMaxSize()) {
+        // 同上（Activity 版）：底色是**录制层的子节点**，不是录制层外面的 `.background()`。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdrop(pageBackdrop)
+                .glasmioLayerBackdrop(glasmioBackdrop)
+                .glasmioTrackBackdropPosition(glasmioBackdrop),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+            )
+        }
+        CompositionLocalProvider(
+            LocalMeloXBackdrop provides pageBackdrop,
+            LocalGlasmioBackdrop provides glasmioBackdrop,
+            // 🔴🔴 2026-12-13 横屏闪退修复（用户：「横屏点击材质设置就闪退」）：
+            //   内嵌 pane 分支（`MeloXListDetailLayout:479` 直接调本函数）**没有**外层
+            //   Activity 那圈 provider ⇒ glasmio 库的 `LocalGlassBackdrop` 拿到默认实现，
+            //   其 getter 是 `error("Glass controls must be hosted by GlasmioBackdropHost
+            //   or GlasmioBackdropProvider")` ⇒ 材质页的切换滑块
+            //   （`GlasmioSegmentedControl`）一读 local 就抛 IllegalStateException：
+            //     at GlasmioSegmentedControl(GlassControls.kt:1009)
+            //     at MaterialChoiceSlider(MeloXMaterialSettingsPage.kt:244)
+            //   竖屏开独立 Activity 不崩，是因为那一层已经把这两个 key provide 出去了。
+            //   ⇒ 两个 key 必须 provide 在**本函数内**，内嵌 / 独立两条路才同构。
+            //   ⚠ 背板用本页自己那份「纯背景兄弟层」，⛔ 不能传外层的录制背板：
+            //     内嵌时外层录制内容包含本 pane 自身 ⇒ RenderNode 自包含环
+            //     （2026-11-14 那次的 SIGSEGV / 栈溢出就是这么来的，见函数头注释）。
+            LocalGlassBackdrop provides glasmioBackdrop,
+            LocalBlurBackdrop provides glasmioBackdrop,
+        ) {
+            val routeName = intent.getStringExtra("settings_route")
+            val route = routeName?.let { name -> SettingsRoute.entries.firstOrNull { it.name == name } }
+            if (route != null) {
+                val source = intent.getStringExtra("settings_source")
+                    ?.let { runCatching { MusicSource.valueOf(it) }.getOrNull() } ?: MusicSource.Netease
+                SettingsDetailScreen(route, source, session, onBack)
+            }
+        }
+    }
 }

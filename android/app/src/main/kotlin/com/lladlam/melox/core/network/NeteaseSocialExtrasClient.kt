@@ -14,7 +14,10 @@ data class MeloXUserPlayRecord(val song: SearchSong, val playCount: Int, val sco
 data class MeloXCommentRepliesPage(val ownerComment: MeloXMusicComment?, val replies: List<MeloXMusicComment>, val totalCount: Int, val hasMore: Boolean, val nextTime: Long)
 data class MeloXCommentsPage(val hotComments: List<MeloXMusicComment>, val comments: List<MeloXMusicComment>, val totalCount: Int, val hasMore: Boolean, val nextOffset: Int, val beforeTime: Long)
 
-class NeteaseSocialExtrasClient(cookieProvider: () -> String, httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared) {
+class NeteaseSocialExtrasClient(cookieProvider: () -> String, httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+    context: android.content.Context? = null,
+) {
+    private val migration = com.lladlam.melox.core.provider.netease.LegacyNeteaseCommunity(context, cookieProvider)
     private val cookieProvider = cookieProvider
     private val eapi = NeteaseAuthenticatedEapi(cookieProvider, httpClient)
     private val weapi = NeteaseAuthenticatedWeapi(cookieProvider, httpClient)
@@ -29,6 +32,7 @@ class NeteaseSocialExtrasClient(cookieProvider: () -> String, httpClient: OkHttp
     }
 
     suspend fun songComments(songId: Long, offset: Int = 0, beforeTime: Long = 0L, limit: Int = 20): MeloXCommentsPage = withContext(Dispatchers.IO) {
+        migration.comments(songId, offset, beforeTime, limit)?.let { return@withContext it }
         val response = socialRead("/api/v1/resource/comments/R_SO_4_$songId", JSONObject().put("rid", songId).put("limit", limit.coerceIn(1, 100)).put("offset", offset.coerceAtLeast(0)).put("beforeTime", beforeTime), allowGuest = true)
         val hot = if (offset == 0) parseComments(response.optJSONArray("hotComments")) else emptyList(); val comments = parseComments(response.optJSONArray("comments"))
         val total = response.optInt("total", offset + comments.size).coerceAtLeast(offset + comments.size); val more = response.optBoolean("more", offset + comments.size < total) && comments.isNotEmpty()
@@ -37,6 +41,7 @@ class NeteaseSocialExtrasClient(cookieProvider: () -> String, httpClient: OkHttp
     }
 
     suspend fun songCommentReplies(songId: Long, parentCommentId: Long, time: Long = -1L, limit: Int = 20): MeloXCommentRepliesPage = withContext(Dispatchers.IO) {
+        migration.replies(songId, parentCommentId, time, limit)?.let { return@withContext it }
         val response = socialRead("/api/resource/comment/floor/get", JSONObject().put("parentCommentId", parentCommentId).put("threadId", "R_SO_4_$songId").put("time", time).put("limit", limit.coerceIn(1, 100)), allowGuest = true)
         val data = response.optJSONObject("data") ?: JSONObject(); val owner = parseComment(data.optJSONObject("ownerComment"))?.first; val values = data.optJSONArray("comments") ?: JSONArray(); var nextTime = time
         val replies = buildList { for (index in 0 until values.length()) { val parsed = parseComment(values.optJSONObject(index)) ?: continue; add(parsed.first); if (parsed.second > 0L) nextTime = parsed.second } }
@@ -47,11 +52,23 @@ class NeteaseSocialExtrasClient(cookieProvider: () -> String, httpClient: OkHttp
     suspend fun shareSongToTimeline(songId: Long, message: String = "") = shareResourceToTimeline("song", songId, message)
     suspend fun sendResourceToUser(resourceType: String, resourceId: Long, userId: Long, message: String = "") = withContext(Dispatchers.IO) {
         require(resourceType in setOf("song", "playlist", "album")) { "不支持的网易云资源类型" }
-        eapi.post("/api/msg/private/send", JSONObject().put("id", resourceId).put("msg", message).put("type", resourceType).put("userIds", "[$userId]")); Unit
+        require(resourceId > 0 && userId > 0)
+        val before = cookieProvider()
+        val input = JSONObject().put("action", "directShare").put("kind", resourceType)
+            .put("resource", resourceId.toString()).put("user", userId.toString())
+        val expected = JSONObject().put("id", resourceId).put("type", resourceType).put("userIds", "[$userId]")
+        val plan = migration.mutation(input, "directShare", expected)
+        eapi.post("/api/msg/private/send", plan.payload.put("msg", message), expected = before, current = plan.current)
+        check(plan.current())
     }
     suspend fun shareResourceToTimeline(resourceType: String, resourceId: Long, message: String = "") = withContext(Dispatchers.IO) {
         require(resourceType in setOf("song", "playlist")) { "网易云音乐暂不支持将此类型的内容转发到动态" }
-        eapi.post("/api/share/friends/resource", JSONObject().put("type", resourceType).put("msg", message).put("id", resourceId)); Unit
+        require(resourceId > 0)
+        val before = cookieProvider()
+        val input = JSONObject().put("action", "timelineShare").put("kind", resourceType).put("resource", resourceId.toString())
+        val plan = migration.mutation(input, "timelineShare", JSONObject().put("type", resourceType).put("id", resourceId))
+        eapi.post("/api/share/friends/resource", plan.payload.put("msg", message), expected = before, current = plan.current)
+        check(plan.current())
     }
 
     private fun socialRead(path: String, data: JSONObject, allowGuest: Boolean = false): JSONObject {

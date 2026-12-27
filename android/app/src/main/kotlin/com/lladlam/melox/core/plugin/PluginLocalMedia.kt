@@ -6,19 +6,55 @@ import com.lladlam.melox.core.music.provider.MeloXUnifiedFavorites
 import com.lladlam.melox.core.provider.local.LocalMediaScanner
 import com.lladlam.melox.core.provider.local.LocalMusicRepository
 import com.lladlam.melox.core.provider.local.LocalPlaylist
+import com.lladlam.melox.core.provider.local.LocalPlaylistMembers
 import com.lladlam.melox.core.provider.local.LocalRecognitionCoordinator
 import com.lladlam.melox.core.provider.local.LocalTrackRecord
 import java.util.UUID
+import com.lladlam.melox.core.provider.local.localAlbumGroups
+import com.lladlam.melox.core.provider.local.LocalFileAccess
+import com.lladlam.melox.core.provider.local.LocalScanReport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class PluginLocalMedia(context: Context) {
+/** Local scan shortcuts use the existing operation, never a resource menu or arbitrary subpage. */
+internal fun localScanPageAllowed(manifest: PluginManifest, request: JSONObject): Boolean {
+    val entry = request.opt("entry") as? String ?: return false
+    if (request.opt("page") != entry || request.has("scope")) return false
+    if (entry == "scan") return true // original local-media UI contract
+    val slot = when (entry) {
+        "home-scan" -> PluginUiSlot.Home
+        "service-scan" -> PluginUiSlot.Services
+        else -> return false
+    }
+    return manifest.sourceId == com.lladlam.melox.core.provider.local.LegacyLocalPlugin.search.source &&
+        manifest.contributions.any { it.id == entry && it.slot == slot }
+}
+
+internal class PluginLocalMedia(context: Context) : java.io.Closeable {
     private val appContext = context.applicationContext
     private val repository = LocalMusicRepository(appContext)
 
-    fun playbackUri(id: String): Uri? {
+    private val scanner = LocalMediaScanner(appContext, repository)
+    private val scanScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scanLock = Any()
+    private var work: Job? = null
+    private var lastReport: String? = null
+    private var scanFailed = false
+
+    fun playbackUri(id: String): Uri? = playbackLease(id)?.first
+
+    fun playbackLease(id: String): Pair<Uri, () -> Boolean>? {
         if (!id.matches(Regex("[a-f0-9]{64}"))) return null
-        return repository.track(id)?.contentUri?.let(Uri::parse)?.takeIf { it.scheme == "content" }
+        val row = repository.track(id) ?: return null
+        val uri = LocalFileAccess.resolve(appContext, repository, row) ?: return null
+        return uri to { LocalFileAccess.permitted(appContext, repository, row) }
     }
 
     fun isFavorite(id: String): Boolean = repository.track(id)?.isFavorite == true
@@ -71,53 +107,37 @@ internal class PluginLocalMedia(context: Context) {
         require(query.length <= 1024 && page.toDouble() == page.toInt().toDouble() && page.toInt() > 0 &&
             size.toDouble() == size.toInt().toDouble() && size.toInt() in 1..100) { "INVALID_ARGUMENT" }
         val keyword = query.trim()
-        val records = repository.tracks().filter { record ->
-            listOf(record.recognizedTitle, record.recognizedArtist, record.recognizedAlbum,
-                record.title, record.displayName, record.artist, record.album)
-                .any { it?.contains(keyword, ignoreCase = true) == true }
-        }
+        val records = repository.tracks().filter { it.matchesSearch(keyword) }
         return page(records, page.toInt(), size.toInt(), ::track)
     }
 
     fun albums(method: String, args: JSONArray): JSONObject {
-        val tracks = repository.tracks()
-        val grouped = tracks.mapNotNull { record ->
-            val albumName = (record.recognizedAlbum ?: record.album).trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            albumName to record
-        }.groupBy { (albumName, _) -> albumName.lowercase() }
-            .values
-            .map { entries ->
-                val title = entries.first().first
-                val records = entries.map { it.second }
-                val id = PluginPackageTrust.sha256("album:$title".toByteArray(Charsets.UTF_8))
-                val artistNames = records.map { (it.recognizedArtist ?: it.artist).trim() }
-                    .filter { it.isNotEmpty() }.distinct().take(16)
-                Triple(id, title, records to artistNames)
-            }
-            .sortedBy { it.second.lowercase() }
+        val grouped = localAlbumGroups(repository.tracks()) { title ->
+            PluginPackageTrust.sha256("album:$title".toByteArray(Charsets.UTF_8))
+        }
 
         return when (method) {
             "searchAlbums" -> {
                 val query = args.getString(0).trim()
                 val page = args.getInt(1)
                 val size = args.getInt(2)
-                val matched = grouped.filter { (_, title, extra) ->
-                    query.isEmpty() || title.contains(query, ignoreCase = true) ||
-                        extra.second.any { it.contains(query, ignoreCase = true) }
+                val matched = grouped.filter { group ->
+                    query.isEmpty() || group.title.contains(query, ignoreCase = true) ||
+                        group.artists.any { it.contains(query, ignoreCase = true) }
                 }
-                page(matched, page, size) { (id, title, extra) ->
-                    albumSummary(id, title, extra.first, extra.second)
+                page(matched, page, size) { group ->
+                    albumSummary(group.id, group.title, group.tracks, group.artists)
                 }
             }
             "albumDetail" -> {
                 val id = args.getString(0)
                 val page = args.getInt(1)
                 val size = args.getInt(2)
-                val target = grouped.firstOrNull { it.first == id } ?: error("NOT_FOUND")
-                val records = target.third.first
+                val target = grouped.firstOrNull { it.accepts(id) } ?: error("NOT_FOUND")
+                // Echo the requested historical identity; the wire codec checks for exact equality.
                 JSONObject()
-                    .put("summary", albumSummary(target.first, target.second, records, target.third.second))
-                    .put("tracks", page(records, page, size, ::track))
+                    .put("summary", albumSummary(id, target.title, target.tracks, target.artists))
+                    .put("tracks", page(target.tracks, page, size, ::track))
             }
             else -> error("UNSUPPORTED_OPERATION")
         }
@@ -165,19 +185,40 @@ internal class PluginLocalMedia(context: Context) {
         }
     }
 
-    suspend fun scan(): JSONObject {
-        val before = repository.tracks().map { it.fileKey }.toSet()
-        val records = LocalMediaScanner(appContext, repository).scanAll()
-        val after = records.map { it.fileKey }.toSet()
-        return JSONObject()
-            .put("total", records.size)
-            .put("added", (after - before).size)
-            .put("updated", (after intersect before).size)
-            .put("removed", (before - after).size)
+    suspend fun scan(current: () -> Boolean): JSONObject = scanJson(scanner.scanReport(current))
+
+    fun startScan(current: () -> Boolean): JSONObject = synchronized(scanLock) {
+        check(current()) { "CANCELLED" }
+        if (work?.isActive == true) return@synchronized scanStatus()
+        lastReport = null
+        scanFailed = false
+        work = scanScope.launch {
+            try {
+                val report = scanner.scanReport(current)
+                synchronized(scanLock) { if (current()) lastReport = scanJson(report).toString() }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { synchronized(scanLock) { scanFailed = true } }
+        }
+        JSONObject().put("state", "running")
     }
 
+    fun scanStatus(): JSONObject = synchronized(scanLock) {
+        when {
+            work?.isActive == true -> JSONObject().put("state", "running")
+            scanFailed -> JSONObject().put("state", "failed")
+            lastReport != null -> JSONObject(requireNotNull(lastReport)).put("state", "complete")
+            else -> JSONObject().put("state", "idle")
+        }
+    }
+
+    private fun scanJson(report: LocalScanReport) = JSONObject().put("total", report.records.size)
+        .put("added", report.added).put("updated", report.updated).put("removed", report.removed)
+        .put("incompleteSources", report.incompleteSources)
+
+    override fun close() { scanScope.cancel() }
+
     suspend fun recognize(trackId: String): JSONObject {
-        val outcome = LocalRecognitionCoordinator(appContext, repository).recognize(trackId)
+        val outcome = LocalRecognitionCoordinator(appContext, repository, allowPluginRanking = false).recognize(trackId)
         val matched = outcome.matched
         return JSONObject()
             .put("matched", matched != null)
@@ -200,11 +241,13 @@ internal class PluginLocalMedia(context: Context) {
             "playlistDetail" -> {
                 val playlist = lookup()
                 val indexed = repository.tracks().associateBy { it.fileKey }
-                val members = playlist.trackKeys.distinct().mapNotNull(indexed::get)
-                val tracks = page(members, args.getInt(1), args.getInt(2), ::track)
-                val items = tracks.getJSONArray("items")
-                val memberIds = JSONArray()
-                for (i in 0 until items.length()) memberIds.put(items.getJSONObject(i).getString("id"))
+                val members = playlist.trackKeys.mapIndexedNotNull { position, key -> indexed[key]?.let { position to it } }
+                val number = args.getInt(1)
+                val size = args.getInt(2)
+                val tracks = page(members, number, size) { track(it.second) }
+                val offset = ((number - 1L) * size).coerceAtMost(members.size.toLong()).toInt()
+                val identity = LocalPlaylistMembers(playlist)
+                val memberIds = JSONArray(members.drop(offset).take(size).map { identity.id(it.first) })
                 JSONObject().put("summary", summary(playlist).put("trackCount", members.size)).put("tracks", tracks).put("memberIds", memberIds)
             }
             "createPlaylist" -> LocalPlaylist(UUID.randomUUID().toString(), name(0)).also(repository::savePlaylist).let(::summary)
@@ -218,19 +261,22 @@ internal class PluginLocalMedia(context: Context) {
                 JSONObject.NULL
             }
             "removePlaylistMember" -> lookup().let {
-                repository.savePlaylist(it.copy(trackKeys = it.trackKeys.filterNot { key -> key == args.getString(1) }))
+                val at = LocalPlaylistMembers(it).position(args.getString(1))
+                repository.savePlaylist(it.copy(trackKeys = it.trackKeys.toMutableList().apply { removeAt(at) }))
                 JSONObject.NULL
             }
             "movePlaylistMember" -> lookup().let {
-                val keys = it.trackKeys.toMutableList()
-                val member = args.getString(1)
-                val anchorId = args.getString(2)
-                require(member != anchorId && keys.count { key -> key == member } == 1 &&
-                    keys.count { key -> key == anchorId } == 1) { "INVALID_ARGUMENT" }
-                keys.remove(member)
-                val anchor = keys.indexOf(anchorId)
-                keys.add(anchor + if (args.getBoolean(3)) 0 else 1, member)
-                repository.savePlaylist(it.copy(trackKeys = keys))
+                val identity = LocalPlaylistMembers(it)
+                val from = identity.position(args.getString(1))
+                val anchor = identity.position(args.getString(2))
+                require(from != anchor) { "INVALID_ARGUMENT" }
+                val destination = anchor - (if (from < anchor) 1 else 0) + (if (args.getBoolean(3)) 0 else 1)
+                if (destination != from) {
+                    val keys = it.trackKeys.toMutableList()
+                    val moved = keys.removeAt(from)
+                    keys.add(destination, moved)
+                    repository.savePlaylist(it.copy(trackKeys = keys))
+                }
                 JSONObject.NULL
             }
             else -> error("UNSUPPORTED_OPERATION")

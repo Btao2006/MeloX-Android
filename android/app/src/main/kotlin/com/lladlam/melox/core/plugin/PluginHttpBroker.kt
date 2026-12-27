@@ -1,5 +1,6 @@
 package com.lladlam.melox.core.plugin
 
+import com.lladlam.melox.core.network.singleUse
 import com.lladlam.melox.core.network.readBoundedBytes
 import java.net.InetAddress
 import java.net.Proxy
@@ -18,6 +19,13 @@ import okio.buffer
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** V1 permissions remain origin-based, but an individual broker belongs to one host entry point. */
+internal enum class PluginBrokerUse {
+    Http, ResolvingHttp, Playback, Download, Artwork, OAuthExchange, OAuthRefresh, Validation;
+    val http get() = this == Http || this == ResolvingHttp
+    val media get() = this == Playback || this == Download || this == ResolvingHttp
+}
+
 /** Per-invocation broker. Never shares the app's cookies, interceptors, proxy or authenticators. */
 class PluginHttpBroker internal constructor(
     private val manifest: PluginManifest,
@@ -25,6 +33,7 @@ class PluginHttpBroker internal constructor(
     private val lanOrigin: HttpUrl? = null,
     private val lanCredentialValue: String? = null,
     private val loginJar: MutableMap<String, String>? = null,
+    private val use: PluginBrokerUse = PluginBrokerUse.Http,
     private val accountCurrent: () -> Boolean = { true },
 ) : java.io.Closeable {
     internal constructor(
@@ -32,10 +41,11 @@ class PluginHttpBroker internal constructor(
         credential: PluginAccountVault.Lease? = null,
         lanOrigin: HttpUrl? = null,
         lanCredentialValue: String? = null,
+        use: PluginBrokerUse = PluginBrokerUse.Http,
         accountCurrent: () -> Boolean = { true },
-    ) : this(manifest, credential, lanOrigin, lanCredentialValue, null, accountCurrent)
+    ) : this(manifest, credential, lanOrigin, lanCredentialValue, null, use, accountCurrent)
 
-    init { require(credential == null || credential.source == manifest.sourceId) { "credential source mismatch" } }
+    init { require(manifest.apiVersion == 1) { "unsupported legacy broker protocol" }; require(credential == null || credential.source == manifest.sourceId) { "credential source mismatch" } }
     private val requests = AtomicInteger()
     private val calls = java.util.concurrent.ConcurrentHashMap.newKeySet<Call>()
     @Volatile private var closed = false
@@ -53,6 +63,7 @@ class PluginHttpBroker internal constructor(
         com.lladlam.melox.core.network.RestrictedHttpClient.create(baseClient, followRedirects = false) else baseClient
 
     fun request(json: String): String {
+        require(use.http) { "PERMISSION_DENIED" }
         check(!closed) { "plugin request cancelled" }
         require(json.toByteArray(Charsets.UTF_8).size <= 48 * 1024) { "request too large" }
         PluginJson.check(json, 48 * 1024)
@@ -95,9 +106,11 @@ class PluginHttpBroker internal constructor(
             val auth = manifest.authentication ?: error("credential permission denied")
             require(auth.type in setOf("apiToken", "oauth2Pkce", "session") && initialPreviewUrl.host in auth.domains) { "PERMISSION_DENIED" }
         }
+        val jarHosts = manifest.loginJarHost?.let { setOf(it) }
+            ?: manifest.authentication?.let { it.domains + it.loginDomains }.orEmpty()
         if (wantsJar) {
             val auth = manifest.authentication ?: error("login jar permission denied")
-            require(auth.type in setOf("apiToken", "session") && initialPreviewUrl.host in (auth.domains + auth.loginDomains)) {
+            require(auth.type in setOf("apiToken", "session") && initialPreviewUrl.host in jarHosts) {
                 "PERMISSION_DENIED"
             }
         }
@@ -110,9 +123,7 @@ class PluginHttpBroker internal constructor(
             jarCookies = jarSnapshot,
             authAllowed = wantsCredential && lanOrigin == null &&
                 manifest.authentication?.let { initialPreviewUrl.host in it.domains } == true,
-            jarAllowed = wantsJar && manifest.authentication?.let {
-                initialPreviewUrl.host in (it.domains + it.loginDomains)
-            } == true,
+            jarAllowed = wantsJar && initialPreviewUrl.host in jarHosts,
         )
         val vars = PluginBrokerCrypto.evaluateBindings(rawBindings, cryptoContext)
         val (resolvedUrlString, urlUsedSecret) = PluginBrokerCrypto.resolve(rawUrl, cryptoContext, vars)
@@ -156,11 +167,10 @@ class PluginHttpBroker internal constructor(
                 if (cookieString.isNotEmpty()) builder.header("Cookie", cookieString)
             }
             when (method) {
-                "POST" -> builder.post(body.toRequestBody(mediaType))
-                "PUT" -> builder.put(body.toRequestBody(mediaType))
+                "POST" -> builder.post(body.toRequestBody(mediaType).singleUse())
+                "PUT" -> builder.put(body.toRequestBody(mediaType).singleUse())
                 "DELETE" -> {
-                    if (body.isEmpty()) builder.method("DELETE", null)
-                    else builder.method("DELETE", body.toRequestBody(mediaType))
+                    builder.method("DELETE", body.toRequestBody(if (body.isEmpty()) null else mediaType).singleUse())
                 }
             }
             val call = client.newCall(builder.build())
@@ -178,7 +188,7 @@ class PluginHttpBroker internal constructor(
                         if (canFollowJar) {
                             val rawLocation = response.header("Location")
                             val next = rawLocation?.let(url::resolve)
-                            val allowedJarHosts = manifest.authentication?.let { it.domains + it.loginDomains }.orEmpty()
+                            val allowedJarHosts = jarHosts
                             if (next != null && next.scheme == "https" && next.port == 443 &&
                                 next.username.isEmpty() && next.password.isEmpty() && next.host in allowedJarHosts &&
                                 next.toString().length <= 4096) {
@@ -254,7 +264,7 @@ class PluginHttpBroker internal constructor(
         require(lease.policy == auth) { "AUTH_EXPIRED" }
         check(lease.expiresAt == null || lease.expiresAt > System.currentTimeMillis()) { "AUTH_EXPIRED" }
         return when (auth.type) {
-            "session" -> lease.fields
+            "session" -> lease.fields.also { require(LegacyAccountLink.validFields(manifest.sourceId, it)) }
             "apiToken", "oauth2Pkce" -> mapOf("token" to lease.token)
             else -> error("credential permission denied")
         }
@@ -289,10 +299,14 @@ class PluginHttpBroker internal constructor(
         ) { "PERMISSION_DENIED" }
     }
 
-    fun authorizeMediaUrl(url: String) = authorize(url.toHttpUrl(), allowMediaSuffix = true)
+    fun authorizeMediaUrl(url: String) {
+        require(use.media) { "PERMISSION_DENIED" }
+        authorize(url.toHttpUrl(), allowMediaSuffix = true)
+    }
 
     /** LAN artwork uses the origin-bound credential. Public artwork remains anonymous. */
     internal fun imageBytes(url: String): ByteArray {
+        require(use == PluginBrokerUse.Artwork) { "PERMISSION_DENIED" }
         val destination = url.toHttpUrl()
         authorize(destination)
         check(!closed && accountCurrent())
@@ -327,6 +341,11 @@ class PluginHttpBroker internal constructor(
 
     /** Host-only OAuth exchange; plugin JS has no access to form fields or the token response. */
     internal fun tokenRequest(url: String, fields: Map<String, String>): JSONObject {
+        require(when (use) {
+            PluginBrokerUse.OAuthExchange -> fields["grant_type"] == "authorization_code"
+            PluginBrokerUse.OAuthRefresh -> fields["grant_type"] == "refresh_token"
+            else -> false
+        }) { "PERMISSION_DENIED" }
         val destination = url.toHttpUrl()
         authorize(destination)
         check(!closed && accountCurrent()) { "plugin session revoked" }
@@ -401,8 +420,9 @@ class PluginHttpBroker internal constructor(
         return auth.header to (auth.prefix + lease.token)
     }
 
-    fun mediaClient(credentialRequested: Boolean = false): OkHttpClient =
-        (if (credentialRequested) baseClient else mediaDnsClient).newBuilder().callTimeout(0, TimeUnit.SECONDS)
+    fun mediaClient(credentialRequested: Boolean = false): OkHttpClient {
+        require(use.media) { "PERMISSION_DENIED" }
+        return (if (credentialRequested) baseClient else mediaDnsClient).newBuilder().callTimeout(0, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS).addInterceptor { chain ->
             val call = chain.call()
             calls.add(call)
@@ -466,6 +486,7 @@ class PluginHttpBroker internal constructor(
         }.build().let { mediaClient ->
             if (lanOrigin?.scheme == "http") com.lladlam.melox.core.network.RestrictedHttpClient.create(mediaClient, followRedirects = false) else mediaClient
         }
+    }
 
     override fun close() {
         closed = true
@@ -486,22 +507,6 @@ class PluginHttpBroker internal constructor(
         }
 
         private val FORBIDDEN_HEADERS = setOf("host", "connection", "content-length", "transfer-encoding", "proxy-authorization", "proxy-connection", "upgrade")
-        fun isPublicAddress(address: InetAddress): Boolean {
-            if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
-                address.isSiteLocalAddress || address.isMulticastAddress) return false
-            val bytes = address.address.map { it.toInt() and 255 }
-            if (bytes.size == 16) {
-                return bytes[0] in 0x20..0x3f &&
-                    !(bytes[0] == 0x20 && bytes[1] == 0x01 &&
-                        ((bytes[2] == 0x0d && bytes[3] == 0xb8) || bytes[2] < 2)) &&
-                    !(bytes[0] == 0x20 && bytes[1] == 0x02) && !(bytes[0] == 0x3f && bytes[1] == 0xff)
-            }
-            if (bytes.size != 4) return false
-            val a = bytes[0]; val b = bytes[1]; val c = bytes[2]
-            return a !in setOf(0, 10, 127) && a < 224 &&
-                !(a == 100 && b in 64..127) && !(a == 169 && b == 254) &&
-                !(a == 172 && b in 16..31) && !(a == 192 && (b == 168 || b == 0 || b == 88 && c == 99)) &&
-                !(a == 198 && (b in 18..19 || b == 51 && c == 100)) && !(a == 203 && b == 0 && c == 113)
-        }
+        fun isPublicAddress(address: InetAddress): Boolean = PluginPublicDns.isPublicAddress(address)
     }
 }

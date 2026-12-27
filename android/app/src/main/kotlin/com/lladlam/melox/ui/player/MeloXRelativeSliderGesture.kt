@@ -53,6 +53,14 @@ import kotlin.math.abs
 internal const val MeloXSliderPressedScale = 1.10f
 
 /**
+ * 按住放大时**横向幅度占纵向的比值**（2026-11-12 用户口径：「横向可以放大，
+ * 但幅度不要这么大；变粗正常」）。等比（1.10×1.10）会让整条进度/音量条横向
+ * 明显拉长，观感是「条变长了」；改为横向只放纵向的 30%（s=1.10 ⇒ 横向≈1.03），
+ * 视觉以「变粗」为主、横向几乎不动。⚠ 必须做成**与 s 挂钩的比例**而不是固定值：
+ * 按压弹簧从 1→1.10 全程横向/纵向同步插值，不会出现"横向一步到位"的阶跃。 */
+internal const val MeloXSliderPressedScaleHorizontalRatio = 0.3f
+
+/**
  * 「快速点按」判定窗口：从按下到松手的时长上限。
  *
  * ⚠ 为什么要这道闸门：没有它，任何「按住不动 → 松手」都会跳值，而用户的原始口径是
@@ -131,6 +139,14 @@ internal class MeloXRelativeSliderGesture(
         //   若把这种重复当成本次手势「拖动过」，快速点按就会被误判 ⇒ 点按跳转永远失效。
         if (abs(delta) <= MeloXSliderValueEpsilon) return null
         changed = true
+        // 🔴🔴 2026-11-13（用户三选一：B 相对位移）：
+        //   「无论按在哪，音量从当前值开始，按手指位移增减。唯一权衡是按下点远离
+        //   当前值时往该端点方向拖不满」—— 这就是最朴素的 **startValue + delta**
+        //   （按下锚定当前值、手指相对位移 1:1 线性），无任何行程补偿。
+        //   ⚠ 不要再加 gain / 行程缩放（2026-11-13 反转记录）：补偿会把「按下点→端」
+        //     的行程放大/缩小，anchorRaw 靠近端点时 gain 骤增 ⇒ 手指微动跑一大截、
+        //     忽快忽慢（用户报「有时进度慢、有时又很快」）。相对位移就是要**恒定**：
+        //     拖多少 = 值动多少，快慢一致。点按（无位移）仍由 [finish] 的 tapValue 跳转。
         return (startValue + delta).coerceIn(valueRange.start, valueRange.endInclusive)
     }
 
@@ -210,6 +226,13 @@ internal fun rememberMeloXSliderPressScale(active: Boolean): State<Float> =
 /**
  * 把**任意内容**（滑块本体、两侧喇叭图标、整行音量条）按 [pressScale] 绕自身中心缩放。
  *
+ * 🔴 2026-11-12（用户：「按住放大是等比，横向不要放大那么多，变粗正常；横向可以放大，
+ * 但幅度不要这么大」）：
+ *   **分轴缩放** —— 纵向保持 [MeloXSliderPressedScale]（变粗），横向只放
+ *   [MeloXSliderPressedScaleHorizontalRatio] 的幅度（s=1.10 ⇒ ≈1.03）。⚠ 音量行两侧
+ *   喇叭图标也随行一起纵向变粗（轻微拉伸）——这是早期「两侧图标跟着滑块一起缩放」
+ *   的用户口径（否则「左右按钮不跟随好怪」）；图标是矢量字形、随画布矩阵重栅格化。
+ *
  * ⚠ 只改绘制、不动布局与命中测试；静息 `s == 1f` 直接透传 ⇒ 静止态逐像素等价。
  * ⚠ 参数不能叫 `scale`：会和 [androidx.compose.ui.graphics.drawscope.scale] 撞名。
  */
@@ -219,7 +242,9 @@ internal fun Modifier.meloXSliderPressVisual(pressScale: State<Float>): Modifier
         if (s == 1f) {
             drawContent()
         } else {
-            scale(s, s, Offset(size.width / 2f, size.height / 2f)) {
+            // 横向幅度 = 纵向幅度的比例（s=1.10 ⇒ 横向 1.03）；与 s 挂钩 ⇒ 弹簧全程同步插值。
+            val sx = 1f + (s - 1f) * MeloXSliderPressedScaleHorizontalRatio
+            scale(sx, s, Offset(size.width / 2f, size.height / 2f)) {
                 this@drawWithContent.drawContent()
             }
         }

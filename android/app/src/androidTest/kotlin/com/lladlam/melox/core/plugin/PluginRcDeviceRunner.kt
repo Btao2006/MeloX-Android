@@ -16,8 +16,11 @@ import org.json.JSONArray
 /** No user credentials or external API. Invoke using the documented runner Gradle property. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PluginRcDeviceRunner : Instrumentation() {
+    private var migration = false
+    private var mutationTrial = false
     private var online = false
     private var catalog = false
+    private var catalogTrial = false
     private var local = false
     private var faults = false
     private var crashStage: String? = null
@@ -29,7 +32,10 @@ class PluginRcDeviceRunner : Instrumentation() {
     private var wireFields = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        migration = arguments?.getString("migration") == "true"
+        mutationTrial = arguments?.getString("manualMutationTrial")=="true"
         online = arguments?.getString("online") == "true"
+        catalogTrial = arguments?.getString("catalogTrial") == "true"
         catalog = arguments?.getString("catalog") == "true"
         local = arguments?.getString("local") == "true"
         faults = arguments?.getString("faults") == "true"
@@ -45,6 +51,11 @@ class PluginRcDeviceRunner : Instrumentation() {
     override fun onStart() {
         val evidence = mutableListOf<String>()
         try {
+            if(mutationTrial){
+                PluginRcMutationTrial.run(this)
+                finish(Activity.RESULT_OK,Bundle().apply{putString("rcStatus","PASS");putString("result","PASS explicit signed mutation trial against in-memory counter")})
+                return
+            }
             crashStage?.let { PluginRcCrashChecks.interrupt(this, it, crashKind) }
             recoverStage?.let { stage ->
                 finish(Activity.RESULT_OK, Bundle().apply { putString("rcStatus", "PASS"); putString("result", PluginRcCrashChecks.recover(this@PluginRcDeviceRunner, stage, crashKind)) })
@@ -53,6 +64,14 @@ class PluginRcDeviceRunner : Instrumentation() {
             // Restoring an enabled package validates it in the same isolated service.
             // Raw Binder probes must wait for that invocation before bypassing the host gate.
             MeloXPlugins.awaitRestored()
+            if (migration) {
+                PluginMigrationChecks.run(this, evidence)
+                finish(Activity.RESULT_OK, Bundle().apply {
+                    putString("result", evidence.joinToString("\n"))
+                    putString("rcStatus", "PASS")
+                })
+                return
+            }
             PluginRuntime.withWorkerGate { messengerIdentity(evidence) }
             packageLifecycle(evidence)
             queuePersistence(evidence)
@@ -70,6 +89,7 @@ class PluginRcDeviceRunner : Instrumentation() {
             if (previousCommand) PluginRcPlaybackControlChecks.run(this, evidence)
             if (wireFields) PluginRcWireChecks.run(this, evidence)
             if (local) PluginRcLocalChecks.run(this, evidence)
+            if (catalogTrial) PluginRcCatalogTrial.run(this, evidence)
             if (catalog) PluginRcCatalogChecks.run(this, evidence) else evidence += "NOT_RUN SDK catalog fixture (set MELOX_RC_CATALOG)"
             if (online) PluginRcOnlineChecks.run(this, evidence) else evidence += "NOT_RUN online Coil/Media3 fixtures (use -e online true)"
             finish(Activity.RESULT_OK, Bundle().apply { putString("result", evidence.joinToString("\n")); putString("rcStatus", "PASS") })
@@ -147,7 +167,7 @@ class PluginRcDeviceRunner : Instrumentation() {
         }
         fun stored(query: String): String = runBlocking {
             val args = JSONArray().put(query).put(1).put(10)
-            PluginRuntime(sandbox, requireNotNull(store.read(source))).use { runtime ->
+            fixtureRuntime(sandbox, requireNotNull(store.read(source))).use { runtime ->
                 org.json.JSONObject(runtime.invoke("search", args)).getString("stored")
             }
         }
@@ -232,7 +252,7 @@ class PluginRcDeviceRunner : Instrumentation() {
             directNetwork: typeof fetch, javaBridge: typeof Java};
         }};"""
         try {
-            PluginRuntime(targetContext, PluginArchiveReader.Package(manifest, script)).use { runtime ->
+            fixtureRuntime(targetContext, PluginArchiveReader.Package(manifest, script)).use { runtime ->
                 val result = org.json.JSONObject(runtime.invoke("search", JSONArray().put("ok").put(1).put(10)))
                 check(result.getString("stored") == "isolated" && result.getString("directNetwork") == "undefined" && result.getString("javaBridge") == "undefined")
                 check(runCatching { runtime.invoke("search", JSONArray().put("hang").put(1).put(10)) }.isFailure)

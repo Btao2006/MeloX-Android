@@ -21,13 +21,15 @@ import kotlinx.coroutines.launch
 
 /** Shared by the full music-services page and the settings service sheet. */
 @Composable
-internal fun YouTubeAccountControls(onRelogin: () -> Unit) {
+internal fun YouTubeAccountControls(onRelogin: () -> Unit, allowRelogin: Boolean = true,
+    commitChannelChange: (() -> Unit) -> Unit = { it() }, onChannelChanged: () -> Unit = {}) {
     val context = LocalContext.current
     val revision by YouTubeSessionStore.revision.collectAsState()
     val expired by YouTubeSessionStore.expired.collectAsState()
     val session = remember(revision) { YouTubeSessionStore.read(context) }
     val scope = rememberCoroutineScope()
     var showChannels by remember { mutableStateOf(false) }
+    var channelsRevision by remember { mutableLongStateOf(-1L) }
     var channels by remember { mutableStateOf<List<YouTubeChannel>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -46,7 +48,10 @@ internal fun YouTubeAccountControls(onRelogin: () -> Unit) {
                 busy = true
                 scope.launch {
                     try {
-                        channels = YouTubeSessionStore.channels(context)
+                        channelsRevision = YouTubeSessionStore.revision.value
+                        val items = YouTubeSessionStore.channels(context)
+                        check(YouTubeSessionStore.revision.value == channelsRevision) { "YouTube Music 账号已切换" }
+                        channels = items
                     } catch (failure: Exception) {
                         if (failure is CancellationException) throw failure
                         error = failure.message
@@ -55,7 +60,7 @@ internal fun YouTubeAccountControls(onRelogin: () -> Unit) {
             }),
             showTopSeparator = false,
         )
-        MeloXIosListRow(
+        if (allowRelogin) MeloXIosListRow(
             title = stringResource(R.string.youtube_refresh_login),
             subtitle = stringResource(if (expired) R.string.youtube_session_expired else R.string.youtube_refresh_login_hint),
             onClick = onRelogin,
@@ -79,8 +84,9 @@ internal fun YouTubeAccountControls(onRelogin: () -> Unit) {
                         error = null
                         scope.launch {
                             try {
-                                YouTubeSessionStore.useChannel(context, channel)
+                                YouTubeSessionStore.useChannel(context, channel, channelsRevision, commitChannelChange)
                                 showChannels = false
+                                onChannelChanged()
                             } catch (failure: Exception) {
                                 if (failure is CancellationException) throw failure
                                 error = failure.message

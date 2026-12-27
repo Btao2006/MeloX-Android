@@ -9,6 +9,7 @@ import com.lladlam.melox.core.music.model.AudioQualityTier
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.PlaybackResolution
 import com.lladlam.melox.core.music.provider.MusicProviderRegistry
+import com.lladlam.melox.core.music.provider.indexedLocalTracks
 import com.lladlam.melox.core.provider.local.LegacyLocalPlugin
 import com.lladlam.melox.core.provider.local.LocalMusicRepository
 import com.lladlam.melox.core.provider.local.LocalPlaylist
@@ -63,6 +64,7 @@ internal object PluginRcLocalChecks {
                 manager.enable(source)
                 val provider = registry[source] as PluginMusicProvider
                 val track = provider.searchSongs("Fixture", 1, 10).items.single()
+                check(indexedLocalTracks(registry, source, 1, 10)?.items?.single()?.id == track.id)
                 check(track.id.sourceId == source && track.id.value == key && track.artworkUrl == null)
                 check((provider.resolvePlayback(track, AudioQualityTier.Standard) as PlaybackResolution.Playable).url == uri)
                 check(provider.lyrics(track).lines.single().text == "Fixture lyric")
@@ -72,6 +74,7 @@ internal object PluginRcLocalChecks {
                 check(provider.playlistDetail(playlist, 1, 10).tracks.single().id == track.id)
                 provider.renamePlaylist(playlist, "Renamed")
                 manager.disable(source)
+                check(indexedLocalTracks(registry, source, 1, 10) == null)
                 val legacyTrack = legacy.searchSongs("Fixture", 1, 10).items.single()
                 check(legacyTrack.id.sourceId.builtIn == MusicSource.Local && legacyTrack.id.value == key && legacyTrack.artworkUrl == artwork)
                 check(legacy.isFavorite(legacyTrack))
@@ -84,6 +87,21 @@ internal object PluginRcLocalChecks {
                 check(reinstalled.writablePlaylists(1, 10).items.single().id.value == oldPlaylist.id)
             }
             evidence += "PASS local release import, enable, shared search/playback resolution/lyrics/favorites/playlists, disable and reinstall"
+            // Simulate a reordered device index while looking up a previously issued case-sensitive album ID.
+            val original = requireNotNull(index.track(key))
+            val lower = original.copy(fileKey = "b".repeat(64), contentUri = "content://example.invalid/second", album = "album")
+            index.replaceTracks(listOf(lower, original))
+            PluginLocalMedia(sandbox).use { broker ->
+                for (spelling in listOf("album", "Album")) {
+                    val id = PluginPackageTrust.sha256("album:$spelling".toByteArray(Charsets.UTF_8))
+                    val detail = broker.albums("albumDetail", org.json.JSONArray().put(id).put(1).put(10))
+                    check(detail.getJSONObject("summary").getString("id") == id)
+                    val rows = detail.getJSONObject("tracks").getJSONArray("items")
+                    check(rows.length() == 2 && rows.getJSONObject(0).getString("id") == lower.fileKey &&
+                        rows.getJSONObject(1).getString("id") == key)
+                }
+            }
+            evidence += "PASS local host album broker resolves both historical album IDs after reordered scan"
         } finally {
             target.deleteSharedPreferences("$name-melox_local_music")
             target.deleteSharedPreferences("$name-melox_source_migration")

@@ -29,7 +29,11 @@ class PluginAccountVault(context: Context, private val source: SourceId) {
         val expiresAt: Long? = null,
         val selectionStamp: String? = null,
         val fields: Map<String, String> = emptyMap(),
+        val linkedFingerprint: String? = null,
+        val linkedArchive: String? = null,
+        val current: () -> Boolean = { true },
     )
+    private val app = context.applicationContext
     private val namespace = digest(source.value)
     private val root = File(context.applicationContext.noBackupFilesDir, "melox-plugin-accounts-v1/$namespace")
     private val selectedFile get() = AtomicFile(File(root, "selected"))
@@ -51,6 +55,22 @@ class PluginAccountVault(context: Context, private val source: SourceId) {
         }
     }
 
+    internal fun linkLegacy(archive: String, policy: PluginAuthentication): Account = synchronized(lock) {
+        val legacy = LegacyAccountLink.linkTarget(source, archive, policy) ?: error("PERMISSION_DENIED")
+        val grant = LegacyAccountLink.grant(app, source, archive, policy) ?: error("LOGIN_REQUIRED")
+        val existing = accounts().firstOrNull {
+            val stored = runCatching { decrypt(it.id) }.getOrNull() ?: return@firstOrNull false
+            stored.linkedFingerprint == grant.fingerprint && stored.linkedArchive == archive && stored.policy == policy
+        }
+        if (existing != null) {
+            activate(existing.id)
+            return@synchronized existing
+        }
+        activateNew {
+            create("${legacy.displayName} · 已关联", "", policy, null, null, accountId = grant.accountId, linkedFingerprint = grant.fingerprint, linkedArchive = archive)
+        }
+    }
+
     fun importSession(displayName: String, fields: Map<String, String>, policy: PluginAuthentication, accountId: String? = null): Account = synchronized(lock) {
         require(policy.type == "session" && policy.domains.isNotEmpty() && policy.fields.isNotEmpty())
         val allowed = policy.fields.toSet()
@@ -60,6 +80,7 @@ class PluginAccountVault(context: Context, private val source: SourceId) {
             require(value.length <= 4096 && value.all { it.code in 32..126 } && value.none { it in ";\r\n" }) { "invalid session field value" }
             value
         }
+        require(LegacyAccountLink.validFields(source, sanitized)) { "invalid session account ID or fields" }
         create(displayName, token = "session", policy = policy, refreshToken = null, expiresAt = null, fields = sanitized, accountId = accountId)
     }
 
@@ -95,9 +116,14 @@ class PluginAccountVault(context: Context, private val source: SourceId) {
         expiresAt: Long?,
         fields: Map<String, String> = emptyMap(),
         accountId: String? = null,
+        linkedFingerprint: String? = null,
+        linkedArchive: String? = null,
     ): Account {
         require(displayName.isNotBlank() && displayName.length <= 120)
-        if (policy.type != "session") {
+        if (linkedFingerprint != null) {
+            require(linkedArchive != null && LegacyAccountLink.linkTarget(source, linkedArchive, policy) != null)
+            require(token.isEmpty() && policy.type in setOf("apiToken", "session") && linkedFingerprint.length == 64)
+        } else if (policy.type != "session") {
             require(token.isNotEmpty() && token.length <= 4096 && token.all { it.code in 33..126 }) { "invalid API token" }
             if (policy.header.equals("Cookie", ignoreCase = true)) {
                 require(token.none { it in ";,\\\"" }) { "invalid cookie token" }
@@ -115,7 +141,7 @@ class PluginAccountVault(context: Context, private val source: SourceId) {
             .setKeySize(256).setRandomizedEncryptionRequired(true).build())
         val key = generator.generateKey()
         return try {
-            encrypt(Lease(source, account, token, policy, refreshToken, expiresAt, fields = fields), key)
+            encrypt(Lease(source, account, token, policy, refreshToken, expiresAt, fields = fields, linkedFingerprint = linkedFingerprint, linkedArchive = linkedArchive), key)
             account
         } catch (error: Throwable) {
             runCatching { file(account.id).delete(); keys().deleteEntry(alias(account.id)) }.exceptionOrNull()?.let(error::addSuppressed)
@@ -139,6 +165,8 @@ class PluginAccountVault(context: Context, private val source: SourceId) {
             .put("tokenEndpoint", it.tokenEndpoint).put("clientId", it.clientId).put("scopes", org.json.JSONArray(it.scopes))) }
         val plaintextObj = JSONObject().put("id", lease.account.id).put("displayName", lease.account.displayName).put("token", lease.token)
             .put("policy", auth).put("refreshToken", lease.refreshToken).put("expiresAt", lease.expiresAt)
+        lease.linkedFingerprint?.let { plaintextObj.put("legacyLink", it) }
+        lease.linkedArchive?.let { plaintextObj.put("legacyArchive", it) }
         lease.account.accountId?.let { plaintextObj.put("accountId", it) }
         if (lease.fields.isNotEmpty()) plaintextObj.put("fields", JSONObject(lease.fields))
         val plaintext = plaintextObj.toString().toByteArray(Charsets.UTF_8)
@@ -206,9 +234,39 @@ class PluginAccountVault(context: Context, private val source: SourceId) {
         store.aliases().toList().filter { it.startsWith("melox.plugin.account.v1.$namespace.") }.forEach(store::deleteEntry)
         check(!root.exists() || root.deleteRecursively()) { "cannot remove plugin credentials" }
     }
-    internal fun lease(): Lease? = synchronized(lock) {
+    /** The refresh credential never leaves the host OAuth client. Match a reviewed link before doing I/O. */
+    internal suspend fun prepareLinkedAccount(archive: String, auth: PluginAuthentication?, guard: () -> Boolean) {
+        if (auth == null || LegacyAccountLink.linkTarget(source, archive, auth) != com.lladlam.melox.core.music.model.MusicSource.Spotify) return
+        val stamp = sessionStamp() ?: return
+        val fingerprint = synchronized(lock) {
+            val entry = decrypt(selected() ?: return)
+            if (entry.policy != auth || entry.linkedArchive != archive) return
+            entry.linkedFingerprint ?: return
+        }
+        val login = com.lladlam.melox.core.provider.spotify.SpotifySessionStore.read(app)
+        if (!login.isLoggedIn || !login.needsRefresh() || login.accountId.isBlank() || login.refreshToken.isBlank() ||
+            PluginPackageTrust.sha256(login.accountId.toByteArray()) != fingerprint) return
+        check(sessionStamp() == stamp && guard()) { "CANCELLED" }
+        com.lladlam.melox.core.provider.spotify.SpotifyApiClient(app,
+            com.lladlam.melox.core.provider.spotify.SpotifyClientConfig.effective(app),
+            com.lladlam.melox.core.network.MeloXHttpClient.shared).ensureFresh(login)
+        check(sessionStamp() == stamp && guard()) { "CANCELLED" }
+    }
+
+    internal fun lease(archive: String? = null): Lease? = synchronized(lock) {
         val stamp = sessionStamp()
-        selected()?.let { id -> decrypt(id).let { Lease(source, it.account, it.token, it.policy, it.refreshToken, it.expiresAt, stamp, it.fields) } }
+        val stored = decrypt(selected() ?: return@synchronized null)
+        val fingerprint = stored.linkedFingerprint ?: return@synchronized Lease(source, stored.account, stored.token,
+            stored.policy, stored.refreshToken, stored.expiresAt, stamp, stored.fields)
+        val policy = stored.policy ?: return@synchronized null
+        val digest = archive?.takeIf { it == stored.linkedArchive } ?: return@synchronized null
+        val grant = LegacyAccountLink.grant(app, source, digest, policy)?.takeIf { it.fingerprint == fingerprint }
+            ?: return@synchronized null
+        Lease(source, stored.account, grant.token, policy, expiresAt = grant.expiresAt, selectionStamp = stamp,
+            fields = grant.fields, linkedFingerprint = fingerprint, linkedArchive = digest, current = {
+                val now = LegacyAccountLink.grant(app, source, digest, policy)
+                now != null && now.fingerprint == fingerprint && now.token == grant.token && now.fields == grant.fields
+            })
     }
     private fun decrypt(id: String): Lease {
         val data = read(file(id), 16 * 1024)
@@ -251,6 +309,8 @@ class PluginAccountVault(context: Context, private val source: SourceId) {
             refreshToken = if (value.has("refreshToken") && !value.isNull("refreshToken")) value.getString("refreshToken") else null,
             expiresAt = if (value.has("expiresAt") && !value.isNull("expiresAt")) value.getLong("expiresAt") else null,
             fields = fields,
+            linkedArchive = value.optString("legacyArchive").takeIf { it.isNotEmpty() },
+            linkedFingerprint = value.optString("legacyLink").takeIf { it.isNotEmpty() },
         )
     }
     private fun write(file: AtomicFile, bytes: ByteArray) {

@@ -45,7 +45,7 @@ internal object PluginRcWireChecks {
         try {
             val account = vault.importToken("Synthetic RC", "synthetic-wire-fixture", requireNotNull(manifest.authentication))
             vault.activate(account.id)
-            PluginRuntime(sandbox, PluginArchiveReader.Package(manifest, script)).use { runtime ->
+            fixtureRuntime(sandbox, PluginArchiveReader.Package(manifest, script)).use { runtime ->
                 for (method in methods.keys()) {
                     val raw = runtime.invoke(method)
                     PluginWireContract.check(method, raw)

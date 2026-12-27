@@ -3,7 +3,6 @@ package com.lladlam.melox.core.provider.spotify
 import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import java.io.File
 
 data class SpotifySession(
     val accessToken: String = "",
@@ -36,6 +35,7 @@ object SpotifySessionStore {
     private const val OAuthCreatedAt = "oauth_created_at"
     private const val OAuthError = "oauth_error"
 
+    @Synchronized
     fun read(context: Context): SpotifySession = preferences(context).let {
         SpotifySession(
             accessToken = it.getString(AccessToken, null).orEmpty(),
@@ -45,6 +45,13 @@ object SpotifySessionStore {
         )
     }
 
+    @Synchronized
+    internal fun replaceIfCurrent(context: Context, expected: SpotifySession, next: SpotifySession) {
+        check(next.accountId == expected.accountId && read(context) == expected) { "Spotify 账号已更换" }
+        write(context, next)
+    }
+
+    @Synchronized
     fun write(context: Context, session: SpotifySession) {
         preferences(context).edit()
             .putString(AccessToken, session.accessToken)
@@ -54,8 +61,12 @@ object SpotifySessionStore {
             .apply()
     }
 
-    fun updateAccountId(context: Context, accountId: String) {
-        preferences(context).edit().putString(AccountId, accountId).apply()
+    @Synchronized
+    internal fun acceptVerifiedAccount(context: Context, expected: SpotifySession, accountId: String) {
+        check(read(context) == expected && accountId.isNotBlank() && (expected.accountId.isBlank() || expected.accountId == accountId)) {
+            "Spotify 账号已更换"
+        }
+        if (expected.accountId != accountId) preferences(context).edit().putString(AccountId, accountId).apply()
     }
 
     fun saveTransaction(context: Context, transaction: SpotifyAuthorizationTransaction) {
@@ -91,16 +102,9 @@ object SpotifySessionStore {
     }
 
     fun clear(context: Context) {
-        preferences(context).edit().clear().apply()
-        // The librespot credentials and the cached audio belong to the old
-        // account: they must not survive a logout, otherwise the next login
-        // keeps using the previous account's session.
-        runCatching {
-            val dir = File(context.applicationContext.filesDir, "librespot")
-            File(dir, "credentials.json").delete()
-            File(dir, "account.id").delete()
-            File(dir, "tracks").listFiles()?.forEach { it.delete() }
-        }
+        synchronized(this) { preferences(context).edit().clear().apply() }
+        // Do not hold the session monitor while a pinned native connection closes.
+        SpotifyLibrespotPlayback.clear(context)
     }
 
     private fun preferences(context: Context) =

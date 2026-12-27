@@ -21,6 +21,11 @@ data class PluginManifest(
     val lanCookie: String? = null,
     val lanTokenHeader: String? = null,
     val mediaDomainSuffixes: Set<String> = emptySet(),
+    /** Isolated login jar only. Never a destination for an active credential. */
+    val loginJarHost: String? = null,
+    val catalogReads: List<PluginCatalogRequest> = emptyList(),
+    /** V1-only exclusions: never an independent capability or grant. */
+    val unsupportedLibraryCollections: Set<String> = emptySet(),
 ) {
     /**
      * Resolver-only plugins participate in the third-party playback stage and
@@ -34,7 +39,7 @@ data class PluginManifest(
                 PluginCapability.Search, PluginCapability.Playback, PluginCapability.Lyrics,
                 PluginCapability.Playlists, PluginCapability.Albums, PluginCapability.Artists,
                 PluginCapability.Rankings, PluginCapability.HomeFeed, PluginCapability.UserLibrary,
-                PluginCapability.Favorites, PluginCapability.PlaylistWrite,
+                PluginCapability.Favorites, PluginCapability.PlaylistWrite, PluginCapability.Community, PluginCapability.Recommendations,
             )
         }
 }
@@ -64,13 +69,27 @@ enum class PluginCapability(val wireName: String, val methods: Set<String>) {
     PlaylistDelete("playlistDelete", setOf("deletePlaylist")),
     PlaylistRemoveMember("playlistRemoveMember", setOf("removePlaylistMember")),
     PlaylistReorder("playlistReorder", setOf("movePlaylistMember")),
+    CatalogSearch("catalogSearch", setOf("searchPlaylists", "searchAlbums", "searchArtists")),
     Albums("albums", setOf("searchAlbums", "albumDetail")),
     Artists("artists", setOf("searchArtists", "artistDetail")),
     Rankings("rankings", setOf("rankings", "rankingTracks")),
     HomeFeed("homeFeed", setOf("homeFeed")),
     UserLibrary("userLibrary", setOf("accountSummary", "userPlaylists", "savedAlbums", "followedArtists")),
     Favorites("favorites", setOf("isFavorite", "setFavorite")),
+    FavoriteTracksRead("favoriteTracksRead", setOf("favoriteTracksPage")),
     Authentication("authentication", setOf("authenticationStatus")),
+    // Pure adapters for responses requiring an OS-bound transport. No host calls or account data.
+    SupplementalCatalog("supplementalCatalog", setOf("cloudTracks", "podcasts", "podcastEpisodes", "podcastCategories")),
+    RecognitionRanking("recognitionRanking", setOf("recognitionOrder")),
+    LyricLookup("lyricLookup", setOf("lyricLookup")),
+    MediaSelection("mediaSelection", setOf("mediaOrder")),
+    LibraryMutation("libraryMutation", setOf("libraryMutation")),
+    PrivateMessageRead("privateMessageRead", setOf("privateMessageRead")),
+    SessionAdapter("sessionAdapter", setOf("sessionTracks", "sessionPlaylists", "sessionFavorite", "sessionLyrics")),
+    LibraryHistory("libraryHistory", setOf("favoriteTrackIds", "recentTracks")),
+    SubscriptionStatus("subscriptionStatus", setOf("subscriptionStatus")),
+    Community("community", setOf("trackComments", "commentReplies", "trackWiki")),
+    Recommendations("recommendations", setOf("recommendations")),
     Download("download", setOf("resolveDownload")),
     /**
      * Resolves a track owned by another source. Unlike [Playback], the input
@@ -84,10 +103,14 @@ object PluginManifestParser {
     private val pathSegment = Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
 
     /** Reject unsupported versions and capabilities instead of silently granting them. */
-    fun parse(json: String): PluginManifest {
+    fun parse(json: String): PluginManifest = parse(json, catalogPreview = false)
+    internal fun inspect(json: String): PluginManifest = parse(json, catalogPreview = true)
+
+    private fun parse(json: String, catalogPreview: Boolean): PluginManifest {
         require(json.toByteArray(Charsets.UTF_8).size <= MaxManifestBytes) { "manifest too large" }
         PluginJson.check(json, 32 * 1024)
         val value = JSONObject(json)
+        require(!value.has("catalogMutations")) { "mutation declarations require separate signed review" }
         listOf("id", "name", "version", "entry").forEach { require(value.opt(it) is String) { "manifest field must be a string: $it" } }
         val rawId = value.getString("id")
         val sourceId = SourceId.parse("plugin:$rawId")
@@ -96,9 +119,14 @@ object PluginManifestParser {
         require(name.isNotEmpty() && value.getString("name").length <= 120) { "invalid plugin name" }
         val version = value.getString("version")
         require(version.length <= 80 && PluginVersion.valid(version)) { "invalid plugin version" }
-        require(value.opt("apiVersion") is Number && value.getDouble("apiVersion") == 1.0) { "unsupported plugin API version" }
-        val apiVersion = value.getInt("apiVersion")
-        require(apiVersion == 1) { "unsupported plugin API version" }
+        val versionNumber = value.opt("apiVersion") as? Number ?: error("unsupported plugin API version")
+        val apiVersion = versionNumber.toInt()
+        val catalog = apiVersion == 2 && catalogPreview
+        require(versionNumber.toDouble() == apiVersion.toDouble() && (apiVersion == 1 || catalog)) { "unsupported plugin API version" }
+        if (catalog) require(value.keys().asSequence().all {
+            it in setOf("id", "name", "version", "apiVersion", "entry", "capabilities", "author", "homepage", "catalogReads")
+        }) { "legacy fields cannot be used by a scoped catalog" }
+        else require(!value.has("catalogReads")) { "catalog reads require the scoped protocol" }
         val entry = value.getString("entry")
         require(entry.length <= 512 && entry.endsWith(".js") &&
             entry.split('/').all { it != "." && it != ".." && pathSegment.matches(it) }
@@ -114,6 +142,20 @@ object PluginManifestParser {
                 require(add(capability)) { "duplicate capability" }
             }
         }
+        val unsupportedLibraryCollections = if (value.has("unsupportedLibraryCollections")) {
+            require(!catalog && PluginCapability.UserLibrary in capabilities) { "userLibrary is required for collection exclusions" }
+            val entries = value.getJSONArray("unsupportedLibraryCollections")
+            require(entries.length() in 1..2) { "invalid library collection exclusions" }
+            buildSet {
+                for (index in 0 until entries.length()) {
+                    val method = entries.opt(index) as? String ?: error("invalid library collection exclusion")
+                    require(method in setOf("savedAlbums", "followedArtists") && add(method)) {
+                        "invalid or duplicate library collection exclusion"
+                    }
+                }
+            }
+        } else emptySet()
+        val catalogReads = if (catalog) PluginCatalogRequest.parse(value, capabilities) else emptyList()
         val domains = value.optJSONArray("networkDomains")
         require(!value.has("networkDomains") || domains != null) { "networkDomains must be an array" }
         require(domains == null || domains.length() <= 32) { "too many network domains" }
@@ -239,7 +281,7 @@ object PluginManifestParser {
                 else -> error("unsupported authentication mode")
             }
         } else null
-        require(PluginCapability.Authentication !in capabilities || authentication != null) { "authentication configuration is required" }
+        require(catalog || PluginCapability.Authentication !in capabilities || authentication != null) { "authentication configuration is required" }
         val author = if (value.has("author")) {
             require(value.opt("author") is String)
             value.getString("author").also { require(it.isNotBlank() && it.length <= 120) }
@@ -275,7 +317,13 @@ object PluginManifestParser {
                 "local media plugins cannot use network access"
             }
         }
+        val loginJarHost = if (value.has("loginJarHost")) {
+            val host = value.opt("loginJarHost") as? String ?: error("invalid login jar host")
+            require(authentication?.type == "apiToken" && authentication.header.equals("Cookie", true) &&
+                host in networkDomains && host !in authentication.domains && PluginCapability.UserInterface in capabilities)
+            host
+        } else null
         return PluginManifest(sourceId, name, version, apiVersion, entry, capabilities, networkDomains,
-            authentication, author, homepage, contributions, lanCookie, lanTokenHeader, mediaDomainSuffixes)
+            authentication, author, homepage, contributions, lanCookie, lanTokenHeader, mediaDomainSuffixes, loginJarHost, catalogReads, unsupportedLibraryCollections)
     }
 }

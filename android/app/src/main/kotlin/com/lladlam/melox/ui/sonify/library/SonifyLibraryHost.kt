@@ -17,12 +17,17 @@ package com.lladlam.melox.ui.sonify.library
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +35,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.zIndex
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalContext
 import com.lladlam.melox.core.account.NeteaseSessionStore
@@ -55,6 +66,7 @@ import com.lladlam.melox.core.music.provider.loadAllPlaylistTracks
 import com.lladlam.melox.core.network.NeteaseCollectionDetailsClient
 import com.lladlam.melox.core.network.NeteaseMusicOperationsClient
 import com.lladlam.melox.playback.PlaybackCommands
+import com.lladlam.melox.ui.animation.meloXPageCornerSpec
 import com.lladlam.melox.ui.animation.meloXPageEnter
 import com.lladlam.melox.ui.animation.meloXPageExit
 import com.lladlam.melox.ui.glass.LocalMeloXIconScale
@@ -65,7 +77,23 @@ import com.lladlam.melox.ui.library.MeloXUnifiedSongListDetailScreen
 import com.lladlam.melox.ui.player.MeloXSongActionsOverlay
 import com.lladlam.melox.ui.sonify.SonifyLibraryEntry
 import com.lladlam.melox.ui.sonify.SonifyLibraryPage
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** 展开起始圆角：列表卡封面圆角（歌单行 4dp / 在线歌单行 3.5dp / 专辑格 7dp）—— 取 4dp。 */
+private val SonifyCardExpandCorner = 4.dp
+
+/** 详情 hero 封面位图最长等待（ms）：图挂了也不能把页面锁在 0（同弥乐首页的保底口径）。 */
+private const val MeloXExpandArtworkWaitMillis = 200L
+
+/** 展开期间基础页下沉：缩小 9% + 起 22dp 圆角 + 下移 10dp（与弥乐首页同一组常量）。 */
+private const val SonifyBackgroundSinkScale = 0.09f
+private val SonifyBackgroundSinkDrop = 10.dp
+private val SonifyBackgroundSinkCorner = 22.dp
+private const val SonifyBackgroundSinkCornerSpan = 0.80f
 
 @Composable
 internal fun SonifyLibraryHost(
@@ -86,10 +114,10 @@ internal fun SonifyLibraryHost(
         NeteaseCollectionDetailsClient(cookieProvider = { NeteaseSessionStore.readCookie(appContext) })
     }
     val libraryClient = remember(appContext) {
-        NeteaseLibraryClient(cookieProvider = { NeteaseSessionStore.readCookie(appContext) })
+        NeteaseLibraryClient(cookieProvider = { NeteaseSessionStore.readCookie(appContext) }, context = appContext.applicationContext)
     }
     val operationsClient = remember(appContext) {
-        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(appContext) })
+        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(appContext) }, context = appContext.applicationContext)
     }
     val provider = remember(source, appContext) {
         if (source == MusicSource.Netease) null else runCatching {
@@ -103,15 +131,44 @@ internal fun SonifyLibraryHost(
 
     val stack = remember { mutableStateListOf<SonifyLibraryRoute>(SonifyLibraryRoute.Hub) }
     var navForward by remember { mutableStateOf(true) }
+
+    // ── 2026-12-16：AM（Sonify）外观「点封面 → 详情页」的一镜到底展开 ──────────────
+    //   与弥乐外观首页**同一套几何**（`ui/animation/MeloXCardExpand.kt`）：
+    //   窗口 = lerp(源卡封面矩形 → 整屏)，封面由整页等比缩放锚定，铺平后直角。
+    //   详情页 = 覆盖层（不参与 AnimatedContent 的滑动），底下的列表页**保持组合**、
+    //   只做「缩小 + 起圆角 + 下移」的下沉（与首页同一口径，全部是 e 的纯函数）。
+    var expandStartBounds by remember { mutableStateOf(Rect.Zero) }
+    var expandKey by remember { mutableStateOf<String?>(null) }
+    // 2026-12-16：详情页封面滚出可见区时走降级路径（整页缩小 + 交叉淡化），
+    // 此刻要把源卡放出来，淡化才有「渐显」。
+    var revealSourceCard by remember { mutableStateOf(false) }
+    var detailArtworkReady by remember { mutableStateOf(false) }
+    var closingDetail by remember { mutableStateOf(false) }
+
     fun push(route: SonifyLibraryRoute) {
         navForward = true
         stack.add(route)
     }
+    /** 列表卡点开详情：记下**这张卡封面**的矩形当展开起点，再入栈。 */
+    fun pushCardExpand(route: SonifyLibraryRoute, key: String, bounds: Rect) {
+        detailArtworkReady = false
+        closingDetail = false
+        revealSourceCard = false
+        expandKey = key
+        expandStartBounds = bounds
+        push(route)
+    }
     fun pop() {
-        if (stack.size > 1) {
-            navForward = false
-            stack.removeAt(stack.lastIndex)
+        if (stack.size <= 1) return
+        val top = stack.last()
+        if (top.isCardExpandDetail) {
+            // 覆盖层详情：先跑收回动画，落定后再真正出栈（见下方 closingDetail 的 effect）。
+            // ⚠ 不能立即 removeAt —— 那会让覆盖层瞬间消失、底下露出列表（用户口径「闪一下」）。
+            if (!closingDetail) closingDetail = true
+            return
         }
+        navForward = false
+        stack.removeAt(stack.lastIndex)
     }
     BackHandler(enabled = stack.size > 1) { pop() }
 
@@ -245,19 +302,40 @@ internal fun SonifyLibraryHost(
     }
 
     val pageBackground = MaterialTheme.colorScheme.background
-    AnimatedContent(
-        targetState = current,
-        transitionSpec = {
-            if (navForward) {
-                (meloXPageEnter(veilColor = pageBackground) togetherWith
-                    meloXPageExit(toRight = false)).using(null)
-            } else {
-                (meloXPageEnter(fromRight = false, veilColor = pageBackground) togetherWith
-                    meloXPageExit(toRight = true)).using(null)
-            }
-        },
-        label = "SonifyLibraryPage",
-    ) { route ->
+    // 覆盖层详情路由（Playlist / Album）。为 null ⇒ 普通页面栈，行为与改动前一致。
+    val detailRoute = current.takeIf { it.isCardExpandDetail }
+    // 底下那一页：详情在栈顶时取它的前一项（**保持组合**，展开期间做下沉）。
+    val baseRoute = if (detailRoute != null && stack.size >= 2) stack[stack.lastIndex - 1] else current
+    // 展开驱动：1 = 已铺满，0 = 还贴在列表卡上。只在 layer / 绘制阶段读 ⇒ 不触发重组。
+    val expandProgress = animateFloatAsState(
+        targetValue = if (detailRoute != null && !closingDetail && detailArtworkReady) 1f else 0f,
+        animationSpec = meloXPageCornerSpec(),
+        label = "sonify-card-expand",
+    )
+    // 保底：hero 封面位图迟迟不来（加载失败 / 没封面 / 回调丢了）也绝不能让页面卡在 0。
+    LaunchedEffect(detailRoute) {
+        if (detailRoute != null && !detailArtworkReady) {
+            delay(MeloXExpandArtworkWaitMillis)
+            detailArtworkReady = true
+        }
+    }
+    // 「窗口已经离开源卡」：动画期间把源卡封面藏掉（否则屏幕上两份同样的封面）。
+    val expandAway by remember { derivedStateOf { expandProgress.value > 0.001f } }
+    LaunchedEffect(expandAway) { if (!expandAway) expandKey = null }
+    // 收回动画落定后再出栈：此刻窗口正好落回源卡矩形，切换看不出来。
+    LaunchedEffect(closingDetail) {
+        if (!closingDetail) return@LaunchedEffect
+        withTimeoutOrNull(1_200L) {
+            snapshotFlow { expandProgress.value }.first { it <= 0.001f }
+        }
+        closingDetail = false
+        if (stack.size > 1 && stack.last().isCardExpandDetail) {
+            navForward = false
+            stack.removeAt(stack.lastIndex)
+        }
+    }
+    // 路由 → 页面内容。抽成 lambda 是为了让「基础页」与「覆盖层详情」共用同一份渲染代码。
+    val routeContent: @Composable (SonifyLibraryRoute) -> Unit = { route ->
         CompositionLocalProvider(
             LocalMeloXIconScale provides if (route == SonifyLibraryRoute.Hub) 1f else 0.85f,
         ) {
@@ -424,6 +502,10 @@ internal fun SonifyLibraryHost(
             albums = localAlbums,
             onBack = { pop() },
             onOpenAlbum = { push(SonifyLibraryRoute.Album(it)) },
+            onOpenAlbumWithBounds = { target, rect ->
+                pushCardExpand(SonifyLibraryRoute.Album(target), target.expandKey(), rect)
+            },
+            sourceArtworkHiddenKey = if (revealSourceCard) null else expandKey,
             onRefresh = onRefresh,
             refreshing = loading,
             loading = loading && snapshot == null,
@@ -434,6 +516,10 @@ internal fun SonifyLibraryHost(
             albums = collectedAlbumCards,
             onBack = { pop() },
             onOpenAlbum = { push(SonifyLibraryRoute.Album(it)) },
+            onOpenAlbumWithBounds = { target, rect ->
+                pushCardExpand(SonifyLibraryRoute.Album(target), target.expandKey(), rect)
+            },
+            sourceArtworkHiddenKey = if (revealSourceCard) null else expandKey,
             onRefresh = {
                 if (source == MusicSource.Netease) {
                     neteaseAlbums = null
@@ -472,6 +558,11 @@ internal fun SonifyLibraryHost(
                 target.neteaseAlbumId != null -> MeloXUnifiedAlbumDetailScreen(
                     albumId = target.neteaseAlbumId,
                     onBack = { pop() },
+                    cardExpandCorner = SonifyCardExpandCorner,
+                    cardExpandProgress = { expandProgress.value },
+                    cardExpandStartBounds = expandStartBounds.takeIf { it.width > 0f },
+                    onExpandArtworkReady = { detailArtworkReady = true },
+                        onExpandFallbackChanged = { revealSourceCard = it },
                 )
                 else -> {
                     val songs = loadedProviderSongs.orEmpty()
@@ -486,6 +577,11 @@ internal fun SonifyLibraryHost(
                         songs = songs,
                         onBack = { pop() },
                         source = target.providerAlbum?.id?.sourceId?.builtIn,
+                        cardExpandCorner = SonifyCardExpandCorner,
+                        cardExpandProgress = { expandProgress.value },
+                        cardExpandStartBounds = expandStartBounds.takeIf { it.width > 0f },
+                        onExpandArtworkReady = { detailArtworkReady = true },
+                        onExpandFallbackChanged = { revealSourceCard = it },
                     )
                 }
             }
@@ -567,6 +663,10 @@ internal fun SonifyLibraryHost(
             playlists = localPlaylistTargets,
             onBack = { pop() },
             onOpenPlaylist = { target -> push(SonifyLibraryRoute.Playlist(target)) },
+            onOpenPlaylistWithBounds = { target, rect ->
+                pushCardExpand(SonifyLibraryRoute.Playlist(target), target.expandKey(), rect)
+            },
+            sourceArtworkHiddenKey = if (revealSourceCard) null else expandKey,
         )
 
         SonifyLibraryRoute.Playlists -> SonifyPlaylistsPage(
@@ -577,12 +677,20 @@ internal fun SonifyLibraryHost(
             refreshing = loading,
             loading = loading && snapshot == null,
             error = errorMessage.takeIf { snapshot == null },
+            onOpenPlaylistWithBounds = { target, rect ->
+                pushCardExpand(SonifyLibraryRoute.Playlist(target), target.expandKey(), rect)
+            },
+            sourceArtworkHiddenKey = if (revealSourceCard) null else expandKey,
         )
 
         SonifyLibraryRoute.OnlinePlaylists -> SonifyOnlinePlaylistsPage(
             playlists = playlistTargets,
             onBack = { pop() },
             onOpenPlaylist = { target -> push(SonifyLibraryRoute.Playlist(target)) },
+            onOpenPlaylistWithBounds = { target, rect ->
+                pushCardExpand(SonifyLibraryRoute.Playlist(target), target.expandKey(), rect)
+            },
+            sourceArtworkHiddenKey = if (revealSourceCard) null else expandKey,
             onRefresh = onRefresh,
             refreshing = loading,
             loading = loading && snapshot == null,
@@ -652,11 +760,21 @@ internal fun SonifyLibraryHost(
                     songs = provided,
                     onBack = { pop() },
                     source = if (route.target.summary.isMeloXLocal) null else MusicSource.Local,
+                    cardExpandCorner = SonifyCardExpandCorner,
+                    cardExpandProgress = { expandProgress.value },
+                    cardExpandStartBounds = expandStartBounds.takeIf { it.width > 0f },
+                    onExpandArtworkReady = { detailArtworkReady = true },
+                        onExpandFallbackChanged = { revealSourceCard = it },
                 )
             } else {
                 MeloXUnifiedPlaylistDetailScreen(
                     playlist = route.target.summary,
                     onBack = { pop() },
+                    cardExpandCorner = SonifyCardExpandCorner,
+                    cardExpandProgress = { expandProgress.value },
+                    cardExpandStartBounds = expandStartBounds.takeIf { it.width > 0f },
+                    onExpandArtworkReady = { detailArtworkReady = true },
+                        onExpandFallbackChanged = { revealSourceCard = it },
                 )
             }
         }
@@ -679,6 +797,60 @@ internal fun SonifyLibraryHost(
             onRetry = onRefresh,
         )
                 }
+        }
+    }
+
+    // ── 基础层 + 详情覆盖层（2026-12-16 卡片展开）────────────────────────────
+    Box(Modifier.fillMaxSize()) {
+        // 基础层：展开期间整层下沉（缩小 + 起圆角 + 下移），四周露出页面底色。
+        // ⚠ 只在 layer 阶段读 expandProgress ⇒ 展开全程零重组。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val e = expandProgress.value
+                    val sunk = 1f - SonifyBackgroundSinkScale * e
+                    scaleX = sunk
+                    scaleY = sunk
+                    translationY = SonifyBackgroundSinkDrop.toPx() * e
+                    // 🔴 2026-12-16（K20 实测优化）：下沉页的圆角从 `MeloSmoothCornerShape`
+                    //   （Lamé 超椭圆**路径**）换成 `RoundedCornerShape`（正圆弧）。
+                    //   两者在 22dp 半径下肉眼几乎无差；但路径蒙版每帧要重建一次全屏
+                    //   1080×2340 的抗锯齿裁剪，正圆弧走 Skia 的解析快路径。
+                    //   实测（K20 release / 毛玻璃档）：RenderThread 29.3 → 25.5ms、
+                    //   整帧中位数 60.8 → 30~34ms；而同一页**静止滚动**本来就是 22ms
+                    //   ⇒ 这笔裁剪已不是主要成本。
+                    //   半径量化到 4px 台阶：同一台阶内 Shape 值相等 ⇒ 不重设 outline。
+                    //   ⚠ 必须无条件复位：本 layer 持久，残留的 clip 会让落定后一直带着圆角。
+                    val t = (e / SonifyBackgroundSinkCornerSpan).coerceIn(0f, 1f)
+                    val cornerPx = SonifyBackgroundSinkCorner.toPx() * (t * t * (3f - 2f * t))
+                    val quantized = (cornerPx / 4f).roundToInt() * 4f
+                    clip = quantized > 0.5f
+                    shape = if (quantized > 0.5f) {
+                        RoundedCornerShape(Dp(quantized / density))
+                    } else {
+                        RectangleShape
+                    }
+                },
+        ) {
+            AnimatedContent(
+                targetState = baseRoute,
+                transitionSpec = {
+                    if (navForward) {
+                        (meloXPageEnter(veilColor = pageBackground) togetherWith
+                            meloXPageExit(toRight = false)).using(null)
+                    } else {
+                        (meloXPageEnter(fromRight = false, veilColor = pageBackground) togetherWith
+                            meloXPageExit(toRight = true)).using(null)
+                    }
+                },
+                label = "SonifyLibraryPage",
+            ) { route -> routeContent(route) }
+        }
+        // 详情覆盖层：窗口裁剪 + 封面锚点等比缩放都在详情页自己的 `graphicsLayer` 里，
+        // 这一层只负责盖在基础层之上。
+        detailRoute?.let { route ->
+            Box(Modifier.fillMaxSize().zIndex(1f)) { routeContent(route) }
         }
     }
 

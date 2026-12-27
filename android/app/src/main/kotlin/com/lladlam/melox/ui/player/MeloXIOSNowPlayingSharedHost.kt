@@ -1,10 +1,10 @@
 package com.lladlam.melox.ui.player
 
+import com.lladlam.melox.core.network.originalArtwork
 import androidx.activity.compose.BackHandler
 import android.content.Context
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -23,11 +23,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,14 +37,17 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -63,32 +63,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.input.pointer.changedToDown
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource.Companion.UserInput
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import coil3.SingletonImageLoader
@@ -102,12 +98,18 @@ import com.lladlam.melox.BuildConfig
 import com.lladlam.melox.ui.MeloXSlideShapeCache
 import com.lladlam.melox.ui.MeloXUiMotionRuntime
 import com.lladlam.melox.ui.glass.LocalMeloXBackdrop
-import com.lladlam.melox.ui.glass.LocalPlayerGlasmioBackdrop
 import com.lladlam.melox.ui.glass.LocalMeloXGlasmioCaptureRequests
+import com.lladlam.melox.ui.glass.LocalPlayerGlassSnapshot
+import com.lladlam.melox.ui.glass.LocalPlayerGlasmioBackdrop
 import com.lladlam.melox.ui.glass.MeloXGlasmioCaptureRequests
-import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
-import io.github.neoruaa.glasmio.glass.trackBackdropPosition
+import com.lladlam.melox.ui.glass.rememberPlayerGlassFeed
+import com.lladlam.melox.ui.glass.rememberGlasmioLiveFrame
+import io.github.neoruaa.glasmio.glass.render.backdrops.conditionalLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop as rememberGlasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
+import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.rememberCrossWindowBackdrop
 import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
 import com.lladlam.melox.ui.settings.MeloXPlayerBackgroundMode
 import com.lladlam.melox.ui.settings.MeloXPlayerShell
@@ -124,23 +126,17 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import androidx.compose.material3.MaterialTheme
+import com.lladlam.melox.ui.player.sheet.LocalPlayerSheet
+import com.lladlam.melox.ui.player.sheet.acceptsPlayerInput
+import com.lladlam.melox.ui.player.sheet.playerArtwork
+import com.lladlam.melox.ui.player.sheet.rememberPlayerScreenCornerRadius
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun MeloXIOSNowPlayingSharedHost(
     state: MeloXPlaybackUiState,
     onDismiss: () -> Unit,
-    // ★ 2026-10-15 新增：**转场可打断**（用户口径「完全关闭前不能再次点击打开」）。
-    //   关闭动画进行中，在播放面上做一次**点按**（非拖拽）即抢回播放页 ——
-    //   由 `MeloXApp` 传 `openPlayer`（与点迷你栏**同一条链路**）⇒ 关闭途中再点一下，
-    //   动画从**当前 fraction 连续**回 1f（`SeekableTransitionState.animateTo` 天生支持打断：
-    //   位置连续、不跳变、不重播）。默认 `{}` ⇒ 其它调用点行为不变。
-    onReopen: () -> Unit = {},
-    // ★ 2026-10-15 修「打断动画期间点底栏误触抢回」：reopen 触发范围限制在 mini 播放器
-    //   自身命中矩形内。该矩形由 mini 播放器挂 `onGloballyPositioned` 实时上报（window 坐标），
-    //   本函数全屏 `pointerInput` 据此只在点击落在 mini 区域时才抢回；其余区域仍只拦截
-    //   （防按钮误触）不抢回 —— 于是关闭动画中点底栏导航不再误入播放页。
-    miniPlayerHitRect: MutableState<Rect?> = mutableStateOf(null),
     onNavigateSearch: (String, MeloXSearchKind) -> Unit = { _, _ -> },
     // ⚠ 三方合并遗留（2026-10-11）：上游 3f877ea 在此新增了 `onNavigateAlbum` /
     //   `onNavigateArtist`（播放页 ⋯ 菜单跳专辑 / 歌手），但本地侧**从来没有这条链路**
@@ -150,38 +146,116 @@ fun MeloXIOSNowPlayingSharedHost(
     //   会继续扩散，故本轮**整体退回本地 API**，该上游特性单独记为待办（见 PR 说明）。
     onOpenPlaybackSettings: () -> Unit,
     onLocalMetadataChanged: () -> Unit = {},
-    onSeekCollapse: suspend (Float) -> Unit,
-    onSettleCollapse: suspend (Boolean) -> Unit,
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
+    /**
+     * 开合进度（0=收起，1=展开）——**单一状态源**，由 `MeloXApp` 传 `playerSheetState.progress`。
+     *
+     * 🔴🔴🔴 2026-11-27 重构：此前本宿主用
+     * `animatedVisibilityScope.transition.animateFloat(...)` 取进度，那是
+     * **第二个状态源**（`SeekableTransitionState`）的派生值；而上滑手势只驱动
+     * `GlasmioBottomSheetState` ⇒ 该值停在 0 ⇒ 内容透明、展开完才显示（真机多次实证）。
+     * meilox 只有 sheet 一个状态源（源码里没有 SeekableTransitionState 参与开合），
+     * 所以这里改为显式接收 sheet 进度。`animatedVisibilityScope` 仅保留给
+     * `sharedElement/sharedBounds` 的 API 需求，**不参与**任何进度计算。
+     */
+    openProgress: () -> Float,
+    /**
+     * 🔴🔴🔴 2026-11-27 重构：**单一状态源** —— sheet 的完整状态。
+     *
+     * 此前本宿主还接收 `closingIntent` / `transitionTargetOpen` 两个布尔（它们镜像
+     * 已删除的 `SeekableTransitionState` 第二状态源），用于下沉/坐平/封面 sink 方向判据。
+     * 现在方向一律从 sheet 单源派生：
+     *   · 收起方向 = `sheetState.targetAnchor == collapsedAnchor`（`collapse/expand` 在
+     *     `settle()` 里翻锚点；拖拽期 `snapTo`/`beginDrag` 不动锚点 ⇒ 「确定走向收起」
+     *     的时机与原 `closingIntent` 逐字一致，见函数体顶部派生注释）。
+     *   · 拖拽期行为由 `sheetState.isDragging` / `isTransitioning` 表达。
+     * 默认 null ⇒ 其它调用点行为不变。
+     */
+    sheetState: com.lladlam.melox.ui.player.sheet.GlasmioBottomSheetState? = null,
     // ⚠ 由 MeloXApp 层传入（2026-09-30）：封面背景背板声明在更外层，以便迷你栏也能
     //   采样它做关闭过渡的交叉淡入。本函数只负责「录制」它。
     playerControlBackdrop: LayerBackdrop,
     onArtworkPageChanged: (Boolean) -> Unit = {},
-    // ⚠⚠⚠ 2026-10-04 修「下沉回弹偶尔消失」：主状态**正在朝关闭推进**的显式 intent，
-    //   由 `MeloXApp` 在调用 `animateTo/seekTo` **之前**同步写入（见那里的注释）。
-    //   `BoundsTransform` 生成 spec 时会读方向，而它求值的那一帧与 `targetState` 翻转的
-    //   那一帧之间没有顺序保证 ⇒ 只看 `targetState` 会偶发漏判 ⇒ keyframes 被退化成普通
-    //   tween ⇒ 那一轮回弹**完全消失**。本 intent 在动画起跑前就已确定 ⇒ 不会被漏读。
-    //   ⚠ 语义是「**或**」：`targetState == PostExit` 仍保留（覆盖未走 intent 的历史路径），
-    //     两者任一为真即判定关闭。默认 false ⇒ 其它调用点行为不变。
-    closingIntent: Boolean = false,
-    // ⚠⚠⚠ 2026-10-06 新增（修「回弹时内容层先反向」）：`SeekableTransitionState.targetState`
-    //   的镜像，由 `MeloXApp` 直接传入。
-    //   为什么需要它：`expansionProgress` 的**动画目标值必须随拖拽/回弹发生变化**，
-    //   否则 `TransitionAnimationState` 会被视为「已完成」，**不参与 `SeekableTransitionState`
-    //   的 seek** ⇒ 拖拽时内容层不跟随（实测：p 恒 1.000，P 行几乎无输出）。
-    //   而原来的 `EnterExitState` 虽然会变（拖拽时翻成 PostExit ⇒ 目标 0f），但它在**松手
-    //   头几帧仍是退场侧** ⇒ 动画继续朝 0f 跑 ⇒ p 先掉 16.5% 再升回（就是「下沉抽搐」）。
-    //   `targetState` 同时满足两边：拖拽收起时它是 `false`（目标 0f ⇒ 动画活跃 ⇒ seek 生效），
-    //   回弹/打开时它是 `true`（目标 1f ⇒ 不回退）。默认 `true` ⇒ 漏传时表现为「朝向打开」，
-    //   不会造成误关闭。
-    transitionTargetOpen: Boolean = true,
+    // 🔴🔴🔴 2026-11-25（用户：「开始搭动画吧」+ 最初报障「下拉播放页时不应该有上边缘
+    //   也跟着往下缩，正常时整个卡片往下」）：
+    //
+    //   **几何交给 meilox `BottomSheet`（`PlayerSheetRenderer`）接管**。
+    //
+    //   为什么需要这个开关：本宿主原来的壳体几何走 `sharedBounds` +
+    //   `ResizeMode.RemeasureToBounds`（见下方 `sharedShellModifier`）——
+    //   `RemeasureToBounds` 的语义是「每帧按插值矩形**重新测量并重排内容**」。
+    //   播放页从全屏收到迷你栏矩形时，上沿下移、下沿上移，且整页文字/封面被压缩重排
+    //   ⇒ 用户看到的「上边缘也跟着往下缩」「动画不对」。
+    //   meilox 的做法不是重排：`BottomSheet` 把内容放在一个**底边固定、高度收缩**的
+    //   盒子里 clip 掉上沿，内容自身不参与收缩测量。
+    //
+    //   本开关为 true 时：
+    //     · 不再挂 `sharedBounds`（跳过 RemeasureToBounds）；
+    //     · 宿主保持 `fillMaxSize()` 原始尺寸不动 ⇒ 内容不缩放、不淡出、不重排
+    //       （进度一律读 sheet 单源的 `openProgress()`，不再依赖 AV transition 停在 Entered）；
+    //     · 收缩几何完全由外层 `MeloxBottomSheetPlayer`（meilox BottomSheet 三槽）负责。
+    //
+    //   🔴🔴🔴 2026-11-27 现状补充：播放页宿主的 `AnimatedVisibility` 已改成**常驻**
+    //   （`visible = true`，meilox 口径：content 永远组合），因此即便本开关为 false，
+    //   `sharedBounds` 的 morph 也不会再启动（AV transition 恒 Entered）——
+    //   实测 `BoundsTransform` 0 次调用，外壳几何改由 `PlayerSheetRenderer` 发布。
+    //   所以本开关的实际差异已经退化为「是否挂 sharedBounds 节点」；真正的几何来源
+    //   恒为 meilox `BottomSheet`。封面的 `sharedElement` 飞行由 renderer 的
+    //   `motionProgress` 驱动（它不依赖壳矩形）。
+    //
+    //   ⚠ 默认 false ⇒ 其它调用点行为完全不变（可回退）。
+    shellGeometryFromSheet: Boolean = false,
 ) {
+    // 🔴🔴🔴 2026-11-27 **重构：单一状态源** —— 方向全部从 `sheetState` 派生。
+    //   此前本宿主接收 `closingIntent` / `transitionTargetOpen` 两个布尔参数（它们镜像
+    //   已删除的 `SeekableTransitionState` 第二状态源），用于下沉 / 坐平 / 封面 sink 方向
+    //   判据。现在 `closingIntent` = `sheetState.targetAnchor == collapsedAnchor`：
+    //   · `collapse()/collapseSoft()`（closePlayer / 手势 settle 收起 / hasMedia 空快照
+    //     兜底）会 `settle(collapsedAnchor)` ⇒ targetAnchor 翻到 collapsed ⇒ 方向确定；
+    //   · `expand()`（openPlayer / intent 打开 / settle 回弹）⇒ targetAnchor == expanded；
+    //   · **拖拽期 targetAnchor 不变**（onSeekCollapse 只 `snapTo(value)`，`beginDrag` 不
+    //     改锚点）⇒ 与旧语义完全一致：拖拽阶段永不判定为「确定收起」（下沉不提前触发，
+    //     松手回弹也不误触发）—— 这正是 2026-10-06 用户报障「下拉一点松手抽搐」的
+    //     判据纪律，单源化后逐字保留。
+    //   ⛔ 不直接用 `!isExpanded`：`isExpanded` 读 `value==expandedBound && !isDragging &&
+    //     targetAnchor==expandedAnchor`，拖拽中 isDragging=true 会让它翻 false ⇒ 拖拽即
+    //     被判「收起」⇒ 提前下沉（老 bug 复现）。
+    //   sheetState 为 null（未传入）⇒ 旧参数默认值语义 `false`（不沉）。
+    //
+    //   ⛔ 必须经 `derivedStateOf` 提供：`targetAnchor` 是组合期裸读会订阅的 snapshot state，
+    //     直接读会让整个宿主每帧重组。derived 只在 targetAnchor **翻转**时通知 ⇒ 零重组。
+    val sheetClosingState = remember(sheetState) {
+        derivedStateOf {
+            sheetState != null &&
+                sheetState.targetAnchor == com.lladlam.melox.ui.player.sheet.collapsedAnchor
+        }
+    }
+    val closingIntent by sheetClosingState
+    // 🔴🔴🔴 2026-11-27（宿主常驻化的配套修复）：本宿主的 `BackHandler` 必须自己门控。
+    //
+    //   重构前宿主只在「播放页挂载期间」组合（`AnimatedVisibility(visible = { value -> value })`
+    //   由 SeekableTransitionState 驱动）⇒ 收起完成即整棵卸载 ⇒ 那个 BackHandler 天然只在
+    //   播放页存在时生效。
+    //   现在改成 meilox 口径的**常驻组合**（`visible = true`）⇒ BackHandler 会一直存在；
+    //   而 Compose 的内层 BackHandler 会**先消费**事件（根级 `MeloXApp` 那个收不到）⇒
+    //   迷你栏态 / 无播放时按返回键被本宿主吃掉，根级的「再按一次退出」永远不会触发。
+    //   真机复现：收起态连按两次返回，App 不退出。
+    //   ⇒ enabled 追加「播放页当前可见/可交互」（`isContentVisible`：展开或转场中）。
+    //     收起完成 ⇒ false ⇒ 返回键交回根级；打开/拖拽/转场 ⇒ true ⇒ 播放页自己接管。
+    //   ⚠ 必须经 `derivedStateOf`：`isContentVisible` 内部读 `value`（逐帧在变），
+    //     组合期裸读会把整个宿主拖成每帧重组。derived 只在**布尔翻转**时通知。
+    //   ⚠ `sheetState == null`（未接入 sheet 的其它调用点）⇒ 保持旧行为（恒启用）。
+    val sheetContentVisibleState = remember(sheetState) {
+        derivedStateOf { sheetState?.isContentVisible ?: true }
+    }
     // A track transition updates the content inside the existing player. It must
     // not recreate the page/gesture state or send the shared element back to its
     // MiniPlayer bounds while the full-screen player is still open.
     val context = LocalContext.current.applicationContext
+    // 🔬 重组探针：本宿主 scope 每次重组打一条（SideEffect 仅在成功重组后跑）。
+    androidx.compose.runtime.SideEffect {
+    }
     val rememberPlayerPage = MeloXSettingsPreferences.boolean(context, "playback_remember_page", true)
     var page by androidx.compose.runtime.saveable.rememberSaveable(rememberPlayerPage) {
         mutableStateOf(
@@ -195,9 +269,21 @@ fun MeloXIOSNowPlayingSharedHost(
     var transitionSourcePage by remember {
         mutableStateOf(MeloXNowPlayingPage.Artwork)
     }
+    // 🔴🔴 2026-12-16（用户：「歌词按钮和队列按钮，点击会进入对应的页」）：
+    //   横屏迷你栏的「歌词 / 队列」两键不在本宿主的组合子树里（它在 sheet 的
+    //   collapsedContent），只能走 `MeloXNowPlayingIntents` 这个意图口 ——
+    //   2026-12-13 建了它但**宿主侧一直没消费**（`consumePage()` 全仓 0 调用），
+    //   ⇒ 迷你栏点了只打开封面页。这里补上消费：
+    //     · 迷你栏侧顺序是「先 requestPage 再 openPlayer」⇒ 宿主首次组合时
+    //       `pendingPage` 已在 ⇒ 直接以目标页呈现，不会先闪一下封面页；
+    //     · 已经在播放页时点迷你栏（被 sheet 盖住）也走同一条路径。
+    LaunchedEffect(MeloXNowPlayingIntents.pendingPage) {
+        MeloXNowPlayingIntents.consumePage()?.let { requested ->
+            if (requested != page) page = requested
+        }
+    }
     var showActions by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showQuality by remember { mutableStateOf(false) }
-    val songActionsAnchor = remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     // ⋯ 菜单「一起听徽标」打开路径（`openedFromTogetherBadge`）不经 `showActions`，
     // 其可见性由菜单回调上报（见 `MeloXNowPlayingActionsSheet` 的
     // `onEffectiveVisibleChange`）。宿主据此判断整屏背板捕获有没有消费者。
@@ -234,12 +320,14 @@ fun MeloXIOSNowPlayingSharedHost(
         orientTarget = isLandscape
     }
     // ★ 2026-10-25（修「横转竖后马上收起 ⇒ 控件异常地往右下角飞」）：收起**一发生**
-    //   （`transitionTargetOpen` 由 MeloXApp 在 animateTo/seekTo 之前同步写入，是最早信号）
+    //   （🔴🔴🔴 2026-11-27 重构：原信号是 `transitionTargetOpen` 镜像 —— 现在是
+    //   sheet 唯一源的 `closingIntent` = `targetAnchor == collapsedAnchor`，
+    //   翻转即「确定走向收起」，与旧语义逐字一致）
     //   就把 `orientTarget` 立即钉到当前设备朝向，**跳过 [ORIENT_SETTLE_FRAMES] 着陆缓冲**。
     //   否则「刚转完屏就收起」时 orientTarget 可能仍停在旧朝向 ⇒ 场景以旧朝向布局为可见目标、
     //   封面几何也按旧朝向算 ⇒ 收起 morph 作用在错误布局的控件上（横屏左列 → 迷你栏）= 往右下角飞。
-    LaunchedEffect(transitionTargetOpen) {
-        if (!transitionTargetOpen && orientTarget != isLandscape) orientTarget = isLandscape
+    LaunchedEffect(closingIntent) {
+        if (closingIntent && orientTarget != isLandscape) orientTarget = isLandscape
     }
     val orientTransition = updateTransition(targetState = orientTarget, label = "now-playing-orient")
     // ★ 2026-10-25（用户批准）：**横竖屏形变进行中禁止退出**。窗口 = 那条 spring（约 0.3s），
@@ -275,9 +363,6 @@ fun MeloXIOSNowPlayingSharedHost(
     // ⚠⚠⚠ 必须**以 lambda 下传**，不能在 host 里读 `columnCenter.value`：它是每帧变化的状态，
     //   在外层读一次就等于每帧重组整个 host + 场景（本仓库铁律：每帧状态只能在叶子消费点读）。
     val columnCenterProgress: () -> Float = { columnCenter.value }
-    var gestureCollapseProgress by remember { mutableFloatStateOf(0f) }
-    var settleJob by remember { mutableStateOf<Job?>(null) }
-    var seekJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val hostView = LocalView.current
     LaunchedEffect(isLandscape) {
@@ -330,12 +415,47 @@ fun MeloXIOSNowPlayingSharedHost(
     // the fully composed Now Playing scene from outside that recording layer.
     // ⚠ `playerControlBackdrop` 由 MeloXApp 层传入（见函数签名），本处只录制、不创建。
     val actionsBackdrop = rememberLayerBackdrop()
-    // Glasmio 玻璃（弹窗 / 音质浮层）采样的播放器画面。与 kyant 的 actionsBackdrop 并存：
-    // kyant 给 Compose 原生玻璃用，这一份给挂在 GlasmioBackdropProvider 下的 Glasmio 玻璃用。
+
+    // ★ 2026-12-13（适配上游 0.8.0）：播放页自己也是 Glasmio 玻璃的采样宿主。
+    //   现状：`LocalPlayerGlasmioBackdrop` / `LocalMeloXGlasmioCaptureRequests` 全仓
+    //   只有 `MeloXGlasmioPageBackdropHost` 一处 provides，而那个宿主**没有任何调用点** ——
+    //   也就是说这套背板基建一直没接线。后果：播放页里打开的玻璃弹层（音质浮层、
+    //   音频输出面板、玻璃 SelectionMenu、MeloXGlassSheet）都只能落到它们各自的
+    //   `fallbackBackdrop`，采样到的是播放页**背后那一层页面**（首页 / 资料库），
+    //   而不是播放页本身 ⇒ 玻璃里透出的画面跟眼睛看到的不一致。
+    //   ⚠ 与上游的差别：上游无条件录制播放页；这里按 `MeloXGlasmioCaptureRequests.count > 0`
+    //     门控（与 `MeloXGlasmioPageBackdropHost` 同一口径），没有玻璃消费者时一点都不录，
+    //     避免把一次 18MB/帧级别的整屏捕获常驻挂在最热的播放页上。
+    //   ⚠ 两条背板并存、互不替代：`actionsBackdrop` 给 Compose 原生玻璃（kyant）用，
+    //     这一份给 Glasmio 玻璃用。
     val glasmioPlayerBackdrop = rememberGlasmioLayerBackdrop(rememberGraphicsLayer())
-    // 跨窗口采样器只在帧号变化时重新取图；播放页一直在动（封面/进度），
-    // 不给它活帧号，弹窗里的播放页画面就会停在打开那一刻。
-    val glasmioPlayerFrame = com.lladlam.melox.ui.glass.rememberGlasmioLiveFrame(true)
+    val sceneCaptureRequests = remember { MeloXGlasmioCaptureRequests() }
+    var actionsBackdropNeeded by remember { mutableStateOf(false) }
+    // 🔴🔴 2026-12-15（1:1 对照 `MeloXGlasmioPageBackdropHost`）：
+    //   那个「正常出玻璃」的宿主有三条我们播放页缺的录制时机：
+    //     ① 进页面先录两帧当底片（warmingUp）
+    //     ② 手指按下时顺手录一帧（touching）—— 点歌名/⋯ 的那一刻图层里已有画面
+    //     ③ 帧号只在这段录制窗口内推进，而不是恒活
+    //   我们原来只在「菜单已展开」后才开始录 ⇒ 弹窗第一次采样拿到空/旧纹理，
+    //   玻璃退化成一块不透明灰板，怎么调材质参数都不生效。
+    var glasmioWarmingUp by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        withFrameNanos { }
+        glasmioWarmingUp = false
+    }
+    val glasmioCapturing = actionsBackdropNeeded || glasmioWarmingUp || sceneCaptureRequests.count > 0
+    val glasmioPlayerFrame = rememberGlasmioLiveFrame(glasmioCapturing)
+
+    // 🔴🔴 2026-12-15（修「菜单是灰板」，真机品红探针实证）：
+    //   播放页整屏录制层跨窗口重放时**只带出矢量内容**，封面图与背景流光/模糊层全丢
+    //   （录到的图层几乎全透明）⇒ 玻璃没有东西可采，只能输出一块中性灰。
+    //   库自带的拍平手段 `rememberDetachedSharedGlassBackdrop` 要求 SDK≥34，本机 33。
+    //   ⇒ 自己在源窗口拍平：菜单打开（capturing 变 true）时用 PixelCopy 取整窗像素，
+    //     交给弹窗里的 `MeloXSnapshotBackdrop` 当背板。
+    val playerGlassSnapshot = rememberPlayerGlassFeed(
+        active = sheetContentVisibleState.value && (showActions || showQuality || sceneCaptureRequests.count > 0),
+    )
 
     // ⚠ 2026-10-02 回归上游原版：必须用 `meloXPlayerLinearFloatSpec()`（= FastOutSlowInEasing）。
     //   本地原先是 `MeloXIOSExpandEasing`（CubicBezier 0.32/0.72/0/1，decelerate：起步猛、
@@ -407,16 +527,21 @@ fun MeloXIOSNowPlayingSharedHost(
     //   ⚠ 别担心 `derivedStateOf` 有延迟：它是**同步重算**的，读 `.value` 拿到的永远是
     //     当前值；只是「结果没变就不通知读取者」。所以 `transitionInFlight` 这种判据
     //     既不会晚一帧，也不会每帧重组。
-    val expansionProgressState = animatedVisibilityScope.transition.animateFloat(
-        // 🔴 2026-10-28 16:5x：**必须传方向**，理由同 `MeloXIOSMiniPlayer` 的同一处
-        //   —— 关闭方向外壳弹簧慢 10%，内容层不同源会差 1.4%（≈41px）。
-        transitionSpec = {
-            meloXPlayerLinearFloatSpec()
-        },
-        label = "full-player-expansion-progress",
-    ) { visibility ->
-        if (visibility == EnterExitState.Visible) 1f else 0f
-    }
+    val expansionProgressState: androidx.compose.runtime.State<Float> =
+        androidx.compose.runtime.remember(openProgress) {
+            androidx.compose.runtime.derivedStateOf {
+                // 🔴🔴🔴 2026-11-27：**必须过滤 NaN/Inf**。`state.progress` 是
+                //   `(value - collapsedBound) / (expandedBound - collapsedBound)`，
+                //   在 sheet 的 bounds 尚未测量的首帧里分母为 0 ⇒ NaN；`coerceIn` 对 NaN
+                //   不做任何事（NaN 比较恒 false，会原样返回）。这个 NaN 一旦流进下面的
+                //   圆角 / 尺寸计算，就会在 `roundToInt()` 处抛
+                //   `IllegalArgumentException: Cannot round NaN value`（真机/模拟器实测
+                //   启动即崩，堆栈落在 `kotlin.math.MathKt` + 语义/命中测试节点）。
+                //   语义上 NaN 只可能出现在「未测量」，等价于收起态 ⇒ 取 0f。
+                val p = openProgress()
+                if (!p.isFinite()) 0f else p.coerceIn(0f, 1f)
+            }
+        }
     // Let the shared artwork establish the transition first. The background
     // and scene then take over on the same master timeline, which prevents a
     // black first frame from winning the z-order over MiniPlay.
@@ -461,23 +586,29 @@ fun MeloXIOSNowPlayingSharedHost(
     //   砍没、观感废了；本改**只**淡兜底黑，正是上游结构，二者绝不同等。
     // ★ 真正的 lambda 见下方 `hostExitingState` 声明之后：黑兜底淡出**只门控在收起方向**。
     //   此处不提前声明，是因为它需要读 `closingIntent` 的 live State，而该 State 在下方才建立。
-    // 手势 / 嵌套滚动要读「收起进度」，但读点全在 suspend 或手势回调里（**不在组合期**）
-    // ⇒ 直接持有 derivedState，读 `.value` 不订阅重组。
-    val latestCollapseProgress = remember(expansionProgressState) {
-        derivedStateOf { (1f - expansionProgressState.value).coerceIn(0f, 1f) }
-    }
+    // 🔴🔴🔴 2026-11-27 重构（**收起动画单一驱动源**）：此处原有
+    //   `latestCollapseProgress` + `seekJob`/`settleJob` 的 DisposableEffect 清理 ——
+    //   它们只服务于本宿主自研的下拉手势（`seekCollapseBy` / `settleFromCurrent`）。
+    //   那套手势与 meilox `PlayerSheetRenderer.sheetGestures`（`dispatchRawDelta` +
+    //   `performFling`）**同时挂在同一个 `GlasmioBottomSheetState` 上**，是两条时间线：
+    //   松手时一边 `performFling → settle(spring)`、另一边 `onSettleCollapse →
+    //   collapse(spring)`，收起的起手/末段互相打断 ⇒ 用户报的「下拉收起的收起动画不太对」。
+    //   meilox 源码里**没有** `onSeekCollapse`/`seekCollapseBy`/`gestureCollapseProgress`
+    //   这套东西（已逐文件核对：sheet 内只有 `state.dispatchRawDelta` + `state.performFling`
+    //   ⇒ `settle()`），所以整套删除，开合手势只由 meilox 那一份驱动。
     val latestPage = rememberUpdatedState(page)
-    DisposableEffect(Unit) {
-        onDispose {
-            seekJob?.cancel()
-            settleJob?.cancel()
-        }
-    }
     // 圆角走 [meloXPlayerShellCornerDp]（唯一曲线）：迷你端 24dp → 涨到**系统圆角**
     // （峰值由 rememberMeloXDisplayCornerPx() 取真值，与后方页面**同一个数**），
     // 然后等主时间线**完全跑完**才坐平成直角。必须由同一条 master 时间线驱动，
     // 手势 seekTo 时才不会与外壳 morph 错拍。
-    val shellPeakDp = with(LocalDensity.current) { rememberMeloXDisplayCornerPx().toDp().value }
+    // 🔴🔴🔴 2026-11-27：`rememberMeloXDisplayCornerPx()` 在某些机型/早期帧可能取不到
+    //   （返回 0 或 NaN）⇒ `shellPeakDp` 非有限 ⇒ 圆角链全 NaN ⇒ `toPx()` 抛
+    //   「Cannot round NaN value」。这里统一兜底成 meilox 的常量峰值（46dp）。
+    val shellPeakDp = with(LocalDensity.current) {
+        val px = rememberMeloXDisplayCornerPx()
+        val dp = if (px.isFinite()) px.toDp().value else Float.NaN
+        if (dp.isFinite() && dp > 0f) dp else MeloXPlayerPeakCornerDp
+    }
     // 外壳圆角形状的**实例缓存**（按半径命中，见 `MeloXSlideShapeCache` 的长注释）。
     // ⚠ 只在绘制期（`graphicsLayer` 的 lambda）里用，故意不是快照状态。
     val shellShapeCache = remember { MeloXSlideShapeCache() }
@@ -534,12 +665,20 @@ fun MeloXIOSNowPlayingSharedHost(
     //     （用户报「圆角不变直」），故保留「主时间线已跑完」作为附加必要条件，两者同时成立才坐平。
     //   ⚠ `p` 用 `>= 0.999f` 而不是 `>= 1f`：它经过 AppleEasing 归一化，浮点上不保证精确 1.0，
     //     严格比较会让坐平永不触发（正是 10-21 那个 bug 的形态）。
-    val transitionTargetState = animatedVisibilityScope.transition.targetState
-    val shellSettledByState by remember(transitionTargetState, expansionProgressState) {
+    // 🔴🔴🔴 2026-11-27 重构（单一状态源）：原判据读 `animatedVisibilityScope.transition`
+    //   （`targetState == Visible && !isRunning`，第二状态源的镜像）。宿主已改为
+    //   `AnimatedVisibility(visible={true})` 常驻 —— transition 永远停在 Visible、
+    //   `isRunning` 恒 false ⇒ 那两项**恒真**，判据实际上只剩「主时间线跑完」。
+    //   ⇒ 直接单源化：`expansionProgress >= 0.999f`（外壳完全贴合）**且 sheet 已落定**
+    //   （targetAnchor == expandedAnchor 且不再转场）。AV 的 transition 彻底不参与计算；
+    //   `EnterExitState` 的 import 也不再需要。
+    //   ⚠ 保留 `>= 0.999f` 而非 `>= 1f`：p 经 AppleEasing 归一化，浮点上不保证精确 1.0。
+    val shellSettledByState by remember(expansionProgressState, sheetState) {
         derivedStateOf {
-            transitionTargetState == EnterExitState.Visible &&
-                expansionProgressState.value >= 0.999f &&
-                !animatedVisibilityScope.transition.isRunning
+            expansionProgressState.value >= 0.999f &&
+                (sheetState == null ||
+                    (sheetState.targetAnchor == com.lladlam.melox.ui.player.sheet.expandedAnchor &&
+                        !sheetState.isTransitioning))
         }
     }
     // ⚠⚠⚠ 2026-10-06：坐平 / **取消坐平**——方向分离，且取消坐平是**瞬时**的。
@@ -556,17 +695,15 @@ fun MeloXIOSNowPlayingSharedHost(
     //     反之若给 40~140ms 渐变，等 `flattenAlpha` 放开时 `expansionProgress` 已掉到 0.14~0.5
     //     （< RiseStart 0.50）⇒ 圆角直接落到 24dp，**峰值从未出现**（用户最初报的 bug）。
     val flattenAnim = remember { Animatable(if (shellSettledByState) 1f else 0f) }
-    LaunchedEffect(shellSettledByState) {
-        if (shellSettledByState) {
-            flattenAnim.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = MeloXPlayerCornerFlattenMillis,
-                    easing = FastOutSlowInEasing,
-                ),
-            )
+    val portraitImmersiveActivated =
+        !isLandscape && !twoPane &&
+            MeloXSettingsRuntime.portraitFullscreenCoverEnabled &&
+            MeloXSettingsRuntime.playerBackgroundMode != MeloXPlayerBackgroundMode.CustomImage
+    LaunchedEffect(shellSettledByState, portraitImmersiveActivated) {
+        if (portraitImmersiveActivated || !shellSettledByState) {
+            flattenAnim.snapTo(if (shellSettledByState) 1f else 0f)
         } else {
-            flattenAnim.snapTo(0f)
+            flattenAnim.animateTo(1f, tween(MeloXPlayerCornerFlattenMillis, easing = FastOutSlowInEasing))
         }
     }
     // ⚠⚠ 2026-10-22：`cornerRadius` / `shellShape` **不再在组合期求值**。
@@ -593,14 +730,98 @@ fun MeloXIOSNowPlayingSharedHost(
     //   立刻变 `PostExit`，但**那并不代表本次一定会走到完全收起**（松手可能回弹）。
     //   用它兜底 ⇒ 手指一拖过 f=0.62 就提前把下沉施加出来，松手回弹时下沉被瞬间撤销
     //   ⇒ 用户报障「下拉一点松手后，播放器会下沉抽搐一下再往上」「半程取消还会下沉」。
-    //   而 `closingIntent` 的语义正是「本次推进确定走向收起」，由 `MeloXApp` 在
-    //   **全部 5 个主状态变更点**同步写入（openPlayer=false / closePlayer=true /
-    //   intent 打开=false / onSeekCollapse=false / onSettleCollapse=collapse）。
-    // ⚠ 方向以 **lambda** 传入、`remember` 的 key **不含方向**（见 `meloXPlayerSharedBoundsTransform`
-    //   的说明）：否则手势越阈值时实例被重建、回弹丢失。
-    val isHostExiting = closingIntent
-    val hostExitingState = rememberUpdatedState(isHostExiting)
-    val transitionTargetOpenState = rememberUpdatedState(transitionTargetOpen)
+    //   而 `closingIntent` 的语义正是「本次推进确定走向收起」。
+    // 🔴🔴🔴 2026-11-27 重构：方向信号从 `sheetState.targetAnchor == collapsedAnchor`
+    //   （`sheetClosingState`）单源派生 —— `settle()` 才翻锚点，拖拽期 `snapTo`/`beginDrag`
+    //   不动锚点 ⇒ 「确定走向收起」的时机与原 `closingIntent` 逐字一致（见顶部派生注释）。
+    //   🔴 上面「seekTo(targetState=false)」的旧文档已随第二状态源一起失效：现在拖拽只
+    //   `snapTo(value)`，根本不改方向，判据天然不误触发。
+    val hostExitingState = sheetClosingState
+    // ★★ 2026-10-31（接 v13 后续）：黑兜底淡出**只在「收起方向」生效**，展开/已展开方向恒不透明。
+    //   背景：v13 把 `drawRect(Black)` 的 alpha 改成双向 `smoothStep(p, 0.34→0.82)`——
+    //     收起方向确实让黑在 p<0.34 淡没、不再沿迷你胶囊轮廓露一圈（修原 bug）；
+    //     但**打开方向**也跟着被这条曲线削了：p∈(0.34,0.82) 期间黑以中段 alpha 提前半透，
+    //     首页从外壳圆角处漏进来，被读成「展开态多余的弧线闪烁」（用户 v13 后新报障）。
+    //   ⇒ 展开/已展开方向恒 = 不透明黑（正是 v13 之前、也对齐上游 `.dev.up`「盖住首页防漏」语义），
+    //     只让**收起方向**沿用隔离曲线淡出。一次只动这一处，黑兜底的职责不变、流光/封面不受影响。
+    //   `hostExitingState` 是 `closingIntent` 的 live State（每次组合更新 `.value`），在 draw 期读取即
+    //   当前方向，且不引入重组；lambda 用 `remember(expansionProgressState, hostExitingState)` 持有引用，
+    //   读 `.value` 永远取最新方向。
+    // ★★★ 2026-11-02（第二次）：上界 0.82 → **0.44**，修「四个角都有动态背景颜色的弧线在闪」。
+    //
+    //   真因是**两层同时变透明的空窗**，不是形状不匹配：
+    //     · 迷你玻璃 `alpha = 1 - smoothStep(p, 0.44, 0.52)`（见 `miniSurfaceAlphaProvider`）
+    //     · 本层黑兜底 `alpha = smoothStep(p, 0.34, 0.82)`
+    //   原窗口下 p=0.44 时：玻璃 ≈1.0（好）但黑兜底只有 `smoothStep(0.44,0.34,0.82)≈0.15`；
+    //   p=0.48 玻璃 ≈0.5、黑兜底 ≈0.23 ⇒ 合成不透明度 ≈0.62，剩下 38% 是**主页动态背景**。
+    //   玻璃轮廓的四角曲率最大，透出来的背景在那里最扎眼 ⇒ 用户报的
+    //   「四个角都有动态背景颜色的弧线在圆角那闪」。
+    //   （这也解释了为什么它从"两个底角"变成"四个角"：以前只有下沉段两底角错位，
+    //     现在是整条轮廓一圈都在漏。）
+    //
+    //   ⇒ 把上界压到 0.44：`p ≥ 0.44` 时黑兜底**恒不透明**，正好完整覆盖玻璃的淡出区间；
+    //     `p < 0.44` 时玻璃 alpha 恒 1（不淡出）⇒ 任意时刻至少有一层完全不透明，
+    //     结构上不存在"背景透出来"的时刻。
+    //   ⚠ 零观感代价：`p ≥ 0.44` 这一段外壳内部被彩色背景层（`backdropAlpha` 恒 1）
+    //     完整盖住，黑兜底透不透明都看不见；而"不再沿迷你胶囊轮廓露黑"的原始目的
+    //     只需要 `p < 0.44` 时黑=0（玻璃此时不透明地盖着它），语义不变。
+    // ★★★ 2026-11-03（第十九轮）：**淡出窗口从 (0.34,0.44) 拉宽到 (0.02,0.34)**。
+    //
+    //   现场（正常速度退出录屏 `_exit/v18.mp4`，1080x2376，逐帧像素实证）：
+    //     · 帧 8 → 帧 9：屏幕上部采样点 (540,300) **一帧之内**从 `0,0,0`（播放页纯黑）
+    //       跳到 `199,198,201`（主界面白）⇒ 整块外壳在同一帧内变透明；
+    //     · 整屏均值 34.9 → 81.9 → 97.9 → **178.3**，其中 97.9→178.3 这一跳（+80，
+    //       同段其它帧只有 +6~8）就是用户报的「从播放页退出时闪一下」。
+    //   真因：本层是 fork 2026-10-31 为「收起后半段黑体不贴迷你胶囊」加的黑兜底，
+    //   但窗口只有 `p ∈ [0.34, 0.44]`（10% 进度）。退出时 p 从 1 掉到 0，这段在缓动
+    //   尾部只占 1~2 帧 ⇒ 黑 alpha 在 1~2 帧内从 1 掉到 0，而外壳此刻仍是大矩形
+    //   （播放页内容还在原地）⇒ 整块面板一帧内变透明、露出主界面 = 「闪」。
+    //   ⇒ 下界压到 0.02、上界压到 0.34：不透明段延长到 p=0.34（外壳已明显收缩），
+    //     淡出段拉宽到 32% 进度（≈10 帧@60fps），任意一帧都不会「整块突透明」。
+    //   ⚠ 下界 0.02 与迷你玻璃 `1 - smoothStep(p, 0.02, 0.48)` 的下界**同值**：
+    //     p<0.02 时玻璃 alpha 已 =1，黑正好在该点消失，交接不留空窗。
+    //
+    // ★★★ 2026-11-03 02:0x：**保持 (0.02, 0.34)，不要再往前推**。
+    //   本轮试过 (0.50, 0.78)，方向错：那一区间外壳还是全屏，黑兜底一淡，暂停态整屏会
+    //   从纯黑变成模糊封面 ⇒ 关闭前段「中途变亮」。
+    //   「四角露播放页底色」已由外壳末段让位（`MeloXShellGeom.tailAlpha` + 内容层
+    //   `graphicsLayer`）从根上解决：暂停黑与播放彩色一视同仁，那圈镶边整体让给迷你栏。
+    val blackFallbackAlphaProvider = remember(expansionProgressState, hostExitingState) {
+        {
+            if (hostExitingState.value) {
+                smoothStep(expansionProgressState.value, 0.02f, 0.34f)
+            } else {
+                1f
+            }
+        }
+    }
+    /**
+     * **播放页彩色背景层（流光 / 模糊封面 / 歌词封面）的 alpha** —— 恒 `1f`。
+     *
+     * 🔴🔴 2026-11-02 最终定案：**不再按进度淡出**。曾经为了掩盖「迷你栏玻璃换源跳色」
+     *   把它做成 `smoothStep(p, 0.02, 0.42)`（后来压到 `0.00 → 0.14`），用户两次否决：
+     *   「渐隐的效果很差」「这种显隐对观感的牺牲太大了」。
+     *
+     *   ### 为什么淡出是错的方向
+     *   换色的真正原因是**采样对象不是同一个 Backdrop**：
+     *   · 稳态迷你栏在底栏子树里，`MeloXApp` 把 `LocalMeloXBackdrop` 显式 provide 成
+     *     `bottomChromeBackdrop`（录的是主页 recede 页）；
+     *   · 转场期迷你栏那一份被渲进**共享元素 overlay**（`SharedTransitionLayout` 下的
+     *     独立 subcomposition）⇒ `LocalMeloXBackdrop` 退回外层 `pageBackdrop`
+     *     ⇒ 转场一结束就换源，实测一帧内 ΔR≈86。
+     *   ⇒ 拿「整页背景按进度变透明」去补一个**对象不统一**的缺陷，代价是整段收起的观感，
+     *     属于用错药。
+     *
+     *   ### 现在的解
+     *   `MeloXIOSMiniPlayer(glassBackdrop = bottomChromeBackdrop)` 直接把稳态那份背板喂进
+     *   玻璃材质（见 `meloXLiquidBottomBar(backdropOverride = …)`）：overlay 副本与稳态
+     *   节点是同一次 composable 调用，参数天然一致 ⇒ 逐帧采同一份内容，
+     *   **「换源」这个事件在结构上不存在**，所以本层回到恒 `1f`、画面与从未改过时逐像素一致。
+     *
+     *   ⛔ 别再把它改成任何形式的进度淡出 —— 也不会再需要：跳色已在上游（背板对象）解决。
+     *   ⛔ 也别删掉本字段：`.graphicsLayer { alpha = backdropAlpha }` 的离屏合成是既有
+     *     绘制结构的一部分，改动会牵动背景层的混合结果。
+     */
     val backdropAlpha = 1f
     val sinkBoundsTransform = remember(sinkPeakPx) {
         // ★ 2026-10-29 修复：宿主侧的外壳 morph（另一端是迷你栏）。与迷你栏侧一起构成
@@ -610,13 +831,19 @@ fun MeloXIOSNowPlayingSharedHost(
         meloXPlayerSharedBoundsTransform(
             sinkPeakPx = sinkPeakPx,
             publishShellGeom = true,
-            // ★ 2026-10-28 22:0x：抗首帧竞态。`closingIntent` 在 sharedBounds 首帧可能
-            //   未翻（实测 p 走 k=8.70）；改用 AnimatedVisibility `targetState` 兜底：关闭时
-            //   全屏播放页**退出** ⇒ `PostExit`，首帧必已置位。与迷你栏侧 `== Visible` 同义。
+            // 🔴🔴🔴 2026-11-27：方向判据是 sheet 唯一源（`targetAnchor == collapsedAnchor`）。
+            //   ⚠ 历史：此处曾写「用 AnimatedVisibility targetState 兜底」——宿主改成
+            //     常驻 `visible = true` 后 AV 恒 Entered，那个兜底**已不存在**；同时
+            //     `sharedBounds` 的 BoundsTransform 也不再执行（外壳几何改由
+            //     `PlayerSheetRenderer` 发布给 `MeloXShellGeom`，见那里注释）。
             sinkEnabled = { hostExitingState.value },
         )
     }
-    val sharedShellModifier = with(sharedTransitionScope) {
+    val sharedShellModifier = if (shellGeometryFromSheet) {
+        // 几何由外层 meilox `BottomSheet` 负责：本宿主不参与 sharedBounds morph，
+        // 保持 fillMaxSize 原始尺寸 ⇒ 内容不重排、不缩放（详见参数处说明）。
+        Modifier
+    } else with(sharedTransitionScope) {
         Modifier.sharedBounds(
             sharedContentState = rememberSharedContentState(key = sharedPlayerShellKey()),
             animatedVisibilityScope = animatedVisibilityScope,
@@ -637,7 +864,9 @@ fun MeloXIOSNowPlayingSharedHost(
     // NowPlaying owns the player-level Back handler. Child modal overlays are
     // composed later and temporarily disable this handler, so Back always unwinds
     // the topmost visual layer before the player itself is dismissed.
-    BackHandler(enabled = !showActions && !showQuality) {
+    // 🔴 2026-11-27：必须再叠加 `sheetContentVisibleState` —— 宿主已常驻组合，
+    //   否则收起态下本 handler 会把系统返回整段吃掉（见该 State 定义处注释）。
+    BackHandler(enabled = !showActions && !showQuality && sheetContentVisibleState.value) {
         if (showLandscapeSkyline) {
             showLandscapeSkyline = false
             return@BackHandler
@@ -647,35 +876,41 @@ fun MeloXIOSNowPlayingSharedHost(
         onDismiss()
     }
 
-    // ★ 过渡期交互拦截（2026-10-02 建，2026-10-03 修 pass）——用户报障「动画未消失时
-    //   还能操纵到播放页的组件（如暂停、音量）」：`expansionProgress` 落在两端之外时说明
-    //   展开/收起动画还在跑。此时场景已半可见地铺在屏幕上，音量条/进度条/按钮却全都已可点，
-    //   且点到的是**正在位移中**的控件。
-    //
-    //   ⚠⚠⚠ **必须用 `PointerEventPass.Initial`（ROOT→LEAF）**：Compose 的默认
-    //     `Main` pass 是 **LEAF→ROOT**（子节点先于父节点）⇒ 挂在根 Box 上的拦截器
-    //     **总是晚于子按钮的 `clickable` 一步**，吞不掉 —— 旧实现就是因此**形同虚设**，
-    //     按钮照样能点。`Initial` pass 方向相反（根先于子），在根处 `consume()` 后
-    //     子节点根本收不到这次按下的手势 ⇒ 真正拦住。
-    //   只在**按下那一刻**判断：不在过渡期就完全不碰事件 ⇒ 下拉收起的 down 发生在
-    //   播放页全展开时（`transitionInFlight=false`），拖拽通道(NestedScroll/draggable)
-    //   照常工作，不受影响。
-    //   ⚠⚠ 下界**必须去掉**（2026-10-03 用户报障「缩小成迷你栏的**瞬间**点击，音量还是
-    //     受影响」）：改前是 `p > 0.001f && p < 0.999f`，而 `expansionProgress` 是**缓动后**
-    //     的值，收起尾段它很快就掉到 `0.001` 以下 ⇒ `transitionInFlight` 会在**播放页还没
-    //     真正消失**时就翻回 false ⇒ 音量条 / 按钮又变可点（那就是「瞬间」的残留）。
-    //     ⇒ 改为「**只要没完全展开就算过渡中**」（稳态展开 p=1 ⇒ false，一切照旧）。
-    // ⚠ 2026-10-22：语义一字未改（仍是「只要没完全展开就算过渡中」，判据与上方那段
-    //   「下界必须去掉」的血泪注释完全一致），只是**收成离散 State**。
-    //   原来在组合体里读 `expansionProgress` ⇒ 这个 Boolean 每帧被重算、顺带把整棵树拖着重组成 32 次。
-    //   现在 Boolean 只在 `0.999` 穿越时翻一次 ⇒ 转场全程重组 1 次。
     // ★ 2026-10-23：保留 State **本体**（`transitionInFlightState`），另解包一个 `by` 版本。
     //   本体要下传给 Scene → 歌词面板，让面板在自己的内部读 `.value`；
     //   中间层（Scene）**只转发引用、不读值** ⇒ 不会因此多重组一次。
     //   用途：开/闭播放页的 morph 期间把歌词逐行模糊降到 0（见 `MeloXIOSLyricsPanel`
     //   的 `shellTransitioning` 注释——真机实测模糊是歌词页 jank 的第一大头）。
-    val transitionInFlightRaw = remember(expansionProgressState) {
-        derivedStateOf { expansionProgressState.value < 0.999f }
+    // 🔴🔴🔴 2026-11-27（`openProgress` 换成 renderer 的 `motionProgress` 之后必须补的一项）：
+    //   `motionProgress` 在**拖拽期恒为 1f**（`playerClosingDragFrame` 的语义：页面刚性下沉、
+    //   morph 不前进，只被外壳裁切）⇒ 只看 `p < 0.999f` 会把「正在拖拽」误判成「不在转场」
+    //   ⇒ 拖拽中控件重新可点、拦截闸门失效（正是用户报过的「缩小成迷你栏的瞬间点击」那类残留）。
+    //   ⇒ 追加 sheet/renderer 自己的转场事实：`sheetState.isTransitioning`
+    //     （拖拽中 `isDragging=true`、松手后 release/spring 仍在跑 ⇒ 恒 true）。
+    //   ⚠ 必须经 `derivedStateOf`：`isTransitioning` 内部读 `value`（逐帧），组合期裸读会每帧重组。
+    val sheetTransitioningState = remember(sheetState) {
+        derivedStateOf { sheetState?.isTransitioning ?: false }
+    }
+    // ★★ 2026-12-10 十五修：sheet 开/关转场进行中锁死横竖屏，防「转场未结束就转屏」导致封面错位。
+    //   见 `MeloXSheetTransitionOrientationLock` 的文档注释（病根 / 做法 / 局限）。
+    //   方向取 `window.isLandscape`（即时值，288 行）：锁的语义 = 冻结在进入转场那一刻的当前朝向。
+    MeloXSheetTransitionOrientationLock(
+        transitioning = sheetTransitioningState.value,
+        landscape = window.isLandscape,
+    )
+    val transitionInFlightRaw = remember(expansionProgressState, sheetTransitioningState, sheetState) {
+        derivedStateOf {
+            if (sheetState != null) {
+                // ★ 2026-11-29（修「退出后迷你栏不能立刻点开」+ 背景稳态被冻结）：
+                //   sheet 是单一状态源，`isTransitioning` 已覆盖展开 / 收起 / 拖拽 / 松手弹簧，
+                //   且**收起稳态**（value == collapsedBound）为 false。
+                //   ⚠ 不能再用 `progress < 0.999` 兜底：收起稳态 progress = 0，会让本标志恒 true
+                //     ⇒ 背景会被 `shellTransition` 永久冻结。
+                sheetTransitioningState.value
+            } else {
+                expansionProgressState.value < 0.999f
+            }
+        }
     }
     // ★ 2026-11-06：**正式生效的优化**（真机 A/B 验证，见 SPEC-open-jank-2026-11-06.md §5.5）。
     //   实测依据（真机 atrace）：`p` 跨过 0.999 的那一帧，`transitionInFlight` 由 true 翻 false，
@@ -694,13 +929,11 @@ fun MeloXIOSNowPlayingSharedHost(
     //   淡变同框跑：np-controls 在「竖屏底栏矩形」与「横屏左列矩形」之间插值，而被插值的
     //   约束正跟着塌缩在缩 ⇒ 拿到错误目标矩形 ⇒ 控件被甩到右下角、底栏留空（同时漏首页）。
     //   判定精确限定在「关闭方向」（`targetState == Hidden`），打开方向绝不受影响。
-    // ★ 2026-10-25：改用**最早**的收起信号 `transitionTargetOpen`（MeloXApp 在 animateTo /
-    //   seekTo **之前**同步写）。旧判据 `targetState == PostExit && expansionProgress < 0.999`
-    //   在收起**第一帧**（p 还没从 1.0 掉下来）为 false ⇒ 那一帧 Scene 仍按 90ms `fadeOut`
-    //   起转场，横竖两套布局同时活着 ⇒ `np-controls` 配对到旧朝向矩形 ⇒ 控件往右下角飞。
-    val closingPlayerState = remember(transitionTargetOpen) {
-        mutableStateOf(!transitionTargetOpen)
-    }
+    // 🔴🔴🔴 2026-11-27 重构：原判据读 `transitionTargetOpen`（镜像第二状态源）——
+    //   现在 `closingPlayer` 直接在 sheet 收起方向派生（`!isExpanded`，同上方
+    //   `closingIntent` 的口径）。sheet 推进收起的第一帧 `targetAnchor` 就翻到
+    //   collapsed ⇒ 方向立即成立，不依赖任何外部提前镜像。
+    val closingPlayerState = sheetClosingState
     // ★ 2026-10-22：把「外壳正在动」写进运行期总闸，供两处**不在本函数里**的付钱方读取：
     //   ① 流光背景网格（同文件下方 `MeloXFlowingLightBackdrop`）—— 运动期降频；
     //   ② 回前台管线预热（MeloXApp 根）—— 运动期不挂预热块，避免和动画抢 RenderThread。
@@ -734,14 +967,7 @@ fun MeloXIOSNowPlayingSharedHost(
     val expansionProgressProvider: () -> Float = remember(expansionProgressState) {
         { expansionProgressState.value }
     }
-    val blockClicksWhileTransitioning = rememberUpdatedState(transitionInFlight)
-    // ★ 转场可打断（2026-10-15）：`onReopen` 供下面 `pointerInput(Unit)` 读取 ——
-    //   那段 lambda 只创建一次，必须走 `rememberUpdatedState` 才能拿到最新回调。
-    val onReopenState = rememberUpdatedState(onReopen)
-    // ★ 2026-10-15 修「点底栏误触抢回」：记录本全屏 Box 自身的 window 坐标，
-    //   用以把 pointerInput 收到的局部坐标换算成 window 坐标，再与 mini 命中矩形比较。
-    val hostCoordsState = remember { mutableStateOf<LayoutCoordinates?>(null) }
-
+    val interactivePlayer = sheetState?.acceptsPlayerInput ?: !transitionInFlight
     // ★★★ 2026-10-15（打开播放页流畅度）：**常驻重层延后组合**。
     //
     // 事实：`MeloXIOSNowPlayingScene` 里「歌词」与「队列」两棵子树是**常驻**的（页面切换靠
@@ -766,6 +992,48 @@ fun MeloXIOSNowPlayingSharedHost(
     //     用户在 11ms 内不可能切到队列页，「不转移卡顿」的前提依然成立。
     var residentLayersReady by remember { mutableStateOf(false) }
     var residentQueueLayersReady by remember { mutableStateOf(false) }
+    // 🔴🔴🔴 2026-11-29（用户：「迷你栏进入播放页的歌词页卡顿，在老迷你栏动画底层就一直存在」）
+    //
+    //   上面这套 `transitionInFlight → residentLayersReady` 有个**结构性缺口**：
+    //   `residentLayersReady` 只在「展开动画**落定之后**」才置真 ⇒ 它预热的是**下一次**展开。
+    //   而 **App 冷启动后停在全屏播放页、用户从迷你栏第一次展开时**，latch 还是 false
+    //   ⇒ 歌词 LazyColumn 是在 **morph 进行中**才首次组合的：首次测量 + 布局 + 逐行
+    //   Canvas/BlurMaskFilter 构建 + 首次提交 display list + 首次上传字体纹理，
+    //   全部压在与整页缩放（GPU 重采样）同一帧上 ⇒ 那一下就是用户报的卡顿。
+    //   「第二次正常」正是这个 one-way latch 的特征。
+    //
+    //   meilox 没有这个问题：它的歌词是**真实节点、常驻在场景树里**（`PlayerLyricsView`
+    //   随 `Crossfade` 一起组合），展开时早已预热完毕，所以丝滑。
+    //   ⇒ fork 要等价，必须在**收起态（迷你栏）空闲时**就把两棵树组合出来并栅格化一次，
+    //     而不是等展开结束。判据用「外壳完全收起且不在过渡中」——此时屏幕上是迷你栏，
+    //     播放页宿主 content alpha=0，预热不会改变任何可见像素。
+    //
+    //   ⚠ 只置真不置假：与上方 latch 同口径，避免下拉返回时歌词在**手势中途**凭空消失
+    //     （那是用户报过的事故）。预热一旦完成就永久就绪。
+    //   ⚠ 必须让出若干帧再置真：让首帧（迷你栏本体）先画出去，再把预热成本摊到后续帧。
+    //   ⚠ 收起判定走 `derivedStateOf`（**不裸读** `expansionProgressState.value`）：
+    //     本文件 453-459 行的铁律 —— 组合期裸读逐帧状态会每帧重组根作用域。
+    //     用 derivedStateOf 收成离散布尔后，转场全程只在「是否完全收起」翻越时才通知。
+    val shellIdleCollapsedState = remember(expansionProgressState, transitionInFlightState) {
+        derivedStateOf {
+            !transitionInFlightState.value && expansionProgressState.value <= 0.001f
+        }
+    }
+    // ⚠ key 必须是**值**而不是 `State` 对象：
+    //    `derivedStateOf` 每次重组都返回同一个实例 ⇒ 拿对象当 key 会让本 effect
+    //    只启动一次；若那一次正好在过渡中（`!idle`），它会立刻 return 且**永不重试**，
+    //    预热彻底失效。用值做 key ⇒ 每次「是否完全收起」翻越都重新评估。
+    //    读值发生在 LaunchedEffect 的 key 位置（非组合体），不会像裸读那样每帧重组。
+    val shellIdleCollapsed by shellIdleCollapsedState
+    LaunchedEffect(shellIdleCollapsed) {
+        if (!shellIdleCollapsed || residentLayersReady) return@LaunchedEffect
+        // 迷你栏先稳稳画出去，再把歌词树的首次组合摊到后续帧。
+        repeat(MELOX_COLLAPSED_PREWARM_GRACE_FRAMES) { withFrameNanos { } }
+        residentLayersReady = true
+        // 同上方两级策略：队列树再让一帧，两笔成本不落在同一帧。
+        withFrameNanos { }
+        residentQueueLayersReady = true
+    }
     LaunchedEffect(transitionInFlight) {
         if (!transitionInFlight) {
             // ★ 2026-10-24：落定后让出若干帧（`MELOX_RESIDENT_LAYERS_SETTLE_GRACE_FRAMES`），
@@ -783,163 +1051,57 @@ fun MeloXIOSNowPlayingSharedHost(
         }
     }
 
+    // ★ 2026-12-17 转屏稳定性（用户：「转屏还能更流畅、更稳定、不出 bug 吗」→「先做 ad」）：
+    //   播放页 inset 的**唯一驱动点** —— 状态栏 / 导航栏 / 挖孔左 / 挖孔右 四值同帧更新，
+    //   子树里所有 inset Modifier 与封面避让都从 `LocalMeloXPlayerInsets` 读 ⇒ 转屏时
+    //   不会再出现「顶部已归位、底部还差一帧」「挖孔残留」。
+    val playerInsetsSnapshot = rememberMeloXPlayerInsetsSnapshot()
+    // ★★ B（2026-12-17，用户「加上b看看」）：转屏期间按**目标方向**给预期值，不等系统派发。
+    //   · 目标横屏：沉浸强制 ⇒ 顶部 / 底部恒 0（横屏规则），立即生效，不等系统派发；
+    //   · 目标竖屏：实际读数可能仍是横屏的 0 ⇒ 用 [MeloXPlayerInsetCache]（上次竖屏真实值）兜底；
+    //   · **cutout 不预读**：挖孔旋转后落左还是右取决于旋转方向，无法可靠推断 ⇒ 保持实际值，
+    //     由 16ms 轮询补齐（配合 `hasCutout = isLandscape && …` 保证竖屏不误避让）。
+    val orientAnimatingForInsets = orientTransition.currentState != orientTransition.targetState
+    val effectiveInsets = if (orientAnimatingForInsets) {
+        if (orientTarget) {
+            playerInsetsSnapshot.copy(statusBarTopPx = 0, navBottomPx = 0)
+        } else {
+            playerInsetsSnapshot.copy(
+                statusBarTopPx = playerInsetsSnapshot.statusBarTopPx.takeIf { it > 0 }
+                    ?: MeloXPlayerInsetCache.statusBarTopPx,
+                navBottomPx = playerInsetsSnapshot.navBottomPx.takeIf { it > 0 }
+                    ?: MeloXPlayerInsetCache.navigationBarBottomPx,
+            )
+        }
+    } else {
+        playerInsetsSnapshot
+    }
+    CompositionLocalProvider(LocalMeloXPlayerInsets provides effectiveInsets) {
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .onGloballyPositioned { hostCoordsState.value = it }
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        // 只在按下那一刻判断；不在过渡期就完全不碰事件，下滑手势照常。
-                        val down = awaitPointerEvent(PointerEventPass.Initial)
-                            .changes.firstOrNull { it.changedToDown() } ?: continue
-                        if (!blockClicksWhileTransitioning.value) continue
-                        // 吞掉这一整段手势（含后续 up），避免 down 之后仍被判成 click。
-                        // ★ 同时把这一段分类成「点按」还是「拖拽」：**点按**（最大位移 ≤ touchSlop
-                        //   且时长 ≤ longPressTimeout）且**本次推进正朝关闭**（`hostExitingState`
-                        //   = `closingIntent`）时，升级为「抢回播放页」—— 打断关闭、
-                        //   从当前 fraction 连续回打开。拖拽一律不触发（保留原拦截语义）。
-                        var pointerId = down.id
-                        var maxDistance = 0f
-                        var lastUptime = down.uptimeMillis
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            var stillPressed = false
-                            for (change in event.changes) {
-                                if (change.id == pointerId) {
-                                    change.consume()
-                                    lastUptime = change.uptimeMillis
-                                    maxDistance = maxOf(
-                                        maxDistance,
-                                        (change.position - down.position).getDistance(),
-                                    )
-                                    if (change.pressed) stillPressed = true
-                                }
-                            }
-                            if (!stillPressed) break
-                        }
-                        val isTap = maxDistance <= viewConfiguration.touchSlop &&
-                            (lastUptime - down.uptimeMillis) <= viewConfiguration.longPressTimeoutMillis
-                        // ★ 2026-10-15 修「打断动画期间点底栏也进入播放页」：reopen 只在「点按落在
-                        //   mini 播放器命中矩形内」时才抢回。把 Box 局部坐标换算到 window 坐标再与
-                        //   `miniPlayerHitRect` 比较（该矩形由 mini 播放器实时上报）。其余区域仍走
-                        //   上面的 `consume()` 拦截（防按钮误触），但不抢回 ⇒ 点底栏导航不再误入。
-                        val tapInWindow = (hostCoordsState.value?.localToWindow(Offset.Zero) ?: Offset.Zero) + down.position
-                        val withinMini = miniPlayerHitRect.value?.contains(tapInWindow) == true
-                        if (isTap && hostExitingState.value && withinMini) onReopenState.value()
-                    }
-                }
-            },
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        val dragRangePx = (constraints.maxHeight * 0.86f).coerceAtLeast(1f)
+        // 🔴🔴🔴 2026-11-27 重构（**收起手势只由 meilox 驱动**）：
+        //   此处原有本宿主自研的一整套下拉收起手势 —— `dragRangePx` / `seekCollapseBy` /
+        //   `beginCollapseDrag` / `settleFromCurrent` / `dragState` /
+        //   `alternatePageCollapseConnection` / `alternateGrabberDragModifier`。
+        //   它们的落点分别是 `onSeekCollapse(fraction)`（→ `snapTo`）与
+        //   `onSettleCollapse(collapse)`（→ `collapse/expand(spring)`）。
+        //
+        //   ⛔ 问题：meilox `PlayerSheetRenderer.sheetGestures` 已经挂在同一批节点上
+        //   （`collapsedContent` / 内容 Box / 顶部拖拽区 / 圆角裁剪层，四处逐字移植），
+        //   它用 `state.dispatchRawDelta(...)` + `state.performFling(...)` 直接驱动
+        //   `GlasmioBottomSheetState` ⇒ `settle(collapsedAnchor, spring)`。
+        //   两套同时启用 = **同一个 state 两条时间线**：松手瞬间一边走 `performFling`
+        //   的 settle，另一边走 `onSettleCollapse` 的 collapse/expand，起手与末段互相
+        //   打断 ⇒ 用户报的「下拉收起的收起动画不太对」。
+        //
+        //   ✅ meilox 源码里**没有**这套东西（已逐文件核对 `component/sheet/*`：手势只有
+        //   `sheetGestures` 一份；`LyricScreen` 的 `nestedScrollConnection` 只做控件显隐，
+        //   `PlayerQueueTopOverscroll` 只做列表顶部橡皮筋，都与收起无关）。
+        //   ⇒ 整套删除，开合手势（含歌词页 / 队列页从顶部下拉）统一由 meilox `sheetGestures` 接管。
+        //   ⚠ `grabberDragModifier` 仍在 Scene 形参上，但现在恒传 `Modifier`（不再挂 draggable）。
 
-        fun seekCollapseBy(delta: Float) {
-            val old = gestureCollapseProgress
-            val next = (old + delta / dragRangePx).coerceIn(0f, 0.999f)
-            if (next == old) return
-            gestureCollapseProgress = next
-            seekJob?.cancel()
-            seekJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                onSeekCollapse(next)
-            }
-        }
-
-        suspend fun beginCollapseDrag() {
-            settleJob?.cancelAndJoin()
-            settleJob = null
-            seekJob?.cancelAndJoin()
-            seekJob = null
-            gestureCollapseProgress = latestCollapseProgress.value.coerceIn(0f, 0.999f)
-            onSeekCollapse(gestureCollapseProgress)
-        }
-
-        fun settleFromCurrent(velocity: Float) {
-            val releaseProgress = gestureCollapseProgress
-            val shouldCollapse = releaseProgress >= 0.42f || velocity >= 1200f
-            settleJob?.cancel()
-            settleJob = scope.launch {
-                seekJob?.cancelAndJoin()
-                seekJob = null
-                // ⚠ 无论往哪边 settle，都必须**立即**清零手势标记（2026-10-02 修
-                //   「圆角不跟手」）：松手后的动画由 `onSettleCollapse` → `animateTo`
-                //   驱动（经过 transitionSpec 缓动），与「跟手路径」是两套。
-                //   原来只在 `!shouldCollapse` 时清零 ⇒ 收起方向动画期间
-                //   `gestureCollapseProgress` 仍是非 0 的旧值，圆角会继续走跟手路径、
-                //   与真正的进度打架。`releaseProgress` 已在上面记下，不影响判定。
-                gestureCollapseProgress = 0f
-                onSettleCollapse(shouldCollapse)
-                settleJob = null
-            }
-        }
-
-        val dragState = rememberDraggableState { delta -> seekCollapseBy(delta) }
-
-        // Lyrics/Queue own scrollable content. Child scrolling wins normally;
-        // leftover downward motion at the top edge begins player collapse. Once
-        // collapse has started, this connection owns both directions so the user
-        // can reverse the transition without lifting the finger.
-        val alternatePageCollapseConnection = remember(dragRangePx) {
-            object : NestedScrollConnection {
-                override fun onPreScroll(
-                    available: Offset,
-                    source: NestedScrollSource,
-                ): Offset {
-                    if (source != UserInput || latestPage.value == MeloXNowPlayingPage.Artwork) {
-                        return Offset.Zero
-                    }
-                    if (gestureCollapseProgress <= 0f) return Offset.Zero
-                    seekCollapseBy(available.y)
-                    return Offset(x = 0f, y = available.y)
-                }
-
-                override fun onPostScroll(
-                    consumed: Offset,
-                    available: Offset,
-                    source: NestedScrollSource,
-                ): Offset {
-                    if (source != UserInput || latestPage.value == MeloXNowPlayingPage.Artwork) {
-                        return Offset.Zero
-                    }
-                    if (available.y <= 0f && gestureCollapseProgress <= 0f) {
-                        return Offset.Zero
-                    }
-                    if (gestureCollapseProgress <= 0f && available.y > 0f) {
-                        settleJob?.cancel()
-                        settleJob = null
-                        gestureCollapseProgress = latestCollapseProgress.value.coerceIn(0f, 0.999f)
-                    }
-                    seekCollapseBy(available.y)
-                    return Offset(x = 0f, y = available.y)
-                }
-
-                override suspend fun onPreFling(available: Velocity): Velocity {
-                    if (latestPage.value == MeloXNowPlayingPage.Artwork ||
-                        gestureCollapseProgress <= 0f
-                    ) {
-                        return Velocity.Zero
-                    }
-                    settleFromCurrent(available.y)
-                    return available
-                }
-            }
-        }
-
-        // Alternate pages can always be dismissed by dragging the grabber even
-        // when their list is currently scrolled away from the top.
-        // ★ 横屏规则「只有下拉小白条 / 系统返回能退出」：横屏没有整屏下拉，所以横屏时
-        //   **所有页面**（含 Artwork 封面页）都把收起手势挂在 grabber 上 —— 否则横屏封面页
-        //   会变成完全无法下拉退出。
-        val alternateGrabberDragModifier = if (page != MeloXNowPlayingPage.Artwork || isLandscape) {
-            Modifier.draggable(
-                state = dragState,
-                orientation = Orientation.Vertical,
-                onDragStarted = { beginCollapseDrag() },
-                onDragStopped = { velocity -> settleFromCurrent(velocity) },
-            )
-        } else {
-            Modifier
-        }
 
         // ★ 2026-10-25：整屏背板捕获按**消费者门控**挂载。`actionsBackdrop`（本函数内
         //   `rememberLayerBackdrop()`）的唯一消费者是 ⋯ 菜单与音质浮层（见下方
@@ -954,9 +1116,16 @@ fun MeloXIOSNowPlayingSharedHost(
         //   ⚠ 关断后留 Grace：浮层退场动画（ModalBottomSheet / MeloXGlassDialog，
         //   ~200-350ms）期间玻璃仍在采样背板，不能当场摘捕获。
         //   ⚠ 判据只在开/关两帧翻转 ⇒ 不引入每帧重组（与 `miniSurfaceVisible` 同套路）。
-        var actionsBackdropNeeded by remember { mutableStateOf(false) }
-        LaunchedEffect(showActions, showQuality, actionsOverlayVisible) {
-            if (showActions || showQuality || actionsOverlayVisible) {
+        // 🔴🔴 2026-12-14（用户：「点击歌名 / 三点菜单呼出的菜单还是没有 glasmio 液态材质」）：
+        //   录制层原来只按 `showActions / showQuality / actionsOverlayVisible` 挂载 ——
+        //   那三个都只覆盖**右下角 ⋯ 的 actions sheet**。歌名菜单（`MeloXPlaybackTitleMenu`）
+        //   是场景内自己维护的 `expanded`，宿主完全不知道 ⇒ 菜单打开时录制层根本没挂，
+        //   玻璃采样到空纹理 ⇒ 只剩一块半透明纯色卡片（真机截图已证实：无折射、无色晕）。
+        //   ⇒ 把 `sceneCaptureRequests.count`（`MeloXGlasmioCaptureWhile` 打的计数，
+        //     现在两个菜单在展开期间都会 +1）并进判据：任何一个玻璃菜单/弹层在等录制，
+        //     录制层就挂上。
+        LaunchedEffect(showActions, showQuality, actionsOverlayVisible, sceneCaptureRequests.count) {
+            if (showActions || showQuality || actionsOverlayVisible || sceneCaptureRequests.count > 0) {
                 actionsBackdropNeeded = true
             } else {
                 delay(ACTIONS_BACKDROP_EXIT_GRACE_MS)
@@ -967,16 +1136,43 @@ fun MeloXIOSNowPlayingSharedHost(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (actionsBackdropNeeded) {
+                    // 🔴 2026-12-15：glasmio 菜单展开期间不再叠 kyant 的 layerBackdrop。
+                    //   本仓正常出玻璃的 MeloXGlasmioPageBackdropHost 一个节点上只挂一层；
+                    //   这里两层 layer 同挂会让 glasmio 那层采到被前一层处理过的低清纹理
+                    //   （真机就是灰板 + 马赛克块）。菜单展开时 actions sheet 不会同时出现。
+                    if (actionsBackdropNeeded && sceneCaptureRequests.count == 0) {
+                        Modifier.layerBackdrop(actionsBackdrop)
+                    } else Modifier,
+                )
+                .then(
+                    if (glasmioCapturing) {
                         Modifier
-                            .layerBackdrop(actionsBackdrop)
-                            .glasmioLayerBackdrop(glasmioPlayerBackdrop)
-                            // 弹窗在独立窗口里采样，必须登记这一层的屏幕位置。
-                            .trackBackdropPosition(glasmioPlayerBackdrop, glasmioPlayerFrame)
+                            // ★ 2026-12-13：与上游 485997fc 对齐——两份录制层挂在
+                            //   同一个分支里（只在这里需要取样）。上游用的
+                            //   `glasmioLayerBackdrop` 在本仓库锁的 glasmio 版本里
+                            //   不存在；库源码里它与
+                            //   `conditionalLayerBackdrop(backdrop, true, Unspecified, false)`
+                            //   走同一条 LayerBackdropElement（captureEnabled=true /
+                            //   reuseContent=false），故用后者表达同一语义。
+                            //   曾把这一条常驻挂在根 Box 上 ⇒ 启动 2s 内 RenderThread
+                            //   native SIGSEGV（hwui prepareTreeImpl 递归 500+ 层）。
+                            .conditionalLayerBackdrop(
+                                glasmioPlayerBackdrop,
+                                true,
+                                Dp.Unspecified,
+                                false,
+                            )
                     } else {
                         Modifier
                     },
-                ),
+                )
+                // ⚠⚠ 2026-12-15（「玻璃白色和灰色不透明」）：
+                //   位置登记从上面那个「只在需要录制时才挂」的分支里**移出来常驻**。
+                //   glasmio 的 `GlasmioBackdropHost` 是常驻 `trackBackdropPosition` 的，
+                //   菜单弹出的当帧就已经有坐标；我们原来跟着录制开关一起挂 ⇒ 弹出当帧
+                //   还没登记 ⇒ 弹窗里采样矩形落空，玻璃退化成一块纯色板。
+                //   只登记位置、不录制像素，开销可忽略。
+                .trackBackdropPosition(glasmioPlayerBackdrop, glasmioPlayerFrame),
         ) {
             Box(
                 modifier = Modifier
@@ -1016,6 +1212,10 @@ fun MeloXIOSNowPlayingSharedHost(
                         //   关闭方向不受影响：关闭第一帧 p 仍 =1 但 `flattenAnim` 已被 `snapTo(0)`，
                         //   乘子 = (1 - 0) = 1 ⇒ 圆角当帧就是系统圆角峰值，随后随收缩落到 24dp（原语义不变）。
                         val p = expansionProgressState.value
+                        // ★★ 2026-12-09 五修撤回：圆角坐平**不再**绑 exp（四修让它转场一开始就
+                        //   变直角，用户否决）。回到 `flattenAnim`：由 `flattenFollowsImmersive`
+                        //   （exp≥0.96，转场视觉落定）触发，与封面放大同 420ms/FastOutSlowIn
+                        //   ⇒ 转场期间圆角完整保留，落定后收圆角与放大同步、起步有速度不卡。
                         val flattenRaw = flattenAnim.value
                         // ⚠ 与 `shellSettledByState` 同一阈值（0.999f，不是严格 1f）：
                         //   这条闸门只是「flatten 未启动前先别让它生效」的保险，
@@ -1060,139 +1260,56 @@ fun MeloXIOSNowPlayingSharedHost(
                         //     `MeloXChromeOcclusion` 那种「大范围遮挡」判定，误差容忍度高）。
                         val shellRectH = size.height
                         val halfHDp = if (shellRectH > 0f) shellRectH.toDp().value / 2f else Float.NaN
+                        // ★★ 2026-12-09：竖屏沉浸激活时，坐平的生效门**不再钉在 p≥0.999** ——
+                        //   它要与封面放大同起（p≥0.90 起跑、700ms 同曲线，见 `flattenStart`）。
+                        //   p < 0.90 时 `flattenAnim` 还没启动、`flattenRaw == 0` ⇒ 乘子恒为 1，
+                        //   圆角仍严格等于 `meloXPlayerShellCornerDp(p)`（不提前坐平）。
+                        //   （横屏 / 开关关 / 自定义图片 ⇒ `portraitImmersiveActivated == false`
+                        //     ⇒ 逐字退回旧的 `p >= 0.999f` 口径。）
+                        val flattenLive =
+                            if (portraitImmersiveActivated) smoothStep(p, 0.85f, 1f) else if (p >= 0.999f) flattenRaw else 0f
                         val radiusDp = meloXPlayerShellCornerDp(
                             p,
                             shellPeakDp,
                             rectHalfHeightDp = halfHDp,
-                        ) * (1f - (if (p >= 0.999f) flattenRaw else 0f))
-                        shape = shellShapeCache.of(radiusDp.dp.toPx(), 1f)
+                        ) * (1f - flattenLive)
+                        // 🔴🔴🔴 2026-11-27：`toPx()` 内部走 `roundToInt()`，NaN 会抛
+                        //   `IllegalArgumentException: Cannot round NaN value`（实测启动即崩）。
+                        //   `radiusDp` 的每一环都可能出 NaN（`p` 未测量、`shellPeakDp` 取不到
+                        //   系统圆角、`halfHDp` 高度为 0 时故意置 NaN），故这里做最后一道闸：
+                        //   非有限值一律按直角（0）处理，绝不把 NaN 送进 `toPx()`。
+                        val safeRadiusPx = if (radiusDp.isFinite()) radiusDp.dp.toPx() else 0f
+                        shape = shellShapeCache.of(safeRadiusPx, 1f)
                         clip = true
                     }
-                    // ★ 横屏：不挂「歌词/队列列表滚到顶后继续下拉 = 收起」的嵌套滚动连接。
-                    //   否则在横屏滚歌词/列表时，连续下拉会一路把播放页收掉 = 误退出。
-                    //   横屏的收起只认「下拉小白条」。
-                    .then(
-                        if (isLandscape) {
-                            Modifier
-                        } else {
-                            Modifier.nestedScroll(alternatePageCollapseConnection)
-                        },
-                    )
-                    .draggable(
-                        state = dragState,
-                        orientation = Orientation.Vertical,
-                        // ★ 横屏禁用「整屏下拉收起」（竖屏保留）：横屏只有下拉小白条 /
-                        //   系统返回手势能退出播放页。
-                        // ★ 2026-10-25：转屏形变未结束时也禁用下拉收起（见 `orientationBusy`）。
-                        enabled = page == MeloXNowPlayingPage.Artwork && !isLandscape && !orientationBusy,
-                        onDragStarted = { beginCollapseDrag() },
-                        onDragStopped = { velocity -> settleFromCurrent(velocity) },
-                    ),
+                    // 🔴🔴🔴 2026-11-27：这里原先还挂 `.nestedScroll(alternatePageCollapseConnection)`
+                    //   + `.draggable(dragState, onDragStarted = beginCollapseDrag, onDragStopped =
+                    //   settleFromCurrent)` —— 见本 Box 开头的重构说明，整套已删除。
+                    //   现在整页（含歌词/队列）的下拉收起由 meilox `sheetGestures` 独家接管。
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            // Fade the entire background composite (black backing + artwork/flowing light)
-                            // as one layer during collapse so transparency increases smoothly without
-                            // exposing the dark backing underneath or leaving a dark block near the mini bar.
-                            .graphicsLayer {
-                                val collapsing = hostExitingState.value || !transitionTargetOpenState.value
-                                alpha = collapseBackdropAlpha(
-                                    expansionProgress = expansionProgressState.value,
-                                    collapsing = collapsing,
-                                    tailAlpha = MeloXShellGeom.tailAlpha,
-                                ) * backdropAlpha
-                            }
-                            .drawBehind {
-                                drawRect(Color.Black)
-                                val isolationAlpha = isolationAlphaProvider()
-                                if (isolationAlpha > 0f) {
-                                    drawRect(Color.Black, alpha = isolationAlpha)
-                                }
-                            }
-                            .layerBackdrop(playerControlBackdrop),
-                    ) {
-                    // 🔴🔴 2026-10-28 14:0x：**「流光背景被额外往下拉」不在这里做**。
-                    //   13:5x 曾在本层加 `graphicsLayer{ scaleY = 1+0.35·sf; origin=TopCenter }`，
-                    //   用户装上后判「观感上还是想要 0.6.5 那种被额外往下拉的效果」。
-                    //   根因是**外壳带 `clip = true`**（见上面 966 行那段 `graphicsLayer`）：
-                    //   本层拉长后超出底边的部分被整块裁掉 ⇒ 屏幕上只剩「迷你栏里那块光斑
-                    //   纵向放大一点、底部被切」，读不出「被拽下去」。
-                    //   ⇒ 14:2x **回到 0.6.5 的纯平移**：没有任何额外拉伸，88px(22dp)
-                    //     整体下沉**本身就是**用户要的那一记「被拉下去」。
-                    //     `BackdropStretch`（bounds 底边多延 dy×0.6）试过一版，被读成
-                    //     「板子变形」⇒ 已删除。详见 `MeloXPlayerTransitionSpec.kt` 的
-                    //     `meloXPlayerSinkFraction` KDoc。
-                    //   ⛔ 别在这里再叠一次 scaleY（双重拉伸会把光斑拉失真）；<br>
-                    //   ⛔ 也别改成 translationY（外壳纵向压缩比 ≈0.09，px 位移会被压没）。
-                    if (
-                        page == MeloXNowPlayingPage.Lyrics &&
-                        MeloXSettingsRuntime.playerBackgroundMode == MeloXPlayerBackgroundMode.AppleLyrics
-                    ) {
-                        MeloXLyricsArtworkBackdrop(
-                            artworkUrl = state.artworkUrl,
-                            isPlaying = state.isPlaying && shellExpandedEnough,
-                            planeOverride = if (transitionInFlight) 1 else null,
-                        )
-                    } else if (MeloXSettingsRuntime.playerBackgroundMode == MeloXPlayerBackgroundMode.FlowingLight) {
-                        MeloXFlowingLightBackdrop(
-                            mediaId = state.mediaId,
-                            artworkUrl = state.artworkUrl,
-                            // Keep rendering while the shell is still expanding. The
-                            // retained frame makes reopen instant; waiting for
-                            // shellExpandedEnough made the first frames compete with
-                            // the open animation.
-                            isPlaying = state.isPlaying,
-                            mixProgress = { state.transitionProgress },
-                            mixOutgoingArtworkUrl = state.outgoingArtworkUrl
-                                .takeIf { state.isInTransition && !state.transitionHandedOff },
-                            mixIncomingArtworkUrl = state.incomingArtworkUrl
-                                .takeIf { state.isInTransition && !state.transitionHandedOff },
-                        )
-                    } else if (MeloXSettingsRuntime.playerBackgroundMode == MeloXPlayerBackgroundMode.CustomImage) {
-                        MeloXCustomImageBackdrop(
-                            path = MeloXSettingsRuntime.customBackgroundPath,
-                            artworkUrl = state.artworkUrl,
-                        )
-                    } else {
-                        // 2026-11-06：回到上游原版调用（不再传 relaxed，模糊半径恒 38dp）。
-                        MeloXBlurredArtworkBackdrop(state.artworkUrl)
-                        // ★ 2026-11-04：打开动画早期（expansionProgress 0→0.25）在背景之上叠一层
-                        //   快速淡出的微亮白光（峰值 10% alpha）→ 制造「点亮」感、把视线引导到内容层，
-                        //   并让转场尾段读起来更顺。关闭方向末 25% 进度也会淡入一点微光，但此刻背景
-                        //   本就在退、几乎不可见，无副作用。读取走绘制期 lambda（读
-                        //   expansionProgressState.value），0 重组。
-                        //
-                        // 🔴🔴 2026-11-06（第 24 轮，无真机轮）：**去掉图层**。
-                        //   原来写的是 `.graphicsLayer { alpha = … }.background(Color.White)`。
-                        //   `alpha < 1` 会让 HWUI 为这个节点开一张 **满屏** 离屏表面
-                        //   （本机 1440×3168 ≈ 4.56M px ≈ 18MB），每帧一张、p<0.25 的整段
-                        //   （460ms × 25% ≈ 14 帧 @120Hz）都在付。而它要画的只是**一块纯白**。
-                        //   ⇒ 纯色填充 + 图层 alpha 与「直接用带 alpha 的画笔填充」**逐像素等价**
-                        //     （单块实心、无自身重叠，src-over 的结果与先离屏再合成完全一致），
-                        //     但后者不需要任何离屏表面。
-                        //   ⚠ 别改回 `.graphicsLayer{alpha}`；⚠ 也别把 `drawRect` 换成
-                        //     `background(Color.White.copy(alpha))` —— 那会在**组合期**读进度，
-                        //     整页按帧重组（本文件其他地方的铁律）。
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .drawBehind {
-                                    val p = expansionProgressState.value
-                                    val a = if (p < 0.25f) (0.25f - p) / 0.25f * 0.10f else 0f
-                                    if (a > 0f) drawRect(Color.White, alpha = a)
-                                },
-                        )
-                    }
-                }
+
 
                 CompositionLocalProvider(
                     LocalMeloXBackdrop provides playerControlBackdrop,
-                    LocalMeloXSongActionsAnchor provides songActionsAnchor,
-                    // ⚠⚠ 过渡进行中把**场景内全部控件**（暂停 / 上一首 / 下一首 / 音量条…）
-                    //   显式禁用（用户报障「下拉返回的缩小播放器里的按钮还能被点击」）。
-                    //   与根节点的 `PointerEventPass.Initial` 拦截器**双保险**。
-                    LocalMeloXPlayerControlsEnabled provides !transitionInFlight,
+                    // 🔴 2026-12-14（用户：「播放页点击歌名和三点菜单呼出的菜单适配 glasmio
+                    //   液态材质」）：场景内的**歌名菜单**（`MeloXPlaybackTitleMenu`）也要能
+                    //   采到播放页这份整屏录制层 —— 它原来只 provide 在下方 actions sheet
+                    //   那一层（L~1499），歌名菜单组合在场景内 ⇒ 拿不到 ⇒ 退回底色画布 ⇒
+                    //   真机是纯白卡片。这里与 actions sheet 同源 provide（同一对象）。
+                    LocalPlayerGlasmioBackdrop provides glasmioPlayerBackdrop,
+                    LocalPlayerGlassSnapshot provides playerGlassSnapshot,
+                    // 🔴 2026-12-15（真机实证）：1:1 照抄本仓**已验证可用**的
+                    //   `MeloXGlasmioPageBackdropHost:102/106` 口径 ——
+                    //   `LocalGlassBackdrop` 给跨窗口摊平层、`LocalBlurBackdrop` 给**原始层**。
+                    //   菜单/弹层类读的是 `LocalBlurBackdrop`（`GlasmioMenu` 的默认参数），
+                    //   拿原始层时库内部自己再包 `rememberStationaryBackdrop` 做窗口换算；
+                    //   我们原来在调用点先包一层 CrossWindow 再给出去 ⇒ 坐标被换算了两次，
+                    //   采样矩形整体偏移 + 低清 ⇒ 真机就是「阶梯状灰块」。
+                    LocalGlassBackdrop provides rememberCrossWindowBackdrop(glasmioPlayerBackdrop),
+                    LocalBlurBackdrop provides glasmioPlayerBackdrop,
+                    LocalMeloXGlasmioCaptureRequests provides sceneCaptureRequests,
+                    // 开启中的真实控件仍然可用；收起方向由外层宿主让出命中。
+                    LocalMeloXPlayerControlsEnabled provides interactivePlayer,
                 ) {
                     // ★★ 2026-10-26：收起方向内容淡出的**分母** —— 窗口高度（px）。
                     //   外壳是 `fillMaxSize`，所以「本帧 size.height / 窗口高度」就是
@@ -1210,12 +1327,19 @@ fun MeloXIOSNowPlayingSharedHost(
                             //   p≈0.3 时容器只有 50% 高、内容已 54% 不透明 ⇒ 会看到"文字被拉扁"。
                             //   `MeloXShellScaleMorph=false` 时本行逐字回到历史阈值。
                             .graphicsLayer {
-                                // 🔴🔴 2026-10-29 00:3x：曲线整文件换回 0.7.0 后那批
-                                //   `MeloXShell*Fade*` / `MeloXShellScaleMorph` 常量已不存在。
-                                //   它们在本地的取值（`ScaleMorph=false` + `ContentFollowsProgress=true`）
-                                //   恒等价于 HEAD 的 `smoothStep(expansionProgressState.value, 0.04f, 0.52f)`
-                                //   ⇒ 直接写成该常量表达式，与 0.7.0 逐字相同。
-                                alpha = smoothStep(expansionProgressState.value, 0.04f, 0.52f)
+                                // 🔴🔴🔴 2026-11-27（**对齐 meilox 单一状态源**）：
+                                //   meilox 的 content slot 根 Box 是**裸的** `graphicsLayer()`
+                                //   （AppleMusicPlayer.kt:447），**没有任何**基于开合进度的 alpha 门控。
+                                //   开合动画期间内容的可见性 100% 由 renderer 的
+                                //   「录制 fullContent + Canvas 用 playerContentAlpha(p) 回放」控制
+                                //   （PlayerSheetRenderer.kt:795-862，p = layers.motionProgress = sheet progress）。
+                                //   我们此前这条 `smoothStep(expansionProgressState, 0.04, 0.52)` 是
+                                //   **自研冗余门控**，且吃的是第二状态源 playerTransitionState：
+                                //   上滑手势只驱动 sheet ⇒ expansionProgress 停在 0 ⇒ 内容 alpha=0
+                                //   ⇒ 动画期间透明、展开完才显示（真机实证）。
+                                //   ⇒ 去掉：content 自身不淡入，交给 renderer 统一回放，
+                                //     与 meilox 逐字一致。
+                                alpha = 1f
                             },
                     ) {
                         if (MeloXSettingsRuntime.playerShell == MeloXPlayerShell.Classic) {
@@ -1258,7 +1382,13 @@ fun MeloXIOSNowPlayingSharedHost(
                             onShowLandscapeSkyline = { showLandscapeSkyline = true },
                             onHideLandscapeSkyline = { showLandscapeSkyline = false },
                             onLyricsInterfaceHiddenChange = { lyricsInterfaceHidden = it },
-                            grabberDragModifier = alternateGrabberDragModifier,
+                            // 🔴🔴🔴 2026-11-27：原传 `alternateGrabberDragModifier`（本宿主自研
+                            //   的 grabber draggable ⇒ `onSeekCollapse`/`onSettleCollapse`）。
+                            //   与 meilox `sheetGestures` 双写同一 state ⇒ 收起动画两条时间线。
+                            //   meilox 里 grabber 没有独立手势：横屏收起也走 `sheetGestures`
+                            //   （挂在 `topDragHeight` 的顶部拖拽区 + 圆角裁剪层）。
+                            //   ⇒ 恒传 `Modifier`，把手势交回 meilox 唯一一份。
+                            grabberDragModifier = Modifier,
                             lyricsActive = page == MeloXNowPlayingPage.Lyrics &&
                                 shellFullyExpanded &&
                                 !showLandscapeSkyline,
@@ -1297,7 +1427,7 @@ fun MeloXIOSNowPlayingSharedHost(
                     expansionProgress = expansionProgressProvider,
                     hidden = showLandscapeSkyline,
                     // ⚠ 只在「播放页已完全展开（不在转场/收起途中）」才接管封面手势。
-                    gesturesEnabled = !transitionInFlight && !showLandscapeSkyline,
+                    gesturesEnabled = interactivePlayer && !showLandscapeSkyline,
                     orientTransition = orientTransition,
                     columnCenterProgress = columnCenterProgress,
                     sharedTransitionScope = sharedTransitionScope,
@@ -1306,14 +1436,25 @@ fun MeloXIOSNowPlayingSharedHost(
                 )
         }
 
-        // 播放页自己就是一个录制宿主：给它的玻璃一个**独立的**取样计数，
-        // 否则弹窗会让最外层整页录制层也开始录（重复录一遍，白白吃帧）。
-        val sceneCaptureRequests = remember { MeloXGlasmioCaptureRequests() }
         CompositionLocalProvider(
             LocalMeloXBackdrop provides actionsBackdrop,
+            // ★ 2026-12-13（适配上游 0.8.0）：把播放页这一层背板交给播放页内的
+            //   Glasmio 玻璃弹层采样（音质浮层 / 输出面板 / SelectionMenu / GlassSheet）。
+            //   同时给一份**独立的**捕获计数：这些弹层的 `MeloXGlasmioCaptureWhile`
+            //   会把请求加到这一份上 ⇒ 驱动的是「播放页录制」，而不是外层页面级宿主 ——
+            //   后者根本没挂载，计数若落在它上面就等于没录。
             LocalPlayerGlasmioBackdrop provides glasmioPlayerBackdrop,
+            LocalPlayerGlassSnapshot provides playerGlassSnapshot,
+            // 🔴 2026-12-15（真机实证）：1:1 照抄本仓**已验证可用**的
+            //   `MeloXGlasmioPageBackdropHost:102/106` 口径 ——
+            //   `LocalGlassBackdrop` 给跨窗口摊平层、`LocalBlurBackdrop` 给**原始层**。
+            //   菜单/弹层类读的是 `LocalBlurBackdrop`（`GlasmioMenu` 的默认参数），
+            //   拿原始层时库内部自己再包 `rememberStationaryBackdrop` 做窗口换算；
+            //   我们原来在调用点先包一层 CrossWindow 再给出去 ⇒ 坐标被换算了两次，
+            //   采样矩形整体偏移 + 低清 ⇒ 真机就是「阶梯状灰块」。
+            LocalGlassBackdrop provides rememberCrossWindowBackdrop(glasmioPlayerBackdrop),
+            LocalBlurBackdrop provides glasmioPlayerBackdrop,
             LocalMeloXGlasmioCaptureRequests provides sceneCaptureRequests,
-            LocalMeloXSongActionsAnchor provides songActionsAnchor,
         ) {
             MeloXNowPlayingActionsSheet(
                 state = state,
@@ -1337,6 +1478,7 @@ fun MeloXIOSNowPlayingSharedHost(
                 onOpenPlaybackSettings = onOpenPlaybackSettings,
             )
         }
+    }
     }
 }
 
@@ -1398,7 +1540,12 @@ private fun SharedArtworkDestination(
     val headerProgress by animateFloatAsState(
         targetValue = if (page == MeloXNowPlayingPage.Artwork) 0f else 1f,
         animationSpec = tween(
-            durationMillis = 480,
+            // ★ 2026-12-05（用户「封面移动学 meilox」）：封面图片缩放进度**不再**硬编码 480
+            //   （墙钟 480×系统缩放 1.35 = 648ms），改用 meloXPlayerTweenDurationMillis()
+            //   （墙钟=设置时长，默认 360ms）——与 Scene 的标题飞行 / 封面页容器同拍，
+            //   封面+标题+封面页内容单一时钟（meilox 单一 fraction 逻辑）。
+            //   之前封面 648ms、标题 360ms ⇒ 封面到了标题还在爬（用户报「封面移动不理想」）。
+            durationMillis = meloXPlayerTweenDurationMillis(),
             easing = FastOutSlowInEasing,
         ),
         label = "persistent-artwork-page-frame",
@@ -1442,13 +1589,22 @@ private fun SharedArtworkDestination(
             return@LaunchedEffect
         }
         switchBounce.snapTo(0f)
+        // ★★ 2026-12-05（用户：「沉浸式封面切换音乐不要弹跳，有合适的过渡动画就行」）：
+        //   沉浸态用 **tween（无过冲）** 的干净交叉淡入；普通态保持原 spring 回弹（逐像素不变）。
+        val immersiveSwitch = isLandscape && !twoPane &&
+            MeloXSettingsRuntime.landscapeFullscreenCoverEnabled &&
+            MeloXSettingsRuntime.playerBackgroundMode != MeloXPlayerBackgroundMode.CustomImage
         switchBounce.animateTo(
             targetValue = 1f,
-            animationSpec = spring(
-                dampingRatio = MeloXArtworkSwitchBounceDamping,
-                stiffness = MeloXArtworkSwitchBounceStiffness,
-                visibilityThreshold = 0.001f,
-            ),
+            animationSpec = if (immersiveSwitch) {
+                tween(durationMillis = 420, easing = FastOutSlowInEasing)
+            } else {
+                spring(
+                    dampingRatio = MeloXArtworkSwitchBounceDamping,
+                    stiffness = MeloXArtworkSwitchBounceStiffness,
+                    visibilityThreshold = 0.001f,
+                )
+            },
         )
     }
 
@@ -1565,21 +1721,37 @@ private fun SharedArtworkDestination(
     //     恒 0.74 ⇒ 盒子尺寸恒定、不引入逐帧重测；打开方向盒子仍 = `targetSize`，旧行为不变。
     //   ⚠ 内层 clip 半径同步按 `artworkBoxScale` 同比补偿（见下方 `plainArtworkClip`）⇒
     //     可见圆角逐像素不变（否则盒子缩小会让圆角被稀释成更小半径）。
-    val artworkBoxScale = if (artworkScaleHold[1] > 0.5f) effectiveScale else 1f
+    //   ⚠ 沉浸落定态（横屏单栏）会按 `immersiveP` 把这两个值插值到 1（见下方）= 全屏贴边
+    //     的封面不该被「暂停缩小 0.74」或「关闭方向缩放」二次缩小（真机日志实测 boxScale=0.74
+    //     把 716dp 缩成 530dp + 93dp 偏移 ⇒ 封面缩小偏上）。其余方向继续用 Base 值，逐像素不变。
+    val artworkBoxScaleBase = if (artworkScaleHold[1] > 0.5f) effectiveScale else 1f
     // ★ 内层 transform 的缩放基准与盒子**互补**：关闭方向已把 `effectiveScale` 搬到盒子
     //   测量尺寸（morph 源 = 视觉小封面），内层就只留 `bounce`；打开/原地方向盒子仍是
     //   `targetSize`，`effectiveScale` 必须**留在内层**，否则暂停缩小丢失 ⇒ 封面停在满尺寸
     //   （即「暂停态被放大」，本仓 2026-11-07 报障）。两种方向视觉缩放恒 = `effectiveScale ×
     //   bounce`、与改动前逐像素等价；盒子 `×` 内层 `×` 乘积不变 ⇒ 不双重叠加、不开销。
-    val artworkInnerScale = if (artworkScaleHold[1] > 0.5f) 1f else effectiveScale
+    val artworkInnerScaleBase = if (artworkScaleHold[1] > 0.5f) 1f else effectiveScale
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .meloXPlayerStatusBarsPadding()
-            // 与场景层用**同一份**挖孔内边距，保证封面左列与右侧信息列仍严格对齐。
-            .meloXPlayerDisplayCutoutPadding()
-            .padding(horizontal = if (isLandscape) 20.dp else 32.dp),
+            // ★ 2026-12-05 去掉 `meloXPlayerDisplayCutoutPadding()`（用户口径：
+            //   「天际歌词没有封面，可以去除相关的东西」+「封面要突破摄像头的限制」）。
+            //   那段 padding 是给「左侧大封面 / 右侧信息栏」整体避让挖孔的；
+            //   现在横屏沉浸封面本来就要铺到摄像头下方，天际歌词页又没有封面
+            //   ⇒ 整段避让逻辑失去意义。
+            //
+            // ★★ 2026-12-09（用户：「偏左，右边有空隙」）——**竖屏不再给容器加水平 padding**。
+            //   根因实测（探针）：`requiredSize` 已把封面测成 1440×1440px（360dp，= 屏宽）且
+            //   `x = -24dp`，但屏幕像素扫描发现封面只画到 **336dp**（= 512 内容区右边界
+            //   24+312）—— 越过内容区的部分被上层裁掉了。任何「越界绘制」方案都不可靠。
+            //   ⇒ 改成**容器满屏宽**，把 24dp 边距下放给内容自己：
+            //     · 非沉浸封面 `portraitSize = maxWidth − 48dp`（仍是 312dp，居中 ⇒ 位置逐像素不变）
+            //     · 沉浸封面 `targetSize = maxWidth`、`x = 0` ⇒ 天然铺满、永远在约束内、无裁无夹
+            //   ⚠ 本容器里的直接子节点只有封面组与 `TransitionOverlay`（后者用绝对坐标定位），
+            //     所以去掉 padding 不会让别的元素丢边距。
+            .padding(horizontal = if (isLandscape) 20.dp else 0.dp),
     ) {
         val contentTop = 30.dp
         // ⚠ 非封面页（歌词/列表）那枚 72dp 缩略图的纵向落点，必须等于**场景层**内容区
@@ -1587,13 +1759,24 @@ private fun SharedArtworkDestination(
         //   缩略图与场景 header 行同为 72dp ⇒ 同 top 即天然对齐（缩略图与歌名/按钮同一条水平带）。
         //   之前沿用 `contentTop(30dp)` ⇒ 缩略图比 header 行低 8dp（grabber 由 30dp 改到 22dp 的遗留）。
         //   ⚠ 改 `SceneGrabber` 高度时**必须同步这里**。
-        val compactFrameTop = 22.dp
+        // ★ 2026-12-06（用户「关音量条时标题也要下移一点」）：标题行在关音量条时整体下移
+        //   [MeloXHiddenVolumeBarContentShift]（见 Scene 侧 translationY 的 titleDropPx）——
+        //   缩略图必须**同步**下移同量，才能维持「缩略图与 header 行同 top（72dp 同高）」的对齐。
+        //   开音量条时移位 0 ⇒ 与旧行为逐像素一致。
+        val volumeBarHiddenDrop =
+            if (MeloXSettingsRuntime.showVolumeSlider) 0.dp else MeloXHiddenVolumeBarContentShift
+        val compactFrameTop = 32.dp + volumeBarHiddenDrop
         val portraitContentHeight = (maxHeight - contentTop - MeloXNowPlayingControlsHeight.dp)
             .coerceAtLeast(1.dp)
         // ★ 统一主时间线：封面尺寸/位置由**同一条 orientation Transition** 驱动
         // （与场景层共用 `orientTransition`）。转屏时封面与场景在同一 spring 上连续变形，
         // 不再是「封面独立 tween + 场景独立 tween」两套时钟。
-        val portraitSize = minOf(maxWidth, portraitContentHeight - 92.dp).coerceAtLeast(1.dp)
+        // ★★ 2026-12-09：容器水平 padding 已归零（见 BoxWithConstraints 顶部注释），
+        //   24dp 视觉边距改由这里让出 ⇒ 非沉浸封面仍 = 312dp 且居中（位置逐像素不变）。
+        val portraitSize = minOf(
+            if (isLandscape) maxWidth else (maxWidth - 48.dp).coerceAtLeast(1.dp),
+            portraitContentHeight - 80.dp,
+        ).coerceAtLeast(1.dp)
         // ⚠ 横屏封面边长必须与场景层（主布局 + 天际 clip 源尺寸）**同一份**计算 ⇒ 抽到
         //   `meloXLandscapeArtworkSize` 单点维护（平板双栏要在同一公式里扣掉左列控制区）。
         val landscapeSize = meloXLandscapeArtworkSize(
@@ -1620,7 +1803,15 @@ private fun SharedArtworkDestination(
         // ★ Fix2：图片请求尺寸跨方向恒定（取两方向静止终值的较大者），转屏不再重建 ImageRequest
         //   ⇒ 本体 + 阴影副本两处 AsyncImage 零重载（去掉起手那一记解码 / 状态变更顿挫）。
         //   `baseEdge` 仍用 `fullArtworkSizeTarget`（终点边长）保持逐像素等价，两者用途分开。
-        val fullArtworkRequestSizeDp = maxOf(portraitGeom.size, landscapeSize)
+        // ★ 2026-12-09（竖屏沉浸 v3）：沉浸态封面要满宽 1:1（= 内容宽 + 48dp），比常规竖屏
+        //   封面大一档 ⇒ 请求尺寸必须跟上，否则 345dp 的解码位图被拉到 393dp 显示 = 发虚。
+        //   ⚠ 只放宽**请求**尺寸；`fullArtworkSizeTarget`（阴影 baseEdge / 冻结基准）不能动，
+        //     否则非沉浸态的阴影几何会跟着变。
+        val fullArtworkRequestSizeDp = maxOf(
+            portraitGeom.size,
+            landscapeSize,
+            if (MeloXSettingsRuntime.portraitFullscreenCoverEnabled) maxWidth else 0.dp,
+        )
         val context = LocalContext.current
         val density = LocalDensity.current.density
         // ★ 2026-10-23（转屏卡顿主因之二，atrace 定位）：请求尺寸**量化到 64px 步长**。
@@ -1637,7 +1828,7 @@ private fun SharedArtworkDestination(
         val fullArtworkModel = remember(context, state.artworkUrl, fullArtworkSizePx) {
             state.artworkUrl?.takeIf(String::isNotBlank)?.let { artworkUrl ->
                 ImageRequest.Builder(context)
-                    .data(artworkUrl)
+                    .data(originalArtwork(artworkUrl))
                     .size(fullArtworkSizePx, fullArtworkSizePx)
                     .precision(Precision.INEXACT)
                     .build()
@@ -1664,7 +1855,7 @@ private fun SharedArtworkDestination(
             if (nextUrl == state.artworkUrl) return@LaunchedEffect
             SingletonImageLoader.get(context).enqueue(
                 ImageRequest.Builder(context)
-                    .data(nextUrl)
+                    .data(originalArtwork(nextUrl))
                     .size(fullArtworkSizePx, fullArtworkSizePx)
                     .precision(Precision.INEXACT)
                     .build(),
@@ -1747,16 +1938,74 @@ private fun SharedArtworkDestination(
 
         // ★ 冻结几何：布局只认「目标方向静止终值」，转屏途中恒定 ⇒ 零 measure/place。
         val frozenEdge = fullArtworkSizeTarget
-        val endCenterXFrac = if (orientTransition.targetState) landscapeCenterXFracOf() else 0.5f
-        val endCenterYFrac =
-            if (orientTransition.targetState) landscapeCenterYFracTarget else portraitGeom.centerYFrac
-        val frozenX = (maxWidth * endCenterXFrac - frozenEdge / 2f).coerceAtLeast(0.dp)
-        val frozenY = (maxHeight * endCenterYFrac - frozenEdge / 2f).coerceAtLeast(0.dp)
-
         // 转屏进行中 且 不在开合 morph 中 ⇒ 冻结几何 + transform（morph 期 72dp↔全屏真在变，冻了错位）。
         val morphFreeze = expansionProgress().let { it > 0.01f && it < 0.99f }
         val orientationAnimating = orientTransition.currentState != orientTransition.targetState
         val orientationFrozen = orientationAnimating && !morphFreeze
+        val endCenterXFrac = if (orientTransition.targetState) landscapeCenterXFracOf() else 0.5f
+        val endCenterYFrac =
+            if (orientTransition.targetState) landscapeCenterYFracTarget else portraitGeom.centerYFrac
+        // ★★ 2026-12-17 通用挖孔避让（用户：「按机型来，而不是按 iqoo，我要通用修复规则，
+        //   同时不影响全屏封面」+「静态修复」+「切换横屏落定偏左、然后右移」）：
+        //   横屏**普通封面**左右缘必须落在挖孔内侧。⚠ **静止位（capX）与转屏冻结位（frozenX）
+        //   必须走同一套 clamp** —— 否则转屏落定时封面停在未避让的偏左位、转屏结束再右移
+        //   （用户 iQOO 实测「落定是偏左，然后会右移」）。
+        //   读系统 `displayCutout`（任何机型通用）；**无挖孔（竖屏 / 升降式）⇒ 完全不 clamp**
+        //   ⇒ 逐像素零影响（2026-12-17 回归教训：`+4dp` 写死会让竖屏右偏 4dp）。
+        val playerInsets = LocalMeloXPlayerInsets.current
+        val cutoutLeftDp = with(LocalDensity.current) { playerInsets.cutoutLeftPx.toDp() }
+        val cutoutRightDp = with(LocalDensity.current) { playerInsets.cutoutRightPx.toDp() }
+        // ⚠ **竖屏强制不 clamp**（`isLandscape &&`）：竖屏挖孔在顶部，left/right 本就该是 0；
+        //   即使转屏瞬间残留横屏读数（left=142），也绝不进入避让分支（用户 2026-12-17：
+        //   「iqoo竖屏右偏」）。
+        val hasCutout = isLandscape && (cutoutLeftDp > 0.dp || cutoutRightDp > 0.dp)
+        // ⚠ `capX` / `frozenX` 都相对**内容区**（容器已扣 20dp 水平 padding），而 cutout
+        //   相对**屏幕** ⇒ 减掉 padding，再留 4dp 光学间距，不贴死挖孔边。
+        val cutoutContentPadDp = if (isLandscape) 20.dp else 0.dp
+        fun clampPlainX(x: Dp, size: Dp): Dp {
+            if (!hasCutout) return x
+            val min = (cutoutLeftDp - cutoutContentPadDp + 4.dp).coerceAtLeast(0.dp)
+            val max = (
+                maxWidth - (cutoutRightDp - cutoutContentPadDp).coerceAtLeast(0.dp) - size
+                ).coerceAtLeast(min)
+            return x.coerceIn(min, max)
+        }
+        val frozenX = clampPlainX(
+            (maxWidth * endCenterXFrac - frozenEdge / 2f).coerceAtLeast(0.dp),
+            frozenEdge,
+        )
+        val frozenY = (maxHeight * endCenterYFrac - frozenEdge / 2f).coerceAtLeast(0.dp)
+
+        // ★★ 2026-12-05 横屏沉浸（用户口径 v2）：
+        //   「cap 封面转沉浸式加上符合逻辑、丝滑的过渡动画」+「分隔线太明显，AM 是渐变延伸」。
+        //   ⇒ 不再用「cap 卡片消失 + 背景层另一张 overlay 出现」的硬切，改为**同一张封面自己变形**：
+        //     从 cap 几何（正方形 landscapeSize、左列居中）平滑长大到沉浸几何
+        //     （正方形、高 = 屏高、贴左上），同时圆角 → 0、阴影 → 0、右缘渐隐浮现。
+        //   480ms FastOutSlowIn，与 AM 的展开节奏一致。
+        //   ⚠ 转屏途中 `immersiveP` 强制 0 ⇒ 几何走原冻结/插值路径，转屏动画逐像素不变。
+        //   ⚠ 判据与背景层/隐藏门控同源：自定义背景（用户显式选图）时不抢。
+        //   ★ 2026-12-12：横屏「全屏封面」改为可关（`landscapeFullscreenCoverEnabled`，默认关）。
+        //     关 ⇒ 横屏封面不走一镜到底放大，退回普通封面样式；系统栏沉浸不受影响（选 B）。
+        val immersiveTarget = isLandscape && !twoPane && !orientationAnimating &&
+            MeloXSettingsRuntime.landscapeFullscreenCoverEnabled &&
+            MeloXSettingsRuntime.playerBackgroundMode != MeloXPlayerBackgroundMode.CustomImage
+        val immersiveProgressState = animateFloatAsState(
+            targetValue = if (immersiveTarget) 1f else 0f,
+            animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+            label = "immersiveCoverMorph",
+        )
+        // Fullscreen is a layout choice, not a second animation after the sheet lands.
+        // Keep this endpoint measured even when the mini player or flight overlay owns the pixels.
+        val portraitImmersiveEnabled = MeloXSettingsRuntime.portraitFullscreenCoverEnabled &&
+            MeloXSettingsRuntime.playerBackgroundMode != MeloXPlayerBackgroundMode.CustomImage
+        val portraitImmersiveGate = !isLandscape && !twoPane && !orientationAnimating &&
+            portraitImmersiveEnabled
+        val immersiveP = if (orientationFrozen || !isLandscape) 0f else immersiveProgressState.value
+        val portraitImmersiveP = if (portraitImmersiveGate) 1f else 0f
+        val immersiveBlend = maxOf(immersiveP, portraitImmersiveP)
+        // 沉浸态：暂停缩小 / 关闭方向缩放在贴边封面上必须归 1（与几何同一进度插值 ⇒ 无跳变）。
+        val artworkBoxScale = artworkBoxScaleBase + (1f - artworkBoxScaleBase) * immersiveBlend
+        val artworkInnerScale = artworkInnerScaleBase + (1f - artworkInnerScaleBase) * immersiveBlend
 
         // ★ 转屏 transform（绘制期）：以 frozenEdge 为基准**关于中心缩放**，位移把中心送到逐帧
         //   目标中心。静止态 p=0/1 ⇒ s=1、translation=0，与旧 layout 逐像素等价。所有逐帧视觉量
@@ -1782,9 +2031,10 @@ private fun SharedArtworkDestination(
             val pfPortrait = if (page == MeloXNowPlayingPage.Artwork) 0f else headerProgress
             val pf = pfPortrait * (1f - p)
             // 竖屏端（p=0 侧）：缩略图落点必须与 layout 静止态同源（top = compactFrameTop、边长 72dp、
-            // 水平贴左 ⇒ 中心 x = 36dp），否则收敛点会差几个 dp = 落定一记微跳。
+            // 左边距 32dp ⇒ 中心 x = 32 + 36 = 68dp），否则收敛点会差 32dp = 转屏落定一记横跳。
+            // ★ 2026-12-09 与 capX 的 `32.dp` 同步改（见上方 capX 注释）。
             val portraitEdge = lerpDp(portraitGeom.size, 72.dp, pf)
-            val portraitCx = lerpDp(maxWidth * 0.5f, 36.dp, pf)
+            val portraitCx = lerpDp(maxWidth * 0.5f, 68.dp, pf)
             val portraitCy = lerpDp(maxHeight * portraitGeom.centerYFrac, compactFrameTop + 36.dp, pf)
             val basePx = frozenEdge.toPx().coerceAtLeast(1f)
             val edgePx = (portraitEdge + (landscapeSize - portraitEdge) * p).toPx()
@@ -1820,6 +2070,11 @@ private fun SharedArtworkDestination(
         //   destPageFrame 必须随之恒 0，否则会引入横屏「先 72dp 再跳全屏」新跳变。
         val destPageFrame = if (page == MeloXNowPlayingPage.Artwork || isLandscape) 0f else 1f
         val effectivePageFrame = if (morphFreeze) destPageFrame else pageFrameProgress
+        // ★★ 竖屏沉浸**几何**进度：非封面页（歌词 / 队列）封面要缩成左上角 72dp 缩略图
+        //   ⇒ 必须按 `effectivePageFrame` 归零，否则歌词页会顶着一张满宽大封面
+        //   （横屏无此问题：那边歌词页仍是左列大封面，`pageFrameProgress` 恒 0）。
+        //   页间滑动时它随 headerProgress 连续回落 ⇒ 大封面 ↔ 缩略图是渐变，不是硬切。
+        val portraitImmersiveGeomP = portraitImmersiveP * (1f - effectivePageFrame)
         // ★ live 布局（morph / 静止态）：仅当 orientationFrozen==false 才在组合期读
         //   `orientProgressState.value`；纯转屏期间不读 ⇒ 不触发每帧重组。
         val orientProgressVal = if (orientationFrozen) 0f else orientProgressState.value
@@ -1829,9 +2084,66 @@ private fun SharedArtworkDestination(
             portraitGeom.centerYFrac + (landscapeCenterYFracTarget - portraitGeom.centerYFrac) * orientProgressVal
         val fullX = (maxWidth * centerXFrac - fullArtworkSize / 2f).coerceAtLeast(0.dp)
         val fullY = (maxHeight * centerYFrac - fullArtworkSize / 2f).coerceAtLeast(0.dp)
-        val targetSize = if (orientationFrozen) frozenEdge else lerpDp(fullArtworkSize, 72.dp, effectivePageFrame)
-        val targetX = if (orientationFrozen) frozenX else lerpDp(fullX, 0.dp, effectivePageFrame)
-        val targetY = if (orientationFrozen) frozenY else lerpDp(fullY, compactFrameTop, effectivePageFrame)
+        // ★ 静止态几何（cap / 原口径）。沉浸变形以它为**起点**，转屏冻结期仍直接用它。
+        val capSize = if (orientationFrozen) frozenEdge else lerpDp(fullArtworkSize, 72.dp, effectivePageFrame)
+        // ★ 2026-12-09 修「切页后封面缩略图贴屏幕左边缘」：`effectivePageFrame` 端的落点必须
+        //   与歌词页 / 队列页正文（标题行 / 列表）的 `.padding(horizontal = 32.dp)` 对齐。
+        //   以前容器有 `padding(horizontal = 24.dp)` 时，x=0 还落在屏幕 24dp 处勉强能看；
+        //   竖屏沉浸把该 padding 归零后，x=0 = 贴屏幕左边缘（UI 树实测 bounds x0=0）。
+        //   改为 32.dp ⇒ 缩略图左边距与正文 32dp 一致（实测目标 x0≈88px=32dp）。
+        // 普通封面静止位：与转屏冻结位 `frozenX` 共用 [clampPlainX]（见上方 cutout 定义处注释）。
+        val capX = if (orientationFrozen) frozenX else {
+            clampPlainX(lerpDp(fullX, 32.dp, effectivePageFrame), capSize)
+        }
+        val capY = if (orientationFrozen) frozenY else lerpDp(fullY, compactFrameTop, effectivePageFrame)
+        // ★★ 沉浸几何：正方形、高 = 屏高（360dp 屏高 ⇒ 360dp 宽 ⇒ 716 宽屏上占 50.3% = 左半区）、
+        //   贴左上（x=0 / y=0，上下贴边）。`immersiveP` 从 0 长到 1 ⇒ 封面**同一张图**平滑长大
+        //   并滑到左边缘（无第二张图、无交叉淡入、无双影）。
+        val targetSize = lerpDp(
+            lerpDp(capSize, maxHeight, immersiveP),
+            // ★★ 2026-12-09：容器已经是满屏宽 ⇒ 终点直接取 `maxWidth`（= 屏宽），
+            //   节点永远落在约束内 ⇒ 不会再被上层裁掉右侧 24dp。
+            maxWidth,
+            portraitImmersiveGeomP,
+        )
+        val immersiveXTarget = if (isLandscape) -20.dp else 0.dp
+        // ★★ 竖屏沉浸几何（2026-12-09 v3，用户效果图：网易云「心动」页）：
+        //   满宽 1:1、**贴屏顶**、左右贴边。
+        //   · 宽 = `maxWidth + 48dp`（内容区扣掉了左右各 24dp 的 horizontal padding），
+        //     x = −24dp 反向抵消 ⇒ 左右贴到物理屏幕边。
+        //   · y = −顶部安全区高度：内容区已被 `meloXPlayerStatusBarsPadding()` 整体下移了一条
+        //     状态栏，反向抵消后封面顶边贴屏幕顶（网易云截图正是如此，状态栏图标压在封面上）。
+        //   ⚠ 取数用 `max(statusBars, displayCutout)`：竖屏若开了「沉浸式播放」，状态栏被
+        //     `hide()` ⇒ `statusBars` 读数可能是 0（vivo 连 ignoringVisibility 都清零），
+        //     但**挖孔区不清**（实测 frame 高 142px）⇒ 用挖孔高兜底，封面仍贴到屏幕顶。
+        // ★★ 2026-12-09 修「封面顶部一条硬切」：**Compose 的 insets 通道在本子树里读数是 0**。
+        //   实测探针（落定态）：`inset=0.0dp` —— 即 `WindowInsets.statusBars.getTop()` 与
+        //   `WindowInsets.displayCutout.getTop()` 都是 0（vivo 在 content 层把这两条通道清零）。
+        //   于是 `-statusBarInsetDp` 等于没减 ⇒ 封面顶边停在**内容区顶**（= 状态栏下沿），
+        //   与上方状态栏形成一条水平硬线（用户："上面没有过渡，很明显的硬切"）。
+        //   ⇒ 改用与 `meloXPlayerStatusBarsPadding()` **完全同一条取数链**（平台 Insets API +
+        //     `MeloXPlayerInsetCache` 兜底）：那正是内容区**实际被下移的量**，反向抵消后
+        //     封面顶边才真正贴到物理屏幕顶（状态栏图标压在封面上，网易云/AM 口径）。
+        val hostView = LocalView.current
+        val statusBarInsetDp = with(LocalDensity.current) {
+            meloXPlayerAppliedStatusBarTopPx(hostView).toDp()
+        }
+        val targetX = lerpDp(
+            lerpDp(capX, immersiveXTarget, immersiveP),
+            // ★★ 2026-12-09：容器左边界已在屏幕边 ⇒ 沉浸终点 x = 0（不再 −24dp 越界）。
+            0.dp,
+            portraitImmersiveGeomP,
+        )
+        val targetY = lerpDp(
+            lerpDp(capY, 0.dp, immersiveP),
+            // ★★ 2026-12-09（用户拍板「下移到状态栏下方 + 加顶部渐隐」，随后又「再下移」）：
+            //   内容区已经被 `meloXPlayerStatusBarsPadding()` 下移了一条状态栏
+            //   ⇒ 基线取 0（= 内容区顶 = 状态栏下沿），再追加
+            //   [MeloXPortraitImmersiveTopDrop] 的额外下移量。
+            //   顶部那一条硬边由 `meloXPortraitCoverEdgeFade` 的顶部淡入消掉。
+            MeloXPortraitImmersiveTopDrop,
+            portraitImmersiveGeomP,
+        )
         // ★ 圆角从迷你侧 6dp 连续长到 12dp。封面 sharedElement 带
         //   `renderInOverlayDuringTransition = true` ⇒ 过渡期间由本函数这份副本渲染，
         //   源侧 clip 不参与。
@@ -1849,7 +2161,23 @@ private fun SharedArtworkDestination(
         //     相同的 `meloXPlayerTransitionDurationMillis`（见该文件注释），
         //     **几何与圆角同源同速** ⇒ 这里直接用 `p` 即严格同步。
         //     同时点击路径与手拖路径**共用同一个表达式**，切换时零跳变。
-        val targetRadius = lerpDp(6.dp, 12.dp, expansionProgress().coerceIn(0f, 1f))
+        val baseTargetRadius = lerpDp(6.dp, 12.dp, expansionProgress().coerceIn(0f, 1f))
+        // ★★ 2026-12-05 沉浸态圆角 = **播放页展开圆角（系统屏幕圆角）**，不是 0。
+        //   用户口径：「封面在下拉横屏时，要符合播放页的圆角，而不是一直直角」。
+        //   读数与 `PlayerSheetRenderer.expandedCornerRadius` 同源（同一个
+        //   `rememberPlayerScreenCornerRadius`），`hostBounds` 只作 remember key ⇒ 传 Zero。
+        //   与几何同一进度插值（immersiveP）⇒ 变形途中圆角连续变化，无跳变。
+        val screenCornerPx = rememberPlayerScreenCornerRadius(Rect.Zero)
+        val screenCornerDp = with(LocalDensity.current) { screenCornerPx.toDp() }
+        // Radius and edge fade must use the same geometry as the artwork.
+        val portraitRadiusP = portraitImmersiveGeomP
+        val targetRadius = lerpDp(
+            lerpDp(baseTargetRadius, screenCornerDp, immersiveP),
+            // ★ 竖屏沉浸 = 0：满宽贴顶的封面不设圆角（屏幕四角由播放页外层 clip 负责），
+            //   网易云截图里封面底边也是直边 —— 它是靠延伸带渐隐，不是靠圆角收口。
+            0.dp,
+            portraitRadiusP,
+        )
         // ★ 转屏期圆角处理：冻结几何期间外层 `orientTransform` 统一缩放盒子，clip 用固定
         //   `targetRadius × artworkBoxScale`，视觉圆角 = `targetRadius × s`（角随盒子同源缩放、零跳变）。
         //   非转屏期同样走 `plainArtworkClip` ⇒ 与旧行为逐像素等价。
@@ -1859,8 +2187,19 @@ private fun SharedArtworkDestination(
         // ★ 关闭方向盒子缩到 `targetSize * artworkBoxScale`、内层不再缩放，可见圆角会被
         //   稀释（旧 = `targetRadius × effectiveScale`）。按 `artworkBoxScale` 同比补偿 clip 半径
         //   ⇒ 屏幕上圆角逐像素不变（打开方向 `artworkBoxScale=1` ⇒ 等同旧）。
-        val plainArtworkClip = remember(targetRadius, artworkBoxScale) {
-            RoundedCornerShape(targetRadius * artworkBoxScale)
+        val plainArtworkClip = remember(targetRadius, artworkBoxScale, immersiveP) {
+            val r = targetRadius * artworkBoxScale
+            // ★★ 2026-12-05（用户：「封面右边不要有圆角」）：沉浸态**右边两个角过渡到直角**。
+            //   右边是渐隐区（`meloXImmersiveCoverFade`），圆角会切出一条可见的圆弧边界，
+            //   破坏「化进模糊延伸带」的连续感；左边贴屏则保留圆角（跟随播放页/屏幕圆角）。
+            //   用 Absolute 版本（topLeft/bottomLeft 不随 RTL 翻转 ⇒ 物理左边恒为贴屏侧）。
+            val rEnd = r * (1f - immersiveP)
+            AbsoluteRoundedCornerShape(
+                topLeft = r,
+                bottomLeft = r,
+                topRight = rEnd,
+                bottomRight = rEnd,
+            )
         }
         // ★ 转屏冻结期**不再做 1/s 圆角补偿**（旧 `meloXCompensatedCornerShape`）：
         //   补偿依赖普通字段 `orientationScaleHolder.scale` 与外层 `orientTransform` 的
@@ -1955,8 +2294,15 @@ private fun SharedArtworkDestination(
         val artworkTransform = Modifier.graphicsLayer {
             val bounce = switchBounce.value
             // 0 → 起点（缩小 + 半透明），1 → 原样；弹簧过冲段 bounce > 1 ⇒ 略微放大。
-            val bounceScale = MeloXArtworkSwitchBounceScaleFrom +
+            val baseBounceScale = MeloXArtworkSwitchBounceScaleFrom +
                 (1f - MeloXArtworkSwitchBounceScaleFrom) * bounce
+            // ★★ 2026-12-05（用户：「沉浸式封面切换音乐不要弹跳，有合适的过渡动画就行」）：
+            //   沉浸态把「缩放回弹」插值到 1（**完全不缩放**），只保留透明度过渡
+            //   ⇒ 切歌读作「旧图淡出、新图淡入」，不是「弹一下」。
+            // ⚠⚠ 2026-12-09（用户：「全屏封面切歌不要有普通封面的弹跳动画」）：
+            //   这里原来用 `immersiveP`（**横屏**专用）⇒ 竖屏沉浸态 `immersiveP == 0`，
+            //   切歌照样走普通封面的缩放回弹。必须用 `immersiveBlend`（两方向取 max）。
+            val bounceScale = baseBounceScale + (1f - baseBounceScale) * immersiveBlend
                 // ★ `effectiveScale` 在关闭方向已搬到盒子「测量尺寸」（见 `artworkBoxScale` 注释），
             //   此处内层只乘 `artworkInnerScale`（关闭=1、打开=effectiveScale）⇒ 视觉缩放恒 =
             //   `effectiveScale × bounce`、与改动前逐像素等价；且不与盒子缩放双重叠加。
@@ -1964,18 +2310,52 @@ private fun SharedArtworkDestination(
             scaleX = s
             scaleY = s
             // alpha 只在前 40% 行程回到 1：把硬切磨柔，不是淡入淡出。
-            alpha = MeloXArtworkSwitchBounceAlphaFrom +
+            val baseAlpha = MeloXArtworkSwitchBounceAlphaFrom +
                 (1f - MeloXArtworkSwitchBounceAlphaFrom) *
                 (bounce / MeloXArtworkSwitchBounceAlphaSpan).coerceAtMost(1f)
+            // 沉浸态：从**全透明**线性淡入（配合外层 tween，无过冲）⇒ 干净的交叉淡入。
+            val immersiveAlpha = bounce.coerceIn(0f, 1f)
+            alpha = baseAlpha + (immersiveAlpha - baseAlpha) * immersiveBlend
             translationX = artworkDrag.value
             translationY = 0f
         }
 
+        // 🔴 2026-11-27（一镜到底）：`LocalPlayerSheet` 只能在**组合期**读取
+        //   （`graphicsLayer` / `drawWithContent` 的 lambda 不是 @Composable）。
+        //   与迷你栏 `MeiloxMiniPlayer.kt:582` 同款：composable 里取一次，绘制期只用它。
+        val sheetLayers = LocalPlayerSheet.current
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    alpha = if (hidden || transitionAnimationEligible) 0f else 1f
+                    // 🔴 2026-11-27（一镜到底）：`sharesArtwork == true` 时，**整个封面组**
+                    //   （`meloXArtworkShadowLayer` 阴影层 + `Artwork` 本体）都必须让位。
+                    //
+                    //   为什么必须在这一层拦：`Modifier.playerArtwork` 的 `drawWithContent`
+                    //   只能管住它**自己所在节点**（`Artwork` 外层 Box）的绘制，
+                    //   而阴影层 `meloXArtworkShadowLayer` 是它的**兄弟节点**，不在管辖内。
+                    //   真机实测（诊断日志 `shares=true` 且所有几何门控全通过）：
+                    //   中间帧同时出现「大而模糊的方块（阴影层+本体）」与
+                    //   「小而清晰的方块（overlay 插值绘制）」⇒ 两层封面叠加 = 双影。
+                    //   ⇒ 共享封面期间整组 alpha=0，由 overlay 独占绘制唯一一张。
+                    //
+                    //   ⚠ 不能用 `alpha=0` 的方式「不画」几何：`playerArtwork` 的
+                    //   `onGloballyPositioned` 仍会执行，`fullArtworkCoordinates` 照常上报，
+                    //   overlay 的目标端几何不受影响（这正是本方案能成立的前提）。
+                    val sharing = sheetLayers?.sharesArtwork == true
+                    // ★★ 2026-12-05 沉浸 v2：不再隐藏 cap 卡片 —— 它**本体就是**沉浸封面
+                    //   （几何由上方 `immersiveP` 插值驱动到左半区正方形），无需第二张图。
+                    //
+                    // ★★ 2026-12-09（二次逆向修正）：竖屏全屏封面**保持小封面可见**。
+                    //   网易云「全屏背景」的真实结构是「**模糊**封面背景 + 清晰封面本体」
+                    //   （`PlayerCustomBackgroundView` 先 `IImage.blur(bitmap, 50|100)` 再铺满，
+                    //   清晰封面永远叠在上面）⇒ 不存在双封面问题，也不该淡出。
+                    //   （第一版按播客页口径加过 0.55→0.98 淡出，已回滚。）
+                    alpha = when {
+                        sharing -> 0f
+                        hidden || transitionAnimationEligible -> 0f
+                        else -> 1f
+                    }
                 },
         ) {
             // ★★ 2026-10-24（用户报障：从迷你栏打开播放页时，封面外圈套着一大块模糊影，
@@ -1995,9 +2375,51 @@ private fun SharedArtworkDestination(
         //   偏移为 0、尺寸 = `targetSize`，等同旧行为。
         val artworkBoxSize = targetSize * artworkBoxScale
         val artworkBoxOffset = (targetSize - artworkBoxSize) / 2f
+        // ★★★ 2026-12-11 十九修（用户口径：「渐隐带不要动，给一种冻结感」）：
+        //   冻结带（`PlayerSheetRenderer.immersiveFrozen`：沉浸封面已放大过 + 下拉幅度 ≤10% +
+        //   本次推进还没确定收起）内，**渐隐强度钉 1**，不跟着 `portraitImmersiveGeomP` 衰减。
+        //
+        //   真凶链：下拉 2% 时 renderer 把封面交还 overlay（十七修一镜到底，保持）⇒
+        //   宿主的封面 `alpha=0` ⇒ 屏幕上是 overlay 那张**没有挂 `meloXPortraitCoverEdgeFade`
+        //   的冻结副本** ⇒ 用户一下拉就看到「上下渐隐带整条消失」（实测截图确认）。
+        //   ⇒ 十九修让 renderer 在冻结带内**继续持有封面**（宿主自绘 ⇒ 渐隐带在），
+        //     并且强度不跟几何走 ⇒ 观感是「边缘化进背景的那层带子冻住了，只有整页在跟手下移」。
+        //
+        //   ⚠ 只读 renderer 的派生位，⛔ 不要在这里回写（跨模块回写会有 1 帧错位）。
+        //   ⚠ `LocalPlayerSheet.current` 必须在**组合期**读（与 `sheetLayers` 同理）。
+        //   ⚠ 必须再叠一层几何门控（`geom > 0.03`）：切到歌词/队列页时 `effectivePageFrame`
+        //     把 geom 压到 0，封面退成 72dp 缩略图 —— 那种节点上钉「强度 1 + 必挂」会把
+        //     缩略图四边吃掉。冻结只对**封面页的满宽封面**有意义。
+        val portraitFrozen = LocalPlayerSheet.current?.immersiveFrozen == true &&
+            portraitImmersiveGeomP > 0.03f
+        // ★★ 2026-12-09：上下渐隐的**强度**（只在过渡末段 0.88→1 长出来）。
+        //   `CompositingStrategy.Offscreen` + DstIn 是一次全尺寸离屏合成，全程挂着太贵。
+        val portraitEdgeFade =
+            if (portraitFrozen) 1f else smoothStep(portraitImmersiveGeomP, 0.88f, 1f)
+        // ★★ 2026-12-09 二次修正（用户：「卡一下」）：**挂载时机 ≠ 强度曲线**。
+        //   层是「挂上 / 摘掉」时创建、销毁 RenderNode 的 —— 如果等到 0.88 才挂，
+        //   那一刻正好落在放大动画的**速度峰值附近**（700ms 曲线在 300ms 处已 79%），
+        //   一次全尺寸离屏合成的创建 = 掉一帧，而速度峰值处的掉帧最刺眼。
+        //   ⇒ 挂载阈值提前到 0.03（≈ 前 100ms，位移 < 3% 的"呼吸段"）：层在几乎静止时
+        //     建好，之后全程存在 ⇒ 动画主体段没有任何创建/销毁。
+        //   `MOUNT_EPS` 让强度在 0~0.88 期间保持一个极小值（顶部 0.1%、底部 99.9% 的位置
+        //   才开始淡）—— 像素上和"完全不淡"没有区别，但能让 `meloXPortraitCoverEdgeFade`
+        //   内部的早退判据成立、层真正挂上去。
+        // ★ 十九修：冻结带内**必挂**（否则强度被钉成 1、层却因为几何衰减被摘掉 = 渐隐带闪断）。
+        val portraitEdgeFadeMounted = portraitFrozen || portraitImmersiveGeomP > 0.03f
         Box(
             modifier = Modifier
                 .offset(x = targetX + artworkBoxOffset, y = targetY + artworkBoxOffset)
+                // ★★ 2026-12-09（用户：「封面靠左，没有水平铺满」）—— 修法演进，别退回旧路：
+                //   ① 一版试过 `requiredSize` 越界绘制（当时容器有 `padding(horizontal=24dp)`）：
+                //      布局报 1440px（360dp）正确，但屏幕扫描封面右边界只到 336dp
+                //      ⇒ **越过内容区的部分被上层裁掉**，`requiredSize` 不可靠。
+                //   ② 现方案（正解）：**容器水平 padding 竖屏已归零**
+                //      （`BoxWithConstraints` 顶部 `if (isLandscape) 20.dp else 0.dp`），
+                //      24dp 视觉边距下放给内容（`portraitSize = maxWidth - 48.dp`）。
+                //      ⇒ 沉浸终点 `targetSize = maxWidth`、`targetX = 0`，
+                //        节点**永远落在父约束内** ⇒ 既不被夹、也不被裁。
+                //   ⚠ 所以这里用 `size` 是对的；改回 `requiredSize` 只会带回 ① 的问题。
                 .size(artworkBoxSize)
                 .then(skylineSourceModifier)
                 .then(sharedArtworkModifier)
@@ -2005,7 +2427,34 @@ private fun SharedArtworkDestination(
                 //   内层），由它做逐帧缩放/位移；sharedElement 边界保持冻结尺寸，morph 期
                 //   orientationFrozen=false 不挂 ⇒ 飞行/缩放与场景层严格同步、不脱节。
                 .then(if (orientationFrozen) orientTransform else Modifier)
-                .then(artworkGestureModifier),
+                .then(artworkGestureModifier)
+                // ★★ 沉浸态右缘渐隐（用户口径：「AM 是渐变延伸」）：宽度 42% 之后开始淡出、
+                //   到右边界完全透明 ⇒ 封面颜色平滑延伸进右半区的流光，没有可见分隔线。
+                //   强度 = immersiveP（随形变动画一起浮现，不是落定瞬间贴上一张蒙版）。
+                //   `progress≈0` 时整条 modifier 不挂 ⇒ 非沉浸方向零开销、逐像素等价。
+                .then(
+                    if (immersiveP > 0.001f) {
+                        Modifier.meloXImmersiveCoverFade(immersiveP) {
+                            1f - (sheetLayers?.videoFrame?.reveal?.invoke() ?: 0f)
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                // ★★ 2026-12-09 竖屏沉浸 v5（对齐 ArchiveTune 的 stageFadeMask）：
+                //   封面本体**自己在底部化开**（最后 ~74dp 淡到 0），下面由镜像延伸带接上来。
+                //   不加这一层，封面底边始终是一条硬边 —— 用户说的「没有那种感觉」。
+                .then(
+                    // ★★ 2026-12-09（用户：「过渡有点卡顿不丝滑」+ 随后「卡一下」）：
+                    //   · 强度只在末段（0.88→1）长出来 ⇒ 主体段零 DstIn 绘制成本；
+                    //   · 但**层本身**在 0.03 就挂上（见 `portraitEdgeFadeMounted` 注释）
+                    //     ⇒ 不会在速度峰值处新建离屏合成掉帧。
+                    if (portraitEdgeFadeMounted) {
+                        Modifier.meloXPortraitCoverEdgeFade(maxOf(portraitEdgeFade, 0.01f))
+                    } else {
+                        Modifier
+                    }
+                ),
             ) {
                 // 开合 morph / 下拉手势期把装饰性模糊副本按**进度**淡入淡出（见下方 `strength` 注释）。
                 // ★ 2026-10-24 第二版：不再用 `animateFloatAsState`（时间动画），改成**纯进度函数**
@@ -2069,7 +2518,15 @@ private fun SharedArtworkDestination(
                     //   「同色模糊副本跟手放大」的观感。
                     strength = fullScreenScaleBlend *
                         (1f - pageFrameProgress * 0.8f) *
-                        artworkShadowStrength,
+                        artworkShadowStrength *
+                        // 沉浸态贴边封面不留外圈模糊影（会读作「暗边」）。
+                        // ★★ 2026-12-09（用户：「过渡有点卡顿不丝滑」）：**必须在过渡早期就归零**。
+                        //   这层的 blur 半径按 `edge = targetSize` 算，而 targetSize 在沉浸过渡里
+                        //   **每帧都在变** ⇒ 每帧重建一次全尺寸 RenderEffect（360dp 图的高斯），
+                        //   是这段动画最贵的一笔。改成 `smoothStep(immersiveBlend, 0, 0.12)`：
+                        //   p 超过 0.12 强度恒 0 ⇒ 动画主体段（0.12→1）零高斯成本；
+                        //   0→0.12 的淡出仍是连续的，不会「啪」一下消失。
+                        (1f - smoothStep(immersiveBlend, 0f, 0.12f)),
                     // ★ 开合 morph 期间提前组合 ⇒ 图像 / 亮度在窗口打开前就绪，消除「进入动画时模糊闪烁」。
                     preload = morphFreeze,
                     transform = artworkTransform,
@@ -2092,7 +2549,21 @@ private fun SharedArtworkDestination(
                     // ★ 关闭方向盒子已缩到 `targetSize * artworkBoxScale`，阴影几何须同缩
                     //   否则模糊层会比封面大一圈（关闭瞬间露出大光晕）。打开方向
                     //   `artworkBoxScale=1` ⇒ 等同旧 `targetSize`。
-                    edge = (if (orientationFrozen) frozenEdge else targetSize) * artworkBoxScale,
+                    // ★★ 2026-12-09（用户：「过渡有点卡顿不丝滑」）：`edge` 决定模糊层的
+                    //   布局边长（`edge + 2*pad`）与 RenderEffect 尺寸 —— 它原来跟着
+                    //   `targetSize` 每帧变 ⇒ 过渡期间**每帧重建一次全尺寸高斯**。
+                    //   阴影在沉浸过渡里本来就淡到 0（见下方 strength 的 smoothStep 0→0.12），
+                    //   ⇒ 一旦进入沉浸就用**非沉浸边长**（`capSize`）钉住，模糊层尺寸不再抖动。
+                    //   p 很小的时候二者只差几个 dp、且强度正在快速归零，观感无差。
+                    edge = (
+                        if (orientationFrozen) {
+                            frozenEdge
+                        } else if (immersiveBlend > 0.001f) {
+                            capSize
+                        } else {
+                            targetSize
+                        }
+                        ) * artworkBoxScale,
                     // ★ 冻结基准 = **目标方向的静止封面边长**（不随动画每帧变，只在转屏翻向时
                     //   变一次）。静止态 `targetSize == 它` ⇒ s = 1 ⇒ 逐像素等价。
                     baseEdge = fullArtworkSizeTarget,
@@ -2114,9 +2585,76 @@ private fun SharedArtworkDestination(
                 Artwork(
                     url = state.artworkUrl,
                     model = fullArtworkModel,
+                    shareDetail = true,
+                    videoLayer = {
+                        val mvEnabled = MeloXSettingsRuntime.bilibiliMvEnabled
+                        val fullscreen = portraitImmersiveGate || immersiveTarget
+                        LaunchedEffect(mvEnabled, fullscreen) {
+                            android.util.Log.i("MeloXMv", "enabled=$mvEnabled fullscreen=$fullscreen")
+                        }
+                        if (mvEnabled && fullscreen) {
+                            val open by remember(sheetLayers) {
+                                androidx.compose.runtime.derivedStateOf { sheetLayers?.state?.isExpanded == true }
+                            }
+                            BilibiliVideoCover(state, open && !hidden && !closingIntent && !state.isInTransition,
+                                page == MeloXNowPlayingPage.Artwork, pageOpenness = { 1f - effectivePageFrame })
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxSize()
                         .then(artworkTransform)
+                        // 🆕 2026-11-27（用户：「接线迷你栏的封面到播放页的封面一镜到底，
+                        //   具体实现参考 meilox」）：
+                        //   meilox 的一镜到底**不是** Compose `sharedElement`，而是
+                        //   `PlayerSheetArtworkOverlay`（renderer 里逐帧插值绘制一张封面）
+                        //   + 两端各自挂 `Modifier.playerArtwork(...)`：
+                        //     · 本端上报 `fullArtworkCoordinates/Bounds/LayoutSize`（转场目标几何）；
+                        //     · `sharesArtwork == true` 时**两端都不画自己的封面**（本修饰符末尾
+                        //       的 drawWithContent 负责），改由 overlay 画那一张 ⇒ 真正的一镜到底。
+                        //   ⚠ 位置放在 `artworkTransform`（缩放/位移/阴影）**之后**、
+                        //     `artworkClipModifier` **之前**：这样上报的几何是变换后的视觉矩形，
+                        //     与迷你栏侧 `miniArtworkBounds`（也是视觉矩形）同空间。
+                        .then(
+                            Modifier.playerArtwork(
+                                cornerRadius = { targetRadius },
+                                // ★★ 2026-12-05 沉浸态**禁用共享封面**（`sharesArtwork=false`）。
+                                //   用户口径：「下拉时，保留渐隐效果，现在一拉渐隐效果就没有了」。
+                                //   根因：`sharesArtwork = isTransitioning && ...` ⇒ 下拉收起一开始，
+                                //   本组 alpha=0、封面改由 `PlayerSheetArtworkOverlay` 插值绘制，
+                                //   而 overlay 不经过本文件的 `meloXImmersiveCoverFade` ⇒ 渐隐消失。
+                                //   ⇒ 沉浸态（`immersiveTarget`，离散判据，不随下拉每帧翻转）禁止共享，
+                                //   封面始终由本组自绘 ⇒ 渐隐在开合全程保留。
+                                //   ⚠ 横屏沉浸时播放页全屏覆盖迷你栏 ⇒ 两端不双画，无重影。
+                                shared = !immersiveTarget,
+                                portraitFade = portraitEdgeFade,
+                                shadowElevation = { 16.dp * artworkShadowStrength },
+                                // ⛔⛔ 2026-11-27（用户：「目标封面大小不对，暂停时打开的封面
+                                //   比真实封面要小，等动画完成会发生跳变」）：
+                                //   **绝对不能传 `playbackScale`。**
+                                //
+                                //   原因：`playerArtworkTargetGeometry` 在有 `playbackScale` 时会把
+                                //   目标矩形重算成 `layoutSize × playbackScale`（`PlayerSheetMotion.kt:285`），
+                                //   它假设「布局尺寸是满尺寸、0.74 只在 graphicsLayer 上」——
+                                //   那是 **meilox** 的结构。本 fork 早已把暂停缩小搬到**盒子测量尺寸**
+                                //   （见 L1539-1557 `artworkBoxScale` / `artworkInnerScale` 的分工），
+                                //   于是会**双缩**：
+                                //     · 暂停态打开：`artworkScaleHold` 锁存要到展开 0.999 才清，
+                                //       整段打开动画 `box = 0.74×target`、`layoutSize` 就是 0.74×target，
+                                //       再乘 0.74 ⇒ 目标只剩 **0.55×target**，明显比真封面小；
+                                //       动画完成瞬间锁存清除、盒子回到满尺寸 ⇒ 真封面变大 ⇒ **跳变**。
+                                //     · 收起方向：盒子同样带 0.74 ⇒ 同样偏小。
+                                //   ⇒ 不传时走 `measuredGeometry()`，直接采用
+                                //     `fullArtworkCoordinates.visualBounds()`（**真实视觉矩形**）
+                                //     + 节点尺寸，两个方向都与真封面逐像素一致，天然零跳变。
+                                //   ⚠ 圆角/阴影仍正确：`targetArtworkLayoutSize` 同步跟随节点尺寸，
+                                //     overlay 内 `target.width / logicalTargetWidth` 与
+                                //     `visualScaleX` 互相抵消（已按两条分支手算核对）。
+                                // meilox `AppleMusicPlayer.kt:829` 传它是因为那边缩放留在 graphicsLayer；
+                                // fork 结构不同 ⇒ 不能照抄这个参数。
+                                // backgroundColor 见下：meilox 口径，防止 painter 为空时漏透明洞。
+                                backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
+                            )
+                        )
                         .then(artworkClipModifier),
                 )
             }
@@ -2126,7 +2664,9 @@ private fun SharedArtworkDestination(
         if (state.isInTransition && transitionAnimationEligible) {
             TransitionOverlay(
                 state = state,
-                fullArtworkSize = fullArtworkSize,
+                // ★ 竖屏沉浸态：封面本体已经是满宽 1:1 ⇒ 切歌「分屏交叉淡化」的几何必须同宽，
+                //   否则那一瞬会看到一张 345dp 的小封面与本体的 393dp 错位。
+                fullArtworkSize = if (portraitImmersiveGeomP > 0.001f) targetSize else fullArtworkSize,
                 targetX = targetX,
                 targetY = targetY,
                 targetRadius = targetRadius,
@@ -2153,7 +2693,49 @@ internal fun fullArtworkRequestSizePx(fullArtworkSizeDp: Float, density: Float):
  * ⚠ 只作用于 `SharedArtworkDestination` 的 portraitY：**歌名栏保持原位**（用户明确要求歌名栏
  * 不跟着上移），所以 `ArtworkDetailsWithoutArtwork` 里**不能**再加等高的 Spacer。
  */
-internal val MeloXPortraitArtworkRaise = 30.dp
+internal val MeloXPortraitArtworkRaise = 36.dp
+
+/**
+ * 竖屏沉浸封面在「状态栏下沿」基线之上的**额外下移量**。
+ *
+ * 基线 = 内容区顶（`meloXPlayerStatusBarsPadding()` 之后 = 状态栏下沿）。
+ * 调参记录（真机）：
+ * - `0.dp`  ⇒ 封面顶边紧贴状态栏下沿 → 用户「沉浸封面下移」
+ * - `32.dp` ⇒ 状态栏下方留一条背景呼吸带，封面视觉重心下移（当前取值）
+ * ⚠ 顶部由 `meloXPortraitCoverEdgeFade` 的 12% 渐入接住，不会出现硬边。
+ */
+internal val MeloXPortraitImmersiveTopDrop = 32.dp
+
+/**
+ * 竖屏「普通封面 → 全屏沉浸封面」放大动画的缓动曲线（700ms）。
+ *
+ * ## 为什么不能用 `FastOutSlowInEasing`
+ * 它 = `cubic-bezier(0.4, 0, 0.2, 1)`，**起步斜率 = 0.4/0.2 = 2.0** ⇒ 第一帧就是全速。
+ * 这条曲线的前提是"前面没有别的运动"；而这里的放大是**接在开页转场后面**的，
+ * 前面那段（临界阻尼弹簧）末段几乎静止 ⇒ 「静止 + 突然全速」= 用户说的
+ * 「卡一下，然后马上执行放大动画，一点都不优雅」。
+ *
+ * ## 这条曲线的四个控制点各管什么
+ * `cubic-bezier(0.62, 0.02, 0.18, 1)`
+ * - `x1 = 0.62`（时间轴前段拉长）⇒ 前 150ms 只走 3~11%：读作"落定后的自然呼吸"，
+ *   而不是"憋着不动"。这是取代「死时间」的关键 —— 它在**动**，只是慢。
+ * - `y1 = 0.02`（**非 0** 的初速，斜率 = 0.02/0.62 ≈ 0.032）⇒ 绝不出现"完全静止"的
+ *   那几帧；若取 y1 = 0 会得到标准 ease-in（起步斜率为 0），又回到"憋一下"。
+ * - `x2 = 0.18 / y2 = 1`（末段短而平）⇒ 收口利落，不会拖一条长尾。
+ * - `y2 = 1` 保证**单调不过冲** ⇒ 与"切歌不许弹跳"的口径一致，也不会让
+ *   上下渐隐的强度（`smoothStep(geomP, 0.88, 1)`）抖动。
+ *
+ * ## 实测节奏（700ms × 该曲线）
+ * | 时间 | 进度 |
+ * |---|---|
+ * | 70ms | ~2% |
+ * | 150ms | ~11% |
+ * | 240ms | ~40% |
+ * | 300ms | ~79% |
+ * | 440ms | ~97% |
+ * | 700ms | 100% |
+ */
+internal val MeloXPortraitImmersiveEasing = CubicBezierEasing(0.62f, 0.02f, 0.18f, 1f)
 
 /**
  * ★ 封面立体感 = **封面图自身的模糊副本**（Apple Music 口径），不是黑色暗影。
@@ -2371,7 +2953,7 @@ private fun BoxScope.meloXArtworkShadowLayer(
                 //   反馈打开动画的立体模糊"效果不好"，而真机显影测试（模糊半径 ×8）
                 //   却完全看不到这层 —— 独立请求是首要嫌疑，一并回退。
                 AsyncImage(
-                    model = model ?: url,
+                    model = model ?: originalArtwork(url),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     // ★★ 2026-10-26（修「预取后第一帧反而更长」）：**不再从这个位图采样亮度**。
@@ -2455,6 +3037,7 @@ private class MeloXDimColorFilterCache {
  * ⛔ 别调大：AM 的观感是"极窄的一圈淡晕"，一旦放宽就变成明显的彩色光圈（前三版栽在这）。
  */
 private const val MeloXArtworkShadowBlurRatio = 0.025f
+
 /**
  * blur 承载节点的每边余量 = blur 半径 × 本系数。
  * RenderEffect 裁到自身 layer 边界 ⇒ 余量不足会把模糊溢出裁成硬边（v87 的教训）。
@@ -2501,15 +3084,6 @@ private const val MeloXArtworkShadowDecodePx = 384
  * 玻璃面板仍在采样这块背板 ⇒ 必须等退场画完再摘，否则退场中的玻璃会 sampled 到
  * 空背板（丢模糊、可见跳变）。
  */
-internal fun collapseBackdropAlpha(
-    expansionProgress: Float,
-    collapsing: Boolean,
-    tailAlpha: Float,
-): Float {
-    val base = if (collapsing) smoothStep(expansionProgress, 0.04f, 0.62f) else 1f
-    return (base * tailAlpha).coerceIn(0f, 1f)
-}
-
 private const val ACTIONS_BACKDROP_EXIT_GRACE_MS = 450L
 
 /**
@@ -2570,6 +3144,21 @@ private const val ORIENT_SETTLE_FRAMES = 2
  * ⚠ 0 = 完全恢复旧时序（回退开关，不需改别处）。
  */
 private const val MELOX_RESIDENT_LAYERS_SETTLE_GRACE_FRAMES = 6
+
+/**
+ * 「收起态（迷你栏）空闲预热」的宽限帧数（2026-11-29）。
+ *
+ * 背景：`residentLayersReady` 原先只在**展开落定后**置真 ⇒ 预热的是下一次展开。
+ * App 冷启动后第一次从迷你栏展开时歌词树才首次组合，与 morph 抢同一帧 =
+ * 用户报的「迷你栏进入播放页歌词页卡顿」（老迷你栏动画底层一直存在）。
+ *
+ * ⇒ 新增「收起态空闲即预热」通道（见 `shellIdleCollapsed` 那段）。
+ *   本常量是它让出的帧数：先把迷你栏本体（首帧）稳稳定画出去，
+ *   再把歌词树的首次组合 + 首次栅格化摊到后续帧。取 4 帧（@60Hz ≈ 66ms），
+ *   足够让首帧提交完成，又远早于用户可能开始的展开手势。
+ * ⚠ 0 = 立即预热（等同无宽限）。
+ */
+private const val MELOX_COLLAPSED_PREWARM_GRACE_FRAMES = 4
 
 /**
  * 「播放页落定」这个布尔（`transitionInFlight`）的 **true→false 延迟**（毫秒）。
@@ -2740,6 +3329,7 @@ private fun TransitionOverlay(
                 .graphicsLayer { alpha = 1f - exitProgress },
         ) {
             Artwork(
+                fullCover = true,
                 url = state.outgoingArtworkUrl ?: state.artworkUrl,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -2754,6 +3344,7 @@ private fun TransitionOverlay(
                 .clip(RoundedCornerShape(targetRadius)),
         ) {
             Artwork(
+                fullCover = true,
                 url = state.incomingArtworkUrl,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -2790,3 +3381,224 @@ private fun rememberDelayedFalse(src: State<Boolean>, holdMs: Long): State<Boole
     }
     return out
 }
+
+
+/**
+ * 播放页**背景层**（流光 / 模糊封面 / 歌词封面 / 自定义图 + 黑兜底 + 隔离 + layerBackdrop）。
+ *
+ * 🔴 2026-11-27 从 [MeloXIOSNowPlayingSharedHost] 的 content 里**整块**提出，
+ * 由 `MeloXApp` 传给 `BottomSheetPlayer.backgroundContent`。
+ *
+ * 为什么必须放在 backgroundContent（meilox 原始架构）：
+ *   · meilox `AppleMusicPlayer.kt:422-430` 把 `FluidBackground` 放在 backgroundContent，
+ *     renderer 里它画在**转场玻璃之上、content 之下**（PlayerSheetRenderer.kt:769-778）；
+ *   · `FluidBackground.kt:78` 的 alpha = `playerBackgroundAlpha(sheet.motionProgress)`
+ *     = `easeInCubic(p / 0.99)`（PlayerSheetMotion.kt:45）
+ *     ⇒ **从 p=0 就开始淡入**，把转场玻璃逐帧**交接**给播放页背景；
+ *   · 留在 content 里则只能跟 `playerContentAlpha`（p≥0.3 才起，p≥0.9 才满）
+ *     ⇒ 转场前半段只剩灰玻璃罩在首页上，「交接」特性完全看不到（真机实测）。
+ *
+ * ⚠ 必须**整块**搬（含黑兜底 / 隔离 / layerBackdrop / tailAlpha）：
+ *   上一轮只搬了视觉分支、把背景 Box 留在 content 里，导致
+ *   `.layerBackdrop(playerControlBackdrop)` 录到的是黑底 ⇒ 迷你栏玻璃采样变黑（稳态被破坏）。
+ */
+@Composable
+internal fun MeloXPlayerBackgroundLayer(
+    state: MeloXPlaybackUiState,
+    page: MeloXNowPlayingPage,
+    /** 绘制期读取的开合进度（0=收起，1=展开），由调用方乘 playerBackgroundAlpha。 */
+    progress: () -> Float,
+    backdrop: LayerBackdrop,
+    modifier: Modifier = Modifier,
+) {
+    // 🔴🔴🔴 2026-11-29（用户：「不止歌词页，播放页和队列页的流畅度也没好到哪去」）
+    //
+    //   根因：下面这三行原本在**组合期**裸读 `progress()`：
+    //     val shellExpandedEnough = progress() > 0.72f
+    //     val transitionInFlight = progress() < 0.999f
+    //     val isolationAlpha = smoothStep(progress(), 0.34f, 0.82f)
+    //
+    //   调用方传的是 `progress = { layers.motionProgress }`（`MeloXApp.kt:1900`），
+    //   `motionProgress` 在整个迷你栏 ↔ 播放页 morph 期间**每帧都变** ⇒ 本 composable
+    //   逐帧重组。而它的子树是**整块背景**：`AsyncImage`（最多 3 层）× `.blur(...)`
+    //   全屏高斯 + `.layerBackdrop(backdrop)`。重组会把背景层的 display list 一起失效，
+    //   连带 RenderEffect 高斯重新光栅化 —— 文件内 220-224 行实测过单层 ≈4ms，
+    //   三层就是 12ms，直接吃掉 11.07ms 的帧预算。
+    //   这也解释了**为什么三页一起卡**：这一层是播放页 / 歌词 / 队列共用的背景。
+    //
+    //   本文件 453-459 行早已立了铁律：视觉量在 `graphicsLayer`/`drawBehind` 里读，
+    //   行为判据用 `derivedStateOf` 收成离散 State（只在**阈值穿越**时通知）。
+    //   这个函数当时漏掉了，现在补齐：
+    //     · `isolationAlpha` → 挪进 `drawBehind`（那里本来就在用，见下方黑兜底）；
+    //     · 两个布尔 → `derivedStateOf`，转场全程只变 2 次（0.72 / 0.999 各一次）。
+    val progressState = rememberUpdatedState(progress)
+    // ★★ 2026-11-30：帧指标监听挂在**背景宿主**上，而不是流光 composable 里 ——
+    //   自动降级一旦触发，流光就换成了静态模糊封面（见下方分支），那条 composable 不再组合；
+    //   监听若挂在它里面就再也不会被挂上（新 Window / Activity 重建后失效）。
+    //   宿主每帧都在，挂这里最稳；`attach` 内部按 Window 身份去重。
+    val hostContext = androidx.compose.ui.platform.LocalContext.current
+    val hostRefreshRate = androidx.compose.ui.platform.LocalView.current.display
+        ?.refreshRate?.takeIf { it > 1f } ?: 60f
+    androidx.compose.runtime.DisposableEffect(hostContext) {
+        var ctx: android.content.Context? = hostContext
+        var activity: android.app.Activity? = null
+        while (ctx != null && activity == null) {
+            if (ctx is android.app.Activity) activity = ctx
+            ctx = (ctx as? android.content.ContextWrapper)?.baseContext
+        }
+        MeloXBackdropMotion.attach(activity?.window, hostRefreshRate)
+        // 采样门槛：这层真的可见（播放页展开）才算「这台机器撑不撑得住流光」，
+        // 迷你栏/首页态（alpha≈0）的偶发慢帧不算（见 `MeloXBackdropMotion.sheetProgress`）。
+        MeloXBackdropMotion.sheetProgress = { progressState.value() }
+        onDispose { }
+    }
+    val shellExpandedEnoughState = remember {
+        derivedStateOf { progressState.value() > 0.72f }
+    }
+    val transitionInFlightState = remember {
+        derivedStateOf { progressState.value() < 0.999f }
+    }
+    val shellExpandedEnough by shellExpandedEnoughState
+    val transitionInFlight by transitionInFlightState
+    val isolationEnabled = MeloXSettingsRuntime.playerBackgroundIsolationEnabled
+    // ★★ 2026-12-05 沉浸 v2：横屏沉浸已改由**封面本体**承担（几何/圆角/阴影/右缘渐隐全部
+    //   按 `immersiveP` 就地变形，见封面 section），背景层不再叠任何封面 overlay
+    //   ⇒ 下面各背景分支（流光 / 模糊 / 自定义）**一行未改**，照常铺满整屏，
+    //   右半区看到的就是它们。
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawBehind {
+                // 兜底不透明黑：正常态被背景完全盖住；转场期提供不透明底层。
+                drawRect(Color.Black, alpha = 1f)
+                // 隔离暗化：绘制期读 progress，零重组（原在组合期算，见上方 2026-11-29 说明）。
+                if (isolationEnabled) {
+                    val a = smoothStep(progressState.value(), 0.34f, 0.82f)
+                    if (a > 0f) drawRect(Color.Black, alpha = a)
+                }
+            }
+            .layerBackdrop(backdrop),
+    ) {
+        // ★★ 2026-12-09 竖屏沉浸 v6（用户：「你把我的流光背景弄没了」）：
+        //   背景分支**完全不动**（流光 / 歌词云雾 / 自定义图片照旧由用户设置决定），
+        //   竖屏沉浸只由「封面本体 + 底边渐隐」承担 ⇒ 封面底部化开之后，
+        //   露出来的就是用户原本的背景（流光）。
+        //   ⚠ v3~v5 把整条背景替换成「模糊封面 + 镜像延伸带」= 直接把流光盖掉，
+        //     用户一眼看出「流光没了」⇒ 整段删除，不再在背景层插任何竖屏分支。
+        if (
+            page == MeloXNowPlayingPage.Lyrics &&
+            MeloXSettingsRuntime.playerBackgroundMode == MeloXPlayerBackgroundMode.AppleLyrics
+        ) {
+            MeloXLyricsArtworkBackdrop(
+                artworkUrl = state.artworkUrl,
+                isPlaying = state.isPlaying && shellExpandedEnough,
+                planeOverride = if (transitionInFlight) 1 else null,
+            )
+        } else if (MeloXSettingsRuntime.playerBackgroundMode == MeloXPlayerBackgroundMode.FlowingLight) {
+            // ★★ 2026-11-30（方案 A+D，K20 Pro 实测驱动）：这台机器撑不住「主界面 + 全屏流光」。
+            //
+            //   实测（release / R8）：流光层在 Adreno 640 上 **即使完全静止**（只出首帧 +
+            //   换歌 600ms 过渡）也让页面稳定产出 66fps、p50 34ms —— 因为只要这一层存在，
+            //   背景子树每帧都在被重录；而把它整块去掉（或换成**静态模糊封面**）时，
+            //   同一页面 8 秒里 **0 帧 / 0% janky**。四种「画得更便宜」的优化全部无效，
+            //   见 `ANALYSIS-k20-perf.md` §四。
+            //   ⇒ 低端机直接换成 App 本来就有的「模糊封面」背景：观感仍在同一色系（封面本身），
+            //     但它是一次性光栅，稳态零重绘、零帧申请。高端机保持流光不动。
+            if (MeloXBackdropMotion.animated) {
+                // ★★ 2026-12-10 冷启动竖屏「背景蓝紫锁死」修复：
+                //   冷启动首组合 state.artworkUrl=null，backdrop 内部绘制状态（currentColors
+                //   初值=Fallback 蓝、hasRenderedOnce、meshRecordCache 纹理）随之钉在 Fallback；
+                //   ~300ms 后 url 到位、取色成功、targetPalette 变真色，但同一实例里的这些
+                //   remember 状态（key 只有 meshWidth/Height，不含 url）不会重建 ⇒ 屏幕停在蓝紫。
+                //   横竖屏切换会重建 composition ⇒ 这些状态复位 ⇒ 才正常（用户实证）。
+                //   ⇒ 用 key 把「url 首次从 null→非 null」这一刻做成组合边界：强制整个 backdrop
+                //   重建一次，等于自动做了一次「横竖屏切换」的复位，钉死的 Fallback 蓝被清掉。
+                //   key 用 `== null` 布尔：只在 null↔非null 边界翻转，换歌（非null→非null）不重建，
+                //   不干扰原有换歌 600ms 平滑过渡。
+                androidx.compose.runtime.key(state.artworkUrl == null) {
+                    MeloXFlowingLightBackdrop(
+                        mediaId = state.mediaId,
+                        artworkUrl = state.artworkUrl,
+                        isPlaying = state.isPlaying,
+                        mixProgress = { state.transitionProgress },
+                        mixOutgoingArtworkUrl = state.outgoingArtworkUrl
+                            .takeIf { state.isInTransition && !state.transitionHandedOff },
+                        mixIncomingArtworkUrl = state.incomingArtworkUrl
+                            .takeIf { state.isInTransition && !state.transitionHandedOff },
+                    )
+                }
+            } else {
+                // 🔴🔴 2026-11-30 13:2x（用户纠正：「流光在 K20 上不行，不是好用三层歌词背景
+                //   和静态模糊吗，你为什么要直接改流光背景」）：
+                //   之前这里换成 64px 无模糊的廉价图（`cheap = true`），等于把流光**整个换掉**，
+                //   观感很差，也不符合既定降级口径。
+                //   ⇒ 改成**静态模糊**：复用歌词页那套 `MeloXLyricsArtworkBackdrop` 的材质
+                //     （384px 取样 + LOD 降采样的高斯 + 饱和度提升），但
+                //     · `planeOverride = 1`：只挂 1 层（三层在 K20 实测 p50 32ms / 57% janky，仍不够）
+                //     · `isPlaying = false`：**不推进 24fps 时钟** ⇒ 一次性光栅，稳态零重绘、零帧申请
+                //   观感仍是"封面云雾"（不是色块），性能等同静态图。
+                MeloXLyricsArtworkBackdrop(
+                    artworkUrl = state.artworkUrl,
+                    isPlaying = false,
+                    planeOverride = 1,
+                )
+            }
+        } else if (MeloXSettingsRuntime.playerBackgroundMode == MeloXPlayerBackgroundMode.CustomImage) {
+            MeloXCustomImageBackdrop(
+                path = MeloXSettingsRuntime.customBackgroundPath,
+                artworkUrl = state.artworkUrl,
+            )
+        } else {
+            MeloXBlurredArtworkBackdrop(state.artworkUrl)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val pp = progress()
+                        val a = if (pp < 0.25f) (0.25f - pp) / 0.25f * 0.10f else 0f
+                        if (a > 0f) drawRect(Color.White, alpha = a)
+                    },
+            )
+        }
+
+        // ★★ 2026-12-05 横屏沉浸封面的**右侧模糊延伸带**（用户口径：
+        //   「am 原版更像是右边还有模糊封面延伸带，而不是直接渐变」）。
+        //   在所有背景分支**之上**叠一段同源模糊封面（屏幕左 → 屏高×1.25 宽，右缘渐隐），
+        //   于是右侧的过渡是「封面 → 模糊封面 → 流光」三层同源，而不是一条 alpha 渐变。
+        //   · 仅横屏；封面本体由 SharedHost 自绘并盖在它上面 ⇒ 只有伸出封面右缘那段可见。
+        //   · 用户显式选自定义背景（CustomImage）时不抢。
+        //   ★★ 2026-12-05 补（用户：「横屏时不要直接出现模糊和渐变延伸，要有过程」）：
+        //     ① 淡入淡出 480ms（转横屏渐显、转竖屏渐隐）；
+        //     ② **alpha 只在 `graphicsLayer` 里读**（绘制期）⇒ 背景层零重组
+        //        （本文件铁律：背景层每帧重组 = 多层高斯重栅格 → 掉帧）；
+        //     ③ 淡出期间保持组合（`bandAlive`），否则转竖屏时模糊带会瞬间消失。
+        //   ★ 2026-12-12：横屏「全屏封面」可关（landscapeFullscreenCoverEnabled，默认关）。
+        //     关 ⇒ 不出模糊延伸带，横屏背景只剩用户原本的背景层。
+        val immersiveBandWanted = rememberMeloXWindowInfo().isLandscape &&
+            MeloXSettingsRuntime.landscapeFullscreenCoverEnabled &&
+            MeloXSettingsRuntime.playerBackgroundMode != MeloXPlayerBackgroundMode.CustomImage
+        var immersiveBandAlive by remember { mutableStateOf(false) }
+        LaunchedEffect(immersiveBandWanted) {
+            if (immersiveBandWanted) {
+                immersiveBandAlive = true
+            } else {
+                delay(520L)
+                immersiveBandAlive = false
+            }
+        }
+        if (immersiveBandAlive) {
+            val bandAlpha = animateFloatAsState(
+                targetValue = if (immersiveBandWanted) 1f else 0f,
+                animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+                label = "immersiveBlurBandAlpha",
+            )
+            Box(
+                modifier = Modifier.graphicsLayer { alpha = bandAlpha.value },
+            ) {
+                MeloXImmersiveCoverBlurBand(artworkUrl = state.artworkUrl)
+            }
+        }
+
+    }
+}
+

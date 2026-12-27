@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 🔴🔴🔴 2026-12-10：Android 12+ 系统 splash（windowSplashScreenBackground 控制，
+         不是 windowBackground）。背景跟 melox_page_background 走深浅模式。
+         **系统不画图标（transparent）**，只有纯背景色；
+         图标统一由 Compose 自绘遮罩（MeloXPlayerSheetColdPrewarm）绘制。 -->
+    <style name="Theme.MeloX" parent="Theme.MeloX.Base">
+        <!-- 🔴 2026-12-09（用户：「背景颜色根据系统深浅模式」）：跟 melox_page_background
+             走资源限定符 —— values 是浅色(#FFF7F7FA)、values-night 是深色(#FF0B0B0D)。 -->
+        <item name="android:windowSplashScreenBackground">@color/melox_page_background</item>
+        <item name="android:windowBackground">@color/melox_page_background</item>
+        <!-- 🔴🔴🔴 2026-12-10（用户：「回到最开始，没有 splash 图标，只有自制遮罩」）：
+             系统 splash 图标设成透明 = 系统只画纯背景色，不画任何图标。
+             这样彻底绕开系统对 splash 图标的光栅化（糊/锯齿的来源），
+             图标统一由 Compose 自绘遮罩（MeloXPlayerSheetColdPrewarm）渲染，矢量原生清晰。
+             ⛔ 不要再把 ic_splash 挂回这里。 -->
+        <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+    </style>
+</resources>

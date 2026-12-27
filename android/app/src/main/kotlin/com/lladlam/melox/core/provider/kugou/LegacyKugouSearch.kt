@@ -21,35 +21,46 @@ internal object LegacyKugouSearch {
     const val STANDARD_GROUPED_DIGEST = "648332b76e0cdc063ed47f7d26116e3d6dded153ce60608fabeb55edc8de5a11"
     const val LITE_GROUPED_DIGEST = "b1fa4e8868a256df0d5b6606fc8a46913b7d333201c2cc7e7bf61f558a7b7605"
     private val hashFormat = Regex("[0-9A-F]{32}")
-    val standard = Binding(MusicSource.Kugou, "org.melox.kugou", hashFormat, setOf(STANDARD_GROUPED_DIGEST), "legacy_guest_search")
-    val lite = Binding(MusicSource.KugouLite, "org.melox.kugou-lite", hashFormat, setOf(LITE_GROUPED_DIGEST), "legacy_guest_search")
+    val standard = Binding(MusicSource.Kugou, "org.melox.kugou", hashFormat, setOf(STANDARD_GROUPED_DIGEST) + com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.catalogReads(MusicSource.Kugou), "legacy_guest_search")
+    val lite = Binding(MusicSource.KugouLite, "org.melox.kugou-lite", hashFormat, setOf(LITE_GROUPED_DIGEST) + com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.catalogReads(MusicSource.KugouLite), "legacy_guest_search")
 
-    suspend fun search(
-        context: Context?, binding: Binding, session: () -> KugouSession,
-        query: String, page: Int, pageSize: Int,
-    ): MusicPage<MusicTrack>? {
-        if (context == null || query.isBlank()) return null
-        val size = pageSize.coerceIn(1, 50)
-        binding.initialize(context)
-        if (!binding.enabled.value) return null
-        return withContext(Dispatchers.IO) {
-            val saved = session()
-            if (saved.token.isNotBlank()) return@withContext null
-            val registry = MeloXMusicProviders.create(context)
-            val plugin = registry[binding.source] as? PluginMusicProvider ?: return@withContext null
-            if (!binding.approved(plugin.archiveDigest) || !plugin.supports(MusicCapability.Search)) return@withContext null
-            fun current() = registry[binding.source] === plugin && binding.approved(plugin.archiveDigest) && session() == saved
-            try {
-                val safePage = page.coerceAtLeast(1)
-                val result = if (binding === lite) {
-                    loadLitePage(safePage, size) { index, limit -> plugin.searchSongs(query.trim(), index, limit, ::current) }
-                } else plugin.searchSongs(query.trim(), safePage, size, ::current)
-                if (result == null || result.items.isEmpty() || !current()) return@withContext null
-                result.copy(items = result.items.map { legacyTrack(binding, it) })
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
+    internal class GuestReader(
+        private val context: Context?,
+        private val binding: Binding,
+        private val session: () -> KugouSession,
+    ) {
+        private val stamp = KugouSearchSessionStamp()
+        private val pages = KugouGuestSearchPages<PluginMusicProvider> { stamp.of(session()) }
+
+        suspend fun search(
+            query: String, page: Int, pageSize: Int, native: suspend () -> MusicPage<MusicTrack>,
+        ): MusicPage<MusicTrack> {
+            val app = context ?: return native()
+            val keyword = query.trim()
+            if (keyword.isBlank()) return native()
+            val safePage = page.coerceAtLeast(1)
+            val size = pageSize.coerceIn(1, 50)
+            binding.initialize(app)
+            return withContext(Dispatchers.IO) {
+                fun selected(): PluginMusicProvider? {
+                    if (!binding.enabled.value || session().token.isNotBlank()) return null
+                    val plugin = MeloXMusicProviders.pluginsOnly[binding.source] as? PluginMusicProvider ?: return null
+                    return plugin.takeIf { binding.approved(it.archiveDigest) && it.supports(MusicCapability.Search) }
+                }
+                pages.read(keyword, safePage, size, ::selected, native) { plugin, sessionCurrent ->
+                    fun current() = sessionCurrent() && selected() === plugin && sessionCurrent()
+                    try {
+                        val result = if (binding === lite) {
+                            loadLitePage(safePage, size) { index, limit -> plugin.searchSongs(keyword, index, limit, ::current) }
+                        } else plugin.searchSongs(keyword, safePage, size, ::current)
+                        if (result == null || (safePage == 1 && result.items.isEmpty()) || !current()) null
+                        else result.copy(items = result.items.map { legacyTrack(binding, it) })
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
             }
         }
     }

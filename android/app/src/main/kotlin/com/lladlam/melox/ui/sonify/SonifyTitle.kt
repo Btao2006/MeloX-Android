@@ -50,8 +50,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -79,9 +77,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -89,18 +85,25 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawPlainBackdrop
-import com.kyant.backdrop.effects.blur
+import io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop as GlasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop as rememberGlasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
-import com.lladlam.melox.ui.sonify.artist.LiquidTopBarButton
-import com.lladlam.melox.ui.sonify.artist.titleBarProgressiveBlur
+import com.lladlam.melox.ui.glass.MeloXGlassHeaderScrimBlurExtension
+import com.lladlam.melox.ui.glass.MeloXGlassHeaderScrimToolbarHeight
+import com.lladlam.melox.ui.glass.meloXTopBarHeight
+import com.lladlam.melox.ui.glass.meloXTopFadeBackdrop
+import com.lladlam.melox.ui.glass.glasmio.MeloXChromeIconButton
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.lladlam.melox.ui.glass.LocalMeloXBackdrop
+import com.lladlam.melox.ui.glass.MeloXSymbol
+import com.lladlam.melox.ui.glass.MeloXSymbolIcon
+import com.lladlam.melox.ui.layout.rememberMeloXStableStatusBarHeight
 import kotlinx.coroutines.launch
 
 /**
@@ -113,7 +116,7 @@ val LocalTitlePageColor = compositionLocalOf<Color?> { null }
 val LocalTitleBarAccentTint = compositionLocalOf<Color?> { null }
 
 /** Page recording layer exposed to glass consumers. */
-val LocalTitlePageBackdrop = compositionLocalOf<LayerBackdrop?> { null }
+val LocalTitlePageBackdrop = compositionLocalOf<GlasmioLayerBackdrop?> { null }
 
 @Stable
 class TitleOverlaySlot {
@@ -160,14 +163,15 @@ fun rememberTitleBackdrop(
     pageColorOverride: Color? = null,
     blit: Boolean = false,
     gradient: PageGradient? = null,
-): LayerBackdrop {
+): GlasmioLayerBackdrop {
     val pageColor = pageColorOverride
         ?: LocalTitlePageColor.current
         ?: (Color.White withNight Color.Black)
-    // The 2.0.0 backdrop artifact draws the recorded content itself; the page
-    // background is painted inside the layer by the caller. Named onDraw is
-    // avoided here so this source also builds against the Maven backdrop ABI.
-    return rememberLayerBackdrop()
+    // 🔴 2026-12-13（用户：「全部统一成渐进模糊和普通模糊，不要再留其他多余的实现」）：
+    //   sonify 页背板从 kyant `rememberLayerBackdrop()` 换成 glasmio 同名录制 ——
+    //   顶栏材质跑主体系 `meloXTopFadeBackdrop`（glasmio 引擎），背板必须同引擎。
+    //   底色仍由调用方在录制层**内部**画（见 `.background(pageColor)`）。
+    return rememberGlasmioLayerBackdrop()
 }
 
 @Composable
@@ -184,7 +188,6 @@ fun Title(
     onTopRightIcon: (() -> Unit)? = null,
     titleHorizontalPadding: Dp = 20.dp,
     revealIndex: Int? = null,
-    liquidBackButton: Boolean = false,
     listState: LazyListState = rememberLazyListState(),
     onRefresh: (() -> Unit)? = null,
     refreshing: Boolean = false,
@@ -201,11 +204,18 @@ fun Title(
 
     val pageColor = titlePageColor()
     val titleBackdrop = rememberTitleBackdrop()
+    // 🔴 2026-12-13（用户：「材质选择了毛玻璃，返回按钮的模糊度好像没有跟随」）：
+    //   毛玻璃档的顶栏圆钮走 `meloXGlassSurface` 的 frosted 分支，采样的是 **kyant**
+    //   的 `LocalMeloXBackdrop`。本页背板换成 glasmio 之后 kyant 这份就只剩 App 根
+    //   那个「纯底色空 Box」⇒ 圆钮采到一片纯色，糊出来等于没糊。
+    //   ⇒ 列表层同时再录一份 kyant 背板，只给毛玻璃档圆钮用（液态档读 `titleBackdrop`）。
+    val pageBackdrop = rememberLayerBackdrop()
     val overlayHost = remember { TitleOverlayHost() }
 
     CompositionLocalProvider(
         LocalTitlePageBackdrop provides titleBackdrop,
         LocalTitleOverlayHost provides overlayHost,
+        LocalMeloXBackdrop provides pageBackdrop,
     ) {
         Box(Modifier.fillMaxSize().background(pageColor)) {
             val listContent: @Composable () -> Unit = {
@@ -213,13 +223,16 @@ fun Title(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .layerBackdrop(titleBackdrop)
+                        .glasmioLayerBackdrop(titleBackdrop)
+                        .glasmioTrackBackdropPosition(titleBackdrop)
+                        // 毛玻璃档圆钮的采样源（见上方 `pageBackdrop` 注释）。
+                        .layerBackdrop(pageBackdrop)
                         .background(pageColor)
                         .titleCollapseTouchTracker(collapse)
                         .overScrollVertical(),
                     flingBehavior = rememberOverscrollFlingBehavior { listState },
                     contentPadding = PaddingValues(
-                        top = 54.dp + extraTopPadding,
+                        top = MeloXGlassHeaderScrimToolbarHeight + extraTopPadding,
                         end = if (showIndexBar) 18.dp else 0.dp,
                     ),
                 ) {
@@ -260,7 +273,6 @@ fun Title(
                 backdrop = titleBackdrop,
                 barBackgroundVisible = collapse.showBarBackground,
                 rightBarIcon = effectiveRightBarIcon,
-                liquidBackButton = liquidBackButton,
             )
 
             if (showIndexBar) {
@@ -272,7 +284,7 @@ fun Title(
                         .align(Alignment.CenterEnd)
                         .sonifyStatusBarsPadding()
                         .sonifyNavigationBarsPadding()
-                        .padding(top = 54.dp, bottom = 110.dp, end = 20.dp),
+                        .padding(top = MeloXGlassHeaderScrimToolbarHeight, bottom = 110.dp, end = 20.dp),
                 )
             }
 
@@ -294,7 +306,6 @@ fun TitleWithLazyVerticalGrid(
     topRightIcon: ImageVector? = null,
     onTopRightIcon: (() -> Unit)? = null,
     gridState: LazyGridState = rememberLazyGridState(),
-    liquidBackButton: Boolean = false,
     onRefresh: (() -> Unit)? = null,
     refreshing: Boolean = false,
     indexBarLabels: List<String> = emptyList(),
@@ -321,7 +332,8 @@ fun TitleWithLazyVerticalGrid(
                     state = gridState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .layerBackdrop(titleBackdrop)
+                        .glasmioLayerBackdrop(titleBackdrop)
+                        .glasmioTrackBackdropPosition(titleBackdrop)
                         .background(pageColor)
                         .titleCollapseTouchTracker(collapse)
                         .overScrollVertical(),
@@ -332,7 +344,7 @@ fun TitleWithLazyVerticalGrid(
                     contentPadding = PaddingValues(
                         start = 18.dp,
                         end = if (showIndexBar) 24.dp else 18.dp,
-                        top = 54.dp + extraTopPadding,
+                        top = MeloXGlassHeaderScrimToolbarHeight + extraTopPadding,
                     ),
                 ) {
                     item(key = "title", span = { GridItemSpan(maxLineSpan) }) {
@@ -370,7 +382,6 @@ fun TitleWithLazyVerticalGrid(
                 backdrop = titleBackdrop,
                 barBackgroundVisible = collapse.showBarBackground,
                 rightBarIcon = effectiveRightBarIcon,
-                liquidBackButton = liquidBackButton,
             )
             if (showIndexBar) {
                 MochiIndexBar(
@@ -381,7 +392,7 @@ fun TitleWithLazyVerticalGrid(
                         .align(Alignment.CenterEnd)
                         .sonifyStatusBarsPadding()
                         .sonifyNavigationBarsPadding()
-                        .padding(top = 54.dp, bottom = 110.dp, end = 20.dp),
+                        .padding(top = MeloXGlassHeaderScrimToolbarHeight, bottom = 110.dp, end = 20.dp),
                 )
             }
             TitleOverlayHostSlot(overlayHost)
@@ -614,39 +625,42 @@ fun TitleBar(
     onBack: (() -> Unit)?,
     rightBarIcon: @Composable (RowScope.() -> Unit)? = null,
     showSmallTitle: State<Boolean>,
-    backdrop: LayerBackdrop,
+    backdrop: GlasmioLayerBackdrop,
     barBackgroundVisible: State<Boolean>? = null,
     backIconTint: Color? = null,
-    liquidBackButton: Boolean = false,
 ) {
     val barVisible = barBackgroundVisible ?: showSmallTitle
     val pageColor = titlePageColor()
-    val barSurfaceBackdrop = rememberLayerBackdrop()
-    val barGlassBackdrop = rememberCombinedBackdrop(backdrop, barSurfaceBackdrop)
-    Box(Modifier.fillMaxWidth().clickable(enabled = false, onClick = {})) {
+    // 🔴 2026-12-13（用户：「模糊高度，和按钮图标大小，位置等细节还没有跟其他页
+    //   统一，优化一下」）：
+    //   本 bar 原来是「状态栏 + 54dp 条 + 5dp 内边距」，玻璃带却按主体系口径撑到
+    //   `状态栏 + 62 + 34` ⇒ 普通档把尾巴裁掉后（裁到状态栏 + 62），玻璃比条**多出
+    //   8dp**，条下面挂一道糊边 —— 这正是「模糊高度对不上」。同时圆钮 42dp /
+    //   ArrowBack 18dp / 左边距 16dp 与二级页（44dp 圆钮 + ChevronLeft 24dp +
+    //   20dp 边距 + 62dp 条）也不是一套。
+    //   ⇒ 条高、边距、圆钮直径、图标字号、小标题字号全部对齐 `MeloXPinnedListPage`：
+    //     玻璃带 = 条高 + 34dp 衰减尾巴，普通档裁到条底后与条**逐像素齐平**。
+    val statusBarDp = rememberMeloXStableStatusBarHeight()
+    val bandHeight = statusBarDp + MeloXGlassHeaderScrimToolbarHeight +
+        MeloXGlassHeaderScrimBlurExtension
+    Box(Modifier.fillMaxWidth().height(bandHeight)) {
         AnimatedVisibility(
             visible = barVisible.value,
             modifier = Modifier.matchParentSize(),
             enter = fadeIn(animationSpec = tween(120)),
             exit = fadeOut(animationSpec = tween(120)),
         ) {
-            Spacer(
+            Box(
                 Modifier
-                    .then(
-                        if (liquidBackButton) {
-                            titleBarProgressiveBlur(
-                                backdrop = backdrop,
-                                tintColor = pageColor,
-                                exportedBackdrop = barSurfaceBackdrop,
-                            )
-                        } else {
-                            Modifier.drawPlainBackdrop(
-                                backdrop = backdrop,
-                                shape = { RectangleShape },
-                                effects = { blur(14.dp.toPx()) },
-                                onDrawSurface = { drawRect(pageColor.copy(alpha = 0.7f)) },
-                            )
-                        }
+                    // 🔴 2026-12-13（用户：「真正给这个页面应用上渐进模糊和普通模糊」）：
+                    //   删掉 sonify 自写那套（渐进 = 32-tap AGSL / 普通 = kyant
+                    //   `drawPlainBackdrop`），直接调主体系统一入口 —— 与首页、
+                    //   二级页、艺人页同一条渲染管线，只按全局档位切换。
+                    .meloXTopFadeBackdrop(
+                        backdrop = backdrop,
+                        progress = 1f,
+                        tint = pageColor,
+                        plainTail = MeloXGlassHeaderScrimBlurExtension,
                     )
                     .fillMaxSize(),
             )
@@ -655,127 +669,77 @@ fun TitleBar(
         Box(
             Modifier
                 .fillMaxWidth()
-                .sonifyStatusBarsPadding()
-                .height(54.dp),
+                .padding(top = statusBarDp)
+                // 行高按档位取：普通档 54dp（带底上收 8dp）⇒ 圆钮与小标题一起上移 4dp。
+                .height(meloXTopBarHeight()),
         ) {
-            Column(Modifier.fillMaxWidth().padding(top = 5.dp)) {
-                Box(Modifier.height(48.dp), contentAlignment = Alignment.CenterStart) {
-                    if (onBack != null) {
-                        Box(Modifier.padding(start = 16.dp)) {
-                            if (liquidBackButton) {
-                                LiquidTopBarButton(
-                                    onClick = onBack,
-                                    backdrop = barGlassBackdrop,
-                                    icon = rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack),
-                                    contentDescription = "返回",
-                                    iconSize = 18.dp,
-                                    iconOffset = DpOffset((-2).dp, 0.dp),
-                                    backdropAlpha = { if (barVisible.value) 1f else 0f },
-                                    shadowAlpha = { if (barVisible.value) 1f else 0f },
-                                    idleIconTint = backIconTint ?: MaterialTheme.colorScheme.onSurface,
-                                    draggable = true,
-                                )
-                            } else {
-                                SonifyGlassCircleButton(
-                                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "返回",
-                                    tint = backIconTint ?: MaterialTheme.colorScheme.onSurface,
-                                    onClick = onBack,
-                                )
-                            }
-                        }
-                    }
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .padding(horizontal = 70.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
+            if (onBack != null) {
+                Box(Modifier.align(Alignment.CenterStart).padding(start = 20.dp)) {
+                    // 与二级页 / 艺人页同源的双档圆钮（液态 glasmio / 毛玻璃 MeloX），
+                    // 直径取库 token（44dp），图标 = 全 App 一致的 ChevronLeft 24dp。
+                    MeloXChromeIconButton(
+                        onClick = onBack,
+                        glassBackdrop = backdrop,
+                        // 🔴 2026-12-16（用户：「浅色模式是黑色，深色模式是浅色」）：
+                        //   原来落到 `MaterialTheme.colorScheme.onSurface` —— 但详情页会按
+                        //   封面取色在内部再套一层深色 scheme，浅色主题下这个 onSurface
+                        //   也是白的（红米实测返回键仍白）⇒ 改用 **App 级**判据。
+                        tint = backIconTint ?: if (com.lladlam.melox.ui.theme.meloXAppAppearanceIsDark()) {
+                            Color.White
+                        } else {
+                            Color.Black
+                        },
                     ) {
-                        AnimatedVisibility(
-                            visible = showSmallTitle.value,
-                            enter = fadeIn(animationSpec = tween(120, easing = EaseOut)) +
-                                expandVertically(
-                                    expandFrom = Alignment.Top,
-                                    clip = false,
-                                    animationSpec = tween(120, easing = EaseOut),
-                                ),
-                            exit = fadeOut(animationSpec = tween(120, easing = EaseInCirc)) +
-                                shrinkVertically(
-                                    shrinkTowards = Alignment.Top,
-                                    clip = false,
-                                    animationSpec = tween(120, easing = EaseInCirc),
-                                ),
-                        ) {
-                            Text(text = title, fontSize = 18.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    if (rightBarIcon != null) {
-                        Row(
-                            Modifier.fillMaxSize().padding(end = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            rightBarIcon()
-                        }
+                        MeloXSymbolIcon(
+                            symbol = MeloXSymbol.ChevronLeft,
+                            modifier = Modifier.size(24.dp),
+                            color = LocalContentColor.current,
+                            contentDescription = "返回",
+                        )
                     }
                 }
+            }
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 70.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
                 AnimatedVisibility(
-                    visible = barVisible.value,
-                    enter = fadeIn(animationSpec = tween(120, easing = EaseOut)),
-                    exit = fadeOut(animationSpec = tween(120, easing = EaseInCirc)),
+                    visible = showSmallTitle.value,
+                    enter = fadeIn(animationSpec = tween(120, easing = EaseOut)) +
+                        expandVertically(
+                            expandFrom = Alignment.Top,
+                            clip = false,
+                            animationSpec = tween(120, easing = EaseOut),
+                        ),
+                    exit = fadeOut(animationSpec = tween(120, easing = EaseInCirc)) +
+                        shrinkVertically(
+                            shrinkTowards = Alignment.Top,
+                            clip = false,
+                            animationSpec = tween(120, easing = EaseInCirc),
+                        ),
                 ) {
-                    Spacer(
-                        Modifier
-                            .fillMaxWidth()
-                            .alpha(0.12f)
-                            .height(1.dp)
-                            .background(Color.Black withNight Color.White),
-                    )
+                    // 与二级页小标题同档：17sp SemiBold（原来 18.5sp Bold）。
+                    Text(text = title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (rightBarIcon != null) {
+                Row(
+                    Modifier.fillMaxSize().padding(end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    rightBarIcon()
                 }
             }
         }
-    }
-}
-
-/**
- * Stable translucent circle used both by the titlebar and the artist action
- * row. It deliberately does not sample the page backdrop, so it can be placed
- * inside the recorded layer without creating a self-sampling RenderNode.
- */
-@Composable
-fun SonifyGlassCircleButton(
-    icon: ImageVector,
-    contentDescription: String?,
-    tint: Color,
-    enabled: Boolean = true,
-    size: Dp = 42.dp,
-    iconSize: Dp = 20.dp,
-    containerColor: Color? = null,
-    onClick: () -> Unit,
-) {
-    Box(
-        Modifier
-            .size(size)
-            .background(
-                containerColor ?: (Color.White withNight Color(0xFF1C1C1E)).copy(alpha = 0.22f),
-                CircleShape,
-            )
-            .clickable(
-                enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            modifier = Modifier.size(iconSize).alpha(if (enabled) 1f else 0.45f),
-            tint = tint,
-        )
+        // 🔴 2026-12-13（用户：「sonify 的分隔线也加上，不过分隔线要比它细」）：
+        //   原来这里是 1dp / 12% 的独立 Spacer 线。现在**普通模糊档**的线由顶栏材质
+        //   自己画（`meloXTopFadeBackdrop` 的 onDrawSurface，0.5dp），这里再画会双线；
+        //   **渐进模糊档**底部本来就收到 0，加硬线会破掉渐隐。
+        //   ⇒ 线的存在与否交给材质。
     }
 }
 

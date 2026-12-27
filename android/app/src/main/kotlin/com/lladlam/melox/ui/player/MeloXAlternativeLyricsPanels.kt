@@ -8,6 +8,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,11 +48,12 @@ internal fun rememberAlternativeLyrics(
     val context = LocalContext.current.applicationContext
     val mediaId = state.mediaId
     val automaticLyricSelectionEnabled = MeloXSettingsRuntime.automaticLyricSelectionEnabled
-    var document by remember(mediaId, automaticLyricSelectionEnabled) { mutableStateOf<LyricsDocument?>(null) }
-    var loading by remember(mediaId, automaticLyricSelectionEnabled) { mutableStateOf(false) }
-    var error by remember(mediaId, automaticLyricSelectionEnabled) { mutableStateOf<String?>(null) }
-    var loadedRequestKey by remember(mediaId, automaticLyricSelectionEnabled) { mutableStateOf<String?>(null) }
-    val requestKey = lyricUiRequestKey(state, automaticLyricSelectionEnabled)
+    val lyricGeneration by MeloXProviderLyricsLoader.cacheGeneration.collectAsState()
+    var document by remember(mediaId, automaticLyricSelectionEnabled, lyricGeneration) { mutableStateOf<LyricsDocument?>(null) }
+    var loading by remember(mediaId, automaticLyricSelectionEnabled, lyricGeneration) { mutableStateOf(false) }
+    var error by remember(mediaId, automaticLyricSelectionEnabled, lyricGeneration) { mutableStateOf<String?>(null) }
+    var loadedRequestKey by remember(mediaId, automaticLyricSelectionEnabled, lyricGeneration) { mutableStateOf<String?>(null) }
+    val requestKey = lyricUiRequestKey(state, automaticLyricSelectionEnabled) + ":$lyricGeneration"
     val currentRequestKey = rememberUpdatedState(requestKey)
     LaunchedEffect(active, requestKey) {
         if (!active || mediaId.isNullOrBlank() || loadedRequestKey == requestKey) return@LaunchedEffect
@@ -64,12 +67,14 @@ internal fun rememberAlternativeLyrics(
             }
         }
             .onSuccess {
+                if (MeloXProviderLyricsLoader.cacheGeneration.value != lyricGeneration) return@onSuccess
                 document = it
                 loadedRequestKey = requestKey
             }
             .onFailure { error = it.message ?: "歌词加载失败" }
         loading = false
     }
+    SideEffect { if (active) MeloXProviderLyricsLoader.recordShownDocument(mediaId, document, lyricGeneration) }
     val rendered = remember(document, MeloXSettingsRuntime.lyricPseudoTimingEnabled) {
         if (MeloXSettingsRuntime.lyricPseudoTimingEnabled) document?.withPseudoTiming() else document
     }

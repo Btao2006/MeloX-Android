@@ -1,9 +1,11 @@
 package com.lladlam.melox.core.provider.qqmusic
 
 import android.content.Context
+import com.lladlam.melox.core.music.provider.LinkedPluginLibrary
 import com.lladlam.melox.core.lyrics.withoutPlaceholderLyrics
 
 import com.lladlam.melox.core.lyrics.LyricsDocument
+import com.lladlam.melox.core.lyrics.withoutPlaceholderLyrics
 import com.lladlam.melox.core.music.model.AudioQualityTier
 import com.lladlam.melox.core.music.model.MusicAccountSummary
 import com.lladlam.melox.core.music.model.MusicAlbumDetail
@@ -18,10 +20,14 @@ import com.lladlam.melox.core.music.model.MusicRankingSummary
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.model.PlaybackResolution
+import com.lladlam.melox.core.music.provider.AccountProfileCapability
+import com.lladlam.melox.core.music.provider.ProviderAccountProfile
 import com.lladlam.melox.core.music.provider.AlbumCapability
 import com.lladlam.melox.core.music.provider.ArtistCapability
 import com.lladlam.melox.core.music.provider.CatalogSearchCapability
-import com.lladlam.melox.core.music.provider.FavoriteCapability
+import com.lladlam.melox.core.music.provider.FavoriteStateCapability
+import com.lladlam.melox.core.music.provider.FavoriteToggleCapability
+import com.lladlam.melox.core.music.provider.GuestHomeRequest
 import com.lladlam.melox.core.music.provider.HomeFeedCapability
 import com.lladlam.melox.core.music.provider.LyricsCapability
 import com.lladlam.melox.core.music.provider.LocalAggregationCapability
@@ -29,13 +35,15 @@ import com.lladlam.melox.core.music.provider.MusicCapability
 import com.lladlam.melox.core.music.provider.MusicProvider
 import com.lladlam.melox.core.music.provider.PlaybackCapability
 import com.lladlam.melox.core.music.provider.PlaylistCapability
+import com.lladlam.melox.core.music.provider.PlaylistWriteCapability
+import com.lladlam.melox.core.music.provider.PlaylistRemoveMemberCapability
 import com.lladlam.melox.core.music.provider.RankingCapability
 import com.lladlam.melox.core.music.provider.SearchCapability
 import com.lladlam.melox.core.music.provider.UserLibraryCapability
 import okhttp3.OkHttpClient
 
 class QQMusicProvider(
-    sessionProvider: () -> QQMusicSession = { QQMusicSession("", "", "") },
+    private val sessionProvider: () -> QQMusicSession = { QQMusicSession("", "", "") },
     httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
     saveRefreshedSession: ((QQMusicSession, QQMusicSession) -> Boolean)? = null,
     private val context: Context? = null,
@@ -44,10 +52,14 @@ class QQMusicProvider(
     CatalogSearchCapability,
     LyricsCapability,
     PlaybackCapability,
-    FavoriteCapability,
+    FavoriteStateCapability,
+    FavoriteToggleCapability,
     HomeFeedCapability,
     UserLibraryCapability,
+    AccountProfileCapability,
     PlaylistCapability,
+    PlaylistWriteCapability,
+    PlaylistRemoveMemberCapability,
     RankingCapability,
     AlbumCapability,
     ArtistCapability,
@@ -60,6 +72,8 @@ class QQMusicProvider(
         MusicCapability.Lyrics,
         MusicCapability.Library,
         MusicCapability.Playlists,
+        MusicCapability.PlaylistWrite,
+        MusicCapability.PlaylistRemoveMember,
         MusicCapability.Albums,
         MusicCapability.Artists,
         MusicCapability.Favorites,
@@ -85,7 +99,10 @@ class QQMusicProvider(
         sessionProvider = sessionProvider,
         httpClient = authenticatedClient,
     )
+    private val playlistWrite = LegacyQQPlaylistWrite(context, sessionProvider)
+
     private val favorites = QQMusicFavoriteClient(
+        context = context,
         sessionProvider = sessionProvider,
         httpClient = authenticatedClient,
     )
@@ -102,8 +119,15 @@ class QQMusicProvider(
         httpClient = authenticatedClient,
     )
 
+    private val guestCatalog = com.lladlam.melox.core.music.provider.ReviewedGuestCatalog(
+        context, com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.qq,
+        { sessionProvider().takeIf { it.cookie.isBlank() && it.musicKey.isBlank() } },
+        com.lladlam.melox.core.music.provider.GuestCatalogContract(songWidth = 20, searchWidth = 20, detailWidth = 30,
+            requireRequestedHomeSections = true, strictOperations = setOf("home")), LegacyQQMusicCatalog::legacyTrack,
+    )
+
     override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> =
-        catalog.searchTracks(query, page, pageSize)
+        guestCatalog.songs(query, page, pageSize) ?: catalog.searchTracks(query, page, pageSize)
 
     override suspend fun searchPlaylists(query: String, page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
         LegacyQQMusicCatalog.search(context, MusicCapability.Playlists, page, pageSize,
@@ -170,53 +194,127 @@ class QQMusicProvider(
         quality: AudioQualityTier,
     ): PlaybackResolution = playback.resolve(track, quality)
 
-    override suspend fun setFavorite(track: MusicTrack, favorite: Boolean) {
-        favorites.setFavorite(track, favorite)
+    override suspend fun writablePlaylists(page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
+        playlistWrite.writable(page, pageSize)
+
+    override suspend fun addTrackToPlaylist(track: MusicTrack, playlist: MusicPlaylistSummary) = playlistWrite.append(track, playlist)
+
+    override suspend fun removePlaylistMember(playlist: MusicPlaylistSummary, memberId: String) = playlistWrite.remove(playlist, memberId)
+
+    override suspend fun isFavorite(track: MusicTrack): Boolean = favoriteAt(track, sessionProvider())
+
+    private suspend fun favoriteAt(track: MusicTrack, before: QQMusicSession): Boolean {
+        require(track.id.sourceId.builtIn == source)
+        return playlistWrite.favoriteState(track, before) ?: favorites.isFavorite(track, before)
+    }
+
+    override suspend fun setFavorite(track: MusicTrack, favorite: Boolean) = setFavoriteAt(track, favorite, sessionProvider())
+
+    private suspend fun setFavoriteAt(track: MusicTrack, favorite: Boolean, before: QQMusicSession) {
+        require(track.id.sourceId.builtIn == source)
+        if (!playlistWrite.setFavorite(track, favorite, before)) {
+            check(sessionProvider() == before) { "CANCELLED" }
+            favorites.setFavorite(track, favorite, before)
+        }
+    }
+
+    override suspend fun toggleFavorite(track: MusicTrack): Boolean {
+        val before = sessionProvider()
+        val desired = !favoriteAt(track, before)
+        setFavoriteAt(track, desired, before)
+        check(sessionProvider() == before) { "CANCELLED" }
+        return desired
     }
 
     override suspend fun homeFeed(
         playlistLimit: Int,
         newSongLimit: Int,
         rankingLimit: Int,
-    ): MusicHomeFeed = api.homeFeed(playlistLimit, newSongLimit, rankingLimit)
+    ): MusicHomeFeed = GuestHomeRequest(playlistLimit, newSongLimit, rankingLimit).select(guestCatalog::home) {
+        api.homeFeed(it.playlistLimit, it.newSongLimit, it.rankingLimit)
+    }
 
-    override suspend fun accountSummary(): MusicAccountSummary? = api.accountSummary()
+    override suspend fun accountProfile(): ProviderAccountProfile? = try {
+        accountSummary()?.let { ProviderAccountProfile(it.id, it.displayName, it.avatarUrl) }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+    catch (_: Exception) { null }
+
+    private fun accountAt(expected: QQMusicSession): String? = expected.uin.takeIf { expected.isLoggedIn && sessionProvider() == expected }
+    private fun matchesGrant(expected: QQMusicSession, fields: Map<String, String>) =
+        expected.isLoggedIn && fields["uin"] == expected.uin && fields["qm_keyst"] == expected.musicKey
+
+    override suspend fun accountSummary(): MusicAccountSummary? {
+        val expected = sessionProvider()
+        val linked = LinkedPluginLibrary.account(context, source, { matchesGrant(expected, it) }) { accountAt(expected) }
+        if (linked?.avatarUrl != null) return linked
+        // Historical servers may omit the artwork in the scoped response; keep the native profile fallback.
+        return api.accountSummary(expected)?.let { if (linked == null) it else it.copy(displayName = linked.displayName) }
+    }
 
     override suspend fun userPlaylists(page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
-        api.userPlaylists(page, pageSize)
+        userPlaylistsAt(sessionProvider(), page, pageSize)
+
+    private suspend fun userPlaylistsAt(expected: QQMusicSession, page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
+        qqMusicLibraryRead(expected, sessionProvider,
+            linked = { LinkedPluginLibrary.playlists(context, source, page, pageSize,
+                { matchesGrant(expected, it) }) { accountAt(expected) } },
+            fallback = { api.userPlaylists(page, pageSize, expected) },
+        )
 
     override suspend fun aggregationTracks(page: Int, pageSize: Int): MusicPage<MusicTrack> {
-        val playlists = api.userPlaylists(page = 1, pageSize = 20).items
-        val tracks = playlists.flatMap { playlist ->
-            runCatching { this@QQMusicProvider.playlistDetail(playlist, page = 1, pageSize = pageSize).tracks }
-                .getOrDefault(emptyList())
+        val before = sessionProvider()
+        val collections = userPlaylistsAt(before, page = 1, pageSize = 20).items
+        val tracks = collections.flatMap { playlist ->
+            try { playlistDetailAt(before, playlist, page = 1, pageSize = pageSize).tracks }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) {
+                check(sessionProvider() == before) { "QQ 音乐账号已切换，请刷新" }
+                emptyList()
+            }
         }.distinctBy { it.id.value }
+        check(sessionProvider() == before) { "QQ 音乐账号已切换，请刷新" }
         return MusicPage(tracks, page, pageSize, tracks.size.toLong())
     }
 
-    override suspend fun playlistDetail(
-        playlist: MusicPlaylistSummary,
-        page: Int,
-        pageSize: Int,
-    ): MusicPlaylistDetail = playlists.detail(playlist, page, pageSize)
+    override suspend fun playlistDetail(playlist: MusicPlaylistSummary, page: Int, pageSize: Int): MusicPlaylistDetail =
+        playlistDetailAt(sessionProvider(), playlist, page, pageSize)
+
+    private suspend fun playlistDetailAt(expected: QQMusicSession, playlist: MusicPlaylistSummary,
+        page: Int, pageSize: Int): MusicPlaylistDetail {
+        require(playlist.id.sourceId.builtIn == source)
+        return qqMusicLibraryRead(expected, sessionProvider,
+            linked = { LinkedPluginLibrary.detail(context, playlist, page, pageSize,
+                { matchesGrant(expected, it) }) { accountAt(expected) } },
+            fallback = {
+                val guest = if (expected.cookie.isBlank() && expected.musicKey.isBlank()) {
+                    guestCatalog.playlistDetail(playlist, page, pageSize)
+                } else null
+                check(sessionProvider() == expected) { "QQ 音乐账号已切换，请刷新" }
+                guest ?: playlists.detail(playlist, page, pageSize, expected)
+            },
+        )
+    }
 
     override suspend fun rankingTracks(
         ranking: MusicRankingSummary,
         page: Int,
         pageSize: Int,
-    ): MusicPage<MusicTrack> = rankings.tracks(ranking, page, pageSize)
+    ): MusicPage<MusicTrack> =
+        guestCatalog.rankingTracks(ranking, page, pageSize) ?: rankings.tracks(ranking, page, pageSize)
 
     override suspend fun albumDetail(
         album: MusicAlbumSummary,
         page: Int,
         pageSize: Int,
-    ): MusicAlbumDetail = catalog.albumDetail(album, page, pageSize)
+    ): MusicAlbumDetail =
+        guestCatalog.albumDetail(album, page, pageSize) ?: catalog.albumDetail(album, page, pageSize)
 
     override suspend fun artistDetail(
         artist: MusicArtistSummary,
         page: Int,
         pageSize: Int,
-    ): MusicArtistDetail = catalog.artistDetail(artist, page, pageSize)
+    ): MusicArtistDetail =
+        guestCatalog.artistDetail(artist, page, pageSize) ?: catalog.artistDetail(artist, page, pageSize)
 
     private fun mergeFallbackAnnotations(
         rich: LyricsDocument,

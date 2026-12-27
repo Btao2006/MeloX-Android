@@ -34,7 +34,7 @@ internal object PluginRcOnlineChecks {
         val url = fixtureUrl(wav, "audio/wav")
         val script = "globalThis.meloxPlugin={resolvePlayback:async()=>({type:'playable',format:'wav',url:${JSONObject.quote(url)}})};"
         val registry = MeloXMusicProviders.create(context)
-        PluginRuntime(context, PluginArchiveReader.Package(manifest, script)).use { runtime ->
+        fixtureRuntime(context, PluginArchiveReader.Package(manifest, script)).use { runtime ->
             val provider = PluginMusicProvider(manifest, runtime)
             registry.registerDynamic(provider, enabled = true)
             try {

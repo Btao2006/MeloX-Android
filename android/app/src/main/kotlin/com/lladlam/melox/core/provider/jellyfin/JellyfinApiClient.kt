@@ -2,6 +2,9 @@ package com.lladlam.melox.core.provider.jellyfin
 
 import android.annotation.SuppressLint
 import com.lladlam.melox.core.network.RestrictedHttpClient
+import com.lladlam.melox.core.network.RetryInterceptor
+import com.lladlam.melox.core.network.singleDispatch
+import com.lladlam.melox.core.network.singleUse
 import java.io.IOException
 import java.net.InetAddress
 import java.security.SecureRandom
@@ -71,9 +74,10 @@ class JellyfinApiClient(
             .header("Accept", "application/json")
             .header("X-Emby-Authorization", authorizationHeader())
             .header("X-Emby-Token", session.accessToken)
-            .delete()
+            .header(RetryInterceptor.NO_RETRY_HEADER, "true")
+            .delete("".toRequestBody().singleUse())
             .build()
-        client(session.baseUrl, session.trustUserServer).newCall(request).execute().use { response ->
+        client(session.baseUrl, session.trustUserServer).singleDispatch().newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Jellyfin 请求失败：HTTP ${response.code}")
         }
     }
@@ -93,8 +97,11 @@ class JellyfinApiClient(
             .header("Accept", "application/json")
             .header("X-Emby-Authorization", authorizationHeader())
         session?.let { builder.header("X-Emby-Token", it.accessToken) }
-        body?.let { builder.post(it.toString().toRequestBody(JSON)) }
-        client(serverUrl, session?.trustUserServer ?: trustUserServer).newCall(builder.build()).execute().use { response ->
+        val mutation = body != null && session != null
+        body?.let { builder.post(it.toString().toRequestBody(JSON).let { payload -> if (mutation) payload.singleUse() else payload }) }
+        if (mutation) builder.header(RetryInterceptor.NO_RETRY_HEADER, "true")
+        val client = client(serverUrl, session?.trustUserServer ?: trustUserServer)
+        (if (mutation) client.singleDispatch() else client).newCall(builder.build()).execute().use { response ->
             val text = response.body.string()
             if (!response.isSuccessful) throw IOException("Jellyfin 请求失败：HTTP ${response.code}")
             return if (text.isBlank()) JSONObject() else JSONObject(text)

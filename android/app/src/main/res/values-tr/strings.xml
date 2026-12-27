@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_quality_unknown">Ses kalitesi bilinmiyor</string>
+    <string name="mv_cover_title">Bilibili video kapağı (deneysel)</string>
+    <string name="mv_cover_note">Tarifesiz Wi-Fi ile eşleştirme için şarkı ve sanatçı adı Bilibili’ye gönderilir. Kapakta şarkı çalar. Videoyu kendi sesiyle izlemek için MV’ye dokunun.</string>
+    <string name="mv_unavailable">Video kullanılamıyor. Şarkıya dönüldü.</string>
+</resources>

@@ -43,6 +43,14 @@ fun MeloXLiquidSlider(
     val externalValue = quantizeMeloXSliderValue(value, valueRange, stepSize)
     var transientValue by remember { mutableFloatStateOf(externalValue) }
     var interacting by remember { mutableStateOf(false) }
+    // Mirror of the last externalValue this effect has seen. `externalValue` lags a
+    // committed drag by one recomposition, so when `interacting` flips false the
+    // effect re-runs while `externalValue` still holds the STALE pre-drag value —
+    // blindly copying it snapped the thumb back to the old value (the "release
+    // rewinds" bug). Only a genuine CHANGE in externalValue (real outside edit,
+    // e.g. reset, or the post-drag recomposition echoing our own commit) may
+    // overwrite transientValue; an unchanged echo is ignored.
+    var lastSeenExternal by remember { mutableFloatStateOf(externalValue) }
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestOnTransientValueChange by rememberUpdatedState(onTransientValueChange)
     val latestOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
@@ -51,14 +59,20 @@ fun MeloXLiquidSlider(
     } else 0
 
     LaunchedEffect(externalValue, interacting) {
-        if (!interacting) transientValue = externalValue
+        if (!interacting && externalValue != lastSeenExternal) {
+            transientValue = externalValue
+        }
+        lastSeenExternal = externalValue
     }
 
     fun finish() {
         val settled = quantizeMeloXSliderValue(transientValue, valueRange, stepSize)
         transientValue = settled
+        // 无条件提交 settled：live 滑块拖动中已把 raw 值写进 prefs，若这里
+        // 条件跳过（settled == externalValue），value state 不会更新而 prefs
+        // 残留 raw 值，导致「无法锁定自动/松手跳回」。总是提交才能覆盖残留。
+        latestOnValueChange(settled)
         interacting = false
-        if (settled != externalValue) latestOnValueChange(settled)
         latestOnValueChangeFinished()
     }
 
@@ -75,7 +89,7 @@ fun MeloXLiquidSlider(
     }
     // ⚠ 走门控入口，不要直接读 `LocalMeloXBackdrop.current`（见 `MeloXGlassSafety.kt` 说明）。
     val backdrop = meloXGlassBackdrop()
-    if (backdrop == null || MeloXSettingsRuntime.frostedGlassEnabled) {
+    if (backdrop == null || meloXChromeFrosted()) {
         Slider(
             value = transientValue,
             onValueChange = {

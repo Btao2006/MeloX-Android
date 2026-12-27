@@ -1,17 +1,25 @@
 package com.lladlam.melox.core.music.model
 
+/** Host-owned catalog policy; neither a permission nor a preference a plugin can advertise.
+ * Search aggregation and existing-record matching have deliberately distinct historical weights. */
+internal data class CatalogSourcePolicy(val aggregationBonus: Int = 0, val recordingMatchBonus: Int = 0,
+    val visibleInPicker: Boolean = true)
+internal val SourceId.catalogPolicy: CatalogSourcePolicy get() = builtIn?.catalogPolicy ?: neutralCatalogPolicy
+private val neutralCatalogPolicy = CatalogSourcePolicy()
+
 /** Music service that owns a resource. IDs are only unique together with [MusicSource]. */
 enum class MusicSource(
     val storageValue: String,
     val displayName: String,
+    internal val catalogPolicy: CatalogSourcePolicy = CatalogSourcePolicy(),
 ) {
-    Netease("netease", "网易云音乐"),
-    QQMusic("qq_music", "QQ音乐"),
-    Kugou("kugou", "酷狗音乐"),
-    KugouLite("kugou_lite", "酷狗概念版"),
-    Kuwo("kuwo", "酷我音乐"),
-    AppleMusic("apple_music", "Apple Music"),
-    Bilibili("bilibili", "Bilibili"),
+    Netease("netease", "网易云音乐", CatalogSourcePolicy(1, 3)),
+    QQMusic("qq_music", "QQ音乐", CatalogSourcePolicy(2, 5)),
+    Kugou("kugou", "酷狗音乐", CatalogSourcePolicy(1, 2)),
+    KugouLite("kugou_lite", "酷狗概念版", CatalogSourcePolicy(1, 2)),
+    Kuwo("kuwo", "酷我音乐", CatalogSourcePolicy(1, 2)),
+    AppleMusic("apple_music", "Apple Music", CatalogSourcePolicy(3, 4, visibleInPicker = false)),
+    Bilibili("bilibili", "Bilibili", CatalogSourcePolicy(0, 1)),
     Spotify("spotify", "Spotify"),
     YouTubeMusic("youtube_music", "YouTube Music"),
     Jellyfin("jellyfin", "Jellyfin"),
@@ -97,6 +105,10 @@ enum class TrackAvailability {
  * They intentionally never leak into Compose or Media3 APIs.
  */
 sealed interface ProviderTrackMetadata {
+    /** Existing native recording evidence only. Some imported records retain this metadata
+     * under another source ID. A generic catalog ISRC is not equivalent legacy evidence. */
+    val legacyRecordingMatchKey: String? get() = null
+
     data object Empty : ProviderTrackMetadata
 
     data class Netease(
@@ -130,12 +142,22 @@ sealed interface ProviderTrackMetadata {
         val cid: Long,
         val aid: Long? = null,
         val page: Int = 1,
+        /**
+         * 搜索结果里平台标注的 tag（`音乐现场,LIVE,日语现场`）。
+         *
+         * 2026-12-17：本地 B站匹配算法合进上游跨平台链后，上游的现场版判据也靠它工作 ——
+         * 标题一字不差、时长只差 5.7% 的现场版只有 tag 说得清。加在末尾并给默认值，
+         * 不影响已有的 bvid/cid/aid/page 构造点。
+         */
+        val tag: String = "",
     ) : ProviderTrackMetadata
 
     data class Spotify(
         val trackId: String,
         val isrc: String? = null,
-    ) : ProviderTrackMetadata
+    ) : ProviderTrackMetadata {
+        override val legacyRecordingMatchKey: String? get() = isrc?.uppercase()
+    }
 
     /**
      * [setVideoId] is the playlist membership token YouTube requires to remove or
@@ -185,6 +207,15 @@ data class MusicPlaylistSummary(
     val trackCount: Int? = null,
     val playCount: Long? = null,
     val isEditable: Boolean? = null,
+    val creatorId: String? = null,
+    val collectionType: Int? = null,
+    val isSubscribed: Boolean? = null,
+    /** Host-only account scope for rows returned by a reviewed private library. Not part of a plugin resource ID. */
+    val privateLibraryScope: String? = null,
+    /** A verified global collection reference; it is not a device-local writable list ID. */
+    val privateCollectionId: String? = null,
+    /** A host-issued grant to use this exact row in the current writable-playlist picker. */
+    val playlistWriteScope: String? = null,
 )
 
 data class MusicPlaylistDetail(
@@ -195,6 +226,8 @@ data class MusicPlaylistDetail(
     val hasMore: Boolean? = null,
     /** Optional source-local member IDs in the same order as tracks. */
     val memberIds: List<String>? = null,
+    /** Positional pages from a provider that does not issue member IDs. */
+    val preservesRepeatedTracks: Boolean = false,
 )
 
 /** A ranking is intentionally not modelled as a playlist: some services expose different semantics. */
@@ -264,11 +297,18 @@ sealed interface PlaybackResolution {
         val expiresAtEpochMs: Long? = null,
         /** Opaque host credential reference; never a token. */
         val credentialReference: String? = null,
+        /** Host-only authorization bound to this result, never serialized to a plugin. */
+        internal val nativeMediaCurrent: (() -> Boolean)? = null,
+        /** Exact host-created file for a reviewed Spotify resolution; scripts cannot supply it. */
+        internal val nativeSpotifyFile: java.io.File? = null,
     ) : PlaybackResolution
 
     data class Preview(
         val url: String,
         val durationMs: Long? = null,
+        /** 与 [Playable.requestHeaders] 同理：试听直链也可能需要覆盖全局 Referer/UA。 */
+        val requestHeaders: Map<String, String> = emptyMap(),
+        internal val nativeMediaCurrent: (() -> Boolean)? = null,
     ) : PlaybackResolution
 
     data object LoginRequired : PlaybackResolution

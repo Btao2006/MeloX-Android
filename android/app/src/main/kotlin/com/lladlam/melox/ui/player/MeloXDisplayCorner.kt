@@ -88,10 +88,10 @@ private fun meloXDisplayCornerRadiusPxS(view: View): Float? {
  */
 private fun frameworkCornerRadiusPx(): Pair<Float, String>? {
     val res = Resources.getSystem()
-    // 与源 1 同一道物理边界：dimen / 数组也可能被 OEM 配错 —— 多显示器机型
-    // （`config_roundedCornerRadiusArray` 非空）取最大项时，外接副屏 / 电视的大圆角
-    // 会盖过内屏；个别 RRO 也会把别的量填进 dimen。超边界的候选直接丢弃，
-    // 全部越界则返回 null 落硬编码兜底。
+    // ★ 与源 1 同一道物理边界：dimen / 数组也可能被 OEM 配错 —— 多显示器机型
+    //   （`config_roundedCornerRadiusArray` 非空）取下最大项时，外接副屏 / 电视的大圆角
+    //   会盖过内屏；个别 RRO 也会把别的量填进 dimen。旧实现**无条件采用**，圆角就会
+    //   大得离谱。现在超边界的候选直接丢弃；全部越界则返回 null 落硬编码兜底。
     val dm = res.displayMetrics
     val maxValidPx = minOf(dm.widthPixels, dm.heightPixels).toFloat() * 0.5f
     var bestPx = 0
@@ -143,7 +143,7 @@ internal data class MeloXDisplayCornerInfo(
  *   这里最多试 [MELOX_CORNER_POLL_ATTEMPTS] 次（每次间隔 [MELOX_CORNER_POLL_DELAY_MS]），
  *   任一来源拿到**落在物理合理区间**的值才采用；超时/不合理则用
  *   [MeloXPlayerRecedeCompatFallbackDp]（46dp，与 iQOO 15 的系统真值等值）。
- *   **平板 / 车机档（[MeloXDeviceProfile]）不走这套手机比例判据**，
+ *   **平板档（[MeloXDeviceProfile.Tablet] / [MeloXDeviceProfile.CarHeadUnit]）不走这套手机比例判据**，
  *   直接采用 [MeloXTabletDisplayCornerDp]，理由见该常量。
  *
  * ⚠ 合理性判据只做**物理边界**（0 < r ≤ 屏幕短边一半）。旧实现用「屏宽 8%~20%」的手机专属
@@ -160,9 +160,10 @@ internal fun rememberMeloXDisplayCornerInfo(): MeloXDisplayCornerInfo {
     val configuration = LocalConfiguration.current
     val window = rememberMeloXWindowInfo()
     // 平板档（双栏大屏）不吃手机那套比例判据，见 [MeloXTabletDisplayCornerDp]。
-    // 判据用**设备档**而不是 `supportsPlayerTwoPane`：后者含 `splitScreenEnabled`
-    // （用户开关），关掉分屏时同一台平板的圆角会从 18dp 突跳回手机兜底 46dp。
-    // 屏幕圆角是物理属性，只该由屏幕尺寸 + ROM 信号决定。
+    // ⚠ 2026-11-07 加固：判据从 `supportsPlayerTwoPane` 换成**设备档**。前者混进了
+    //   `MeloXSettingsRuntime.splitScreenEnabled`（用户开关），关掉分屏就变 false ⇒
+    //   平板/车机的圆角会从 18dp 突跳回手机兜底 46dp。屏幕圆角是**物理属性**，
+    //   不该被一个「要不要左右分栏」的业务开关改写；设备档只由屏幕尺寸 + ROM 信号决定。
     val tablet = window.deviceProfile != MeloXDeviceProfile.Phone
     val fallbackPx = with(density) { MeloXPlayerRecedeCompatFallbackDp.dp.toPx() }
     val tabletPx = with(density) { MeloXTabletDisplayCornerDp.dp.toPx() }
@@ -214,7 +215,7 @@ internal fun rememberMeloXDisplayCornerInfo(): MeloXDisplayCornerInfo {
                 // 合法值 ⇒ 直接采用。
                 // ⚠ 这里**不要**再用 `configuration.screenWidthDp / screenHeightDp` 复算：
                 //   分屏 / 自由窗口 / 桌面模式下 configuration 是**窗口**尺寸而非屏幕尺寸，
-                //   窗口一矮就会把合法真值误杀成兜底（两套口径不一致的根因）。
+                //   窗口一矮就会把合法真值误杀成 46dp 兜底（旧实现两套口径不一致的根因）。
                 // ★ 粘性闸：已拿到真值（source ≠ "fallback"）**绝不覆盖** —— 转屏复轮询时
                 //   `WindowInsets` 可能瞬时回报偏大值，绝不能拿它覆盖已稳定的真值（否则圆角
                 //   「突然变大再恢复」）。仅当仍处兜底占位时才写入（首启 / 转屏补轮询的恢复路径）。
@@ -249,8 +250,11 @@ internal const val MeloXPlayerRecedeCompatFallbackDp = 46f
  *   （2026-10-16 注：比例判据已拆，但平板档**采用值**仍保持本常量 —— 那是刻意的设计决策，
  *   见上；运行时真值会经 HUD 的 `runtime=`/`src=` 显示，不影响采用值。）
  *
- * ⚠ 只挂在 [com.lladlam.melox.ui.layout.MeloXWindowInfo.supportsPlayerTwoPane]
- *   （宽 ≥ 840dp 且高 ≥ 600dp）上 —— 平板**竖屏**仍是手机档，符合「竖屏不改」。
+ * ⚠ 判据是**设备档**（`deviceProfile != Phone`，见 [rememberMeloXDisplayCornerInfo]），
+ *   不是 `supportsPlayerTwoPane`：后者含「用户开没开分屏」这个业务开关，会让同一台平板
+ *   的圆角随开关在 18dp / 46dp 之间跳；屏幕圆角是物理属性，只该由尺寸 + ROM 信号决定。
+ *   竖屏平板 = Tablet 档 ⇒ 仍是 18dp（与旧行为一致，旧 getter 在竖屏平板同样返回 true）；
+ *   手机任何方向都是 Phone 档 ⇒ 46dp 兜底/真值逻辑不变。
  *
  * ⚠ 与手机档同一条约定：这个值被**播放页下沉背板 / 播放器外壳峰值 / 页面转场裁剪**三处
  *   共用（同一屏里两个圆角差一点点就肉眼对不上），改这里 = 三处同时改。

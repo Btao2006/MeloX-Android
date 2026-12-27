@@ -8,6 +8,17 @@ import org.junit.Test
 
 class MeloXFontPolicyTest {
     @Test
+    fun chineseFontActionsNameTheActualDownload() {
+        for (locale in listOf("zh-rCN", "zh-rTW")) {
+            val xml = File("i18n/values-$locale/strings.xml").readLines()
+            for (key in listOf("off", "download", "downloading", "installed", "remove")) {
+                val label = xml.single { it.contains("name=\"settings_general_system_font_$key\"") }
+                assertTrue(label, "PingFangSC" in label && "MiSans" !in label)
+            }
+        }
+    }
+
+    @Test
     fun defaultScopeUsesTheSystemFontEverywhere() {
         assertEquals(MeloXFontPolicy.SCOPE_SYSTEM, MeloXFontPolicy.DEFAULT_SCOPE)
         assertTrue(MeloXFontPolicy.usesSystemUiFont(MeloXFontPolicy.DEFAULT_SCOPE))
@@ -54,10 +65,11 @@ class MeloXFontPolicyTest {
     }
 
     @Test
-    fun sourceAndDownloadSizeArePinnedToTheSelectedRepositoryCommit() {
+    fun mdlIsPreferredAndUpstreamFallbackKeepsThePinnedCommit() {
+        assertEquals("https://mdl.lladlam.top/font/", MeloXPingFangFont.SourceUrl)
         assertEquals(
             "https://raw.githubusercontent.com/refinec/PingFangSC/ec0d24064c7573bea6416b00d719d4ba5342a452/ttf/",
-            MeloXPingFangFont.SourceUrl,
+            MeloXPingFangFont.UpstreamSourceUrl,
         )
         assertEquals(32_789_332L, MeloXPingFangFont.DownloadBytes)
     }

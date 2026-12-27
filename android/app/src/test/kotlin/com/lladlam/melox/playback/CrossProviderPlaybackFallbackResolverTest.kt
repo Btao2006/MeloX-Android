@@ -38,6 +38,15 @@ class CrossProviderPlaybackFallbackResolverTest {
     }
 
     @Test
+    fun cannotRetrySpotifyEvenWhenAnEligibleProviderReturnsItsTrack() {
+        val mislabeled = track(MusicSource.Spotify)
+        val eligible = FakeProvider(MusicSource.QQMusic, listOf(mislabeled), playable = true)
+
+        assertNull(resolver(eligible).resolve(request()))
+        assertEquals(1, eligible.searchCount)
+    }
+
+    @Test
     fun doesNotUsePreviewOrWrongArtist() {
         val resolver = resolver(
             FakeProvider(MusicSource.QQMusic, listOf(track(MusicSource.QQMusic)), playable = false),

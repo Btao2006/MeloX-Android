@@ -37,9 +37,10 @@ object MeloXNetworkQualityPolicy {
 
     /** Effective playback tier; falls back to the user's explicit choice when disabled or offline. */
     fun effectiveQuality(context: Context): MusicQuality {
+        if (!isEnabled(context)) return MusicQualityPreferences.read(context)
         return resolveEffectiveQuality(
-            enabled = isEnabled(context),
-            cellular = isCellular(context),
+            enabled = true,
+            cellular = runCatching { isCellular(context) }.getOrNull(),
             wifi = wifiQuality(context),
             mobile = mobileQuality(context),
             fallback = MusicQualityPreferences.read(context),

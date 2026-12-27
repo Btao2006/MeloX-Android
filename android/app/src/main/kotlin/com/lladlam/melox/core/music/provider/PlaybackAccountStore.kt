@@ -1,13 +1,6 @@
 package com.lladlam.melox.core.music.provider
 
 import android.content.Context
-import com.lladlam.melox.core.account.NeteaseSessionStore
-import com.lladlam.melox.core.provider.kugou.KugouSession
-import com.lladlam.melox.core.provider.kugou.KugouSessionStore
-import com.lladlam.melox.core.provider.kuwo.KuwoProviderRegistration
-import com.lladlam.melox.core.provider.qqmusic.QQMusicSession
-import com.lladlam.melox.core.provider.qqmusic.QQMusicSessionStore
-
 object PlaybackAccountStore {
     private const val PreferencesName = "melox_playback_account"
     private const val Enabled = "enabled"
@@ -21,24 +14,7 @@ object PlaybackAccountStore {
         if (!enabled) clear(context)
     }
 
-    fun neteaseCookie(context: Context): String = selectPlaybackSession(
-        isEnabled(context), NeteaseSessionStore.readPlaybackCookie(context), NeteaseSessionStore.readCookie(context), NeteaseSessionStore::containsMusicU,
-    )
-
-    fun qqSession(context: Context): QQMusicSession = selectPlaybackSession(
-        isEnabled(context), QQMusicSessionStore.read(context, playback = true), QQMusicSessionStore.read(context), QQMusicSession::isLoggedIn,
-    )
-
-    fun kugouSession(context: Context): KugouSession = selectPlaybackSession(
-        isEnabled(context), KugouSessionStore.read(context, playback = true), KugouSessionStore.read(context), KugouSession::isLoggedIn,
-    )
-
-    fun clear(context: Context) {
-        NeteaseSessionStore.clearPlayback(context)
-        QQMusicSessionStore.clear(context, clearWebCookies = false, playback = true)
-        KugouSessionStore.clearLogin(context, playback = true)
-        KuwoProviderRegistration.clearPlaybackAccount(context)
-    }
+    fun clear(context: Context) = legacyProviderCatalog.clearPlaybackAccounts(context)
 }
 
 internal fun <T> selectPlaybackSession(enabled: Boolean, playback: T, main: T, isValid: (T) -> Boolean): T =

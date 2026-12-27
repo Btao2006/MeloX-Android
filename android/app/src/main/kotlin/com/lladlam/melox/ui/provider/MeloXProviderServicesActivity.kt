@@ -9,10 +9,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import com.lladlam.melox.core.account.rememberNeteaseSessionStore
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.music.model.MusicSource
@@ -54,11 +53,11 @@ internal fun ProviderServicesPage(
     session: NeteaseSessionStore = rememberNeteaseSessionStore(),
 ) {
     val context = LocalContext.current
-    var currentSource by remember { mutableStateOf(MusicProviderSelectionStore.selectedSource(context)) }
+    val selectionRevision by MusicProviderSelectionStore.changes.collectAsState()
+    val currentSource = remember(context, selectionRevision) { MusicProviderSelectionStore.selectedSource(context) }
     ProviderServicesScreen(
         currentSource = currentSource,
         onSourceSelected = { source ->
-            currentSource = source
             MusicProviderSelectionStore.setSelectedSource(context, source)
             onSourceSelected(source)
         },

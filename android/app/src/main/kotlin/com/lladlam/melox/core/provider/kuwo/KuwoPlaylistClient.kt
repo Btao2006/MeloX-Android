@@ -19,12 +19,13 @@ class KuwoPlaylistClient(
     private val sessionProvider: () -> KuwoSession,
     httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
 ) {
-    private val requests = KuwoRequestClient(httpClient)
+    private val requests = KuwoRequestClient(httpClient.newBuilder()
+        .followRedirects(false).followSslRedirects(false).build())
 
-    fun userPlaylists(page: Int = 1, pageSize: Int = 30): MusicPage<MusicPlaylistSummary> {
-        val session = requireSession()
+    fun userPlaylists(page: Int = 1, pageSize: Int = 30, session: KuwoSession = sessionProvider()): MusicPage<MusicPlaylistSummary> {
+        checkSession(session)
         val response = requests.get(
-            baseUrl = "http://nplserver.kuwo.cn",
+            baseUrl = "https://nplserver.kuwo.cn",
             path = "/pl.svc",
             params = authParams(session) + mapOf(
                 "op" to "getlistbyuid",
@@ -42,17 +43,19 @@ class KuwoPlaylistClient(
         }
         val safePage = page.coerceAtLeast(1)
         val safeSize = pageSize.coerceIn(1, 100)
-        val start = (safePage - 1) * safeSize
+        val start = ((safePage - 1L) * safeSize).coerceAtMost(all.size.toLong()).toInt()
+        checkSession(session)
         return MusicPage(all.drop(start).take(safeSize), safePage, safeSize, all.size.toLong())
     }
 
-    fun detail(playlist: MusicPlaylistSummary, page: Int = 1, pageSize: Int = 100): MusicPlaylistDetail {
+    fun detail(playlist: MusicPlaylistSummary, page: Int = 1, pageSize: Int = 100,
+        session: KuwoSession = sessionProvider()): MusicPlaylistDetail {
         require(playlist.id.source == MusicSource.Kuwo)
-        val session = requireSession()
+        checkSession(session)
         val safePage = page.coerceAtLeast(1)
         val safeSize = pageSize.coerceIn(1, 200)
         val response = requests.get(
-            baseUrl = "http://mobilist.kuwo.cn",
+            baseUrl = "https://mobilist.kuwo.cn",
             path = "/list.s",
             params = authParams(session) + mapOf(
                 "user" to session.userId,
@@ -76,11 +79,16 @@ class KuwoPlaylistClient(
         }
         val total = firstLong(response, "total", "totalnum", "songnum", "total_song_num")
             .takeIf { it >= 0 } ?: playlist.trackCount?.toLong()
-        return MusicPlaylistDetail(playlist, tracks, total)
+        checkSession(session)
+        return MusicPlaylistDetail(playlist, tracks, total,
+            hasMore = total?.let { (safePage - 1L) * safeSize + songs.length() < it } ?: (songs.length() == safeSize),
+            preservesRepeatedTracks = true)
     }
 
-    private fun requireSession(): KuwoSession = sessionProvider().takeIf(KuwoSession::isLoggedIn)
-        ?: throw IOException("请先登录酷我音乐")
+    private fun checkSession(expected: KuwoSession) {
+        check(sessionProvider() == expected) { "酷我账号已切换，请刷新" }
+        if (!expected.isLoggedIn) throw IOException("请先登录酷我音乐")
+    }
 
     private fun authParams(session: KuwoSession): Map<String, String> = mapOf(
         "uid" to session.userId,

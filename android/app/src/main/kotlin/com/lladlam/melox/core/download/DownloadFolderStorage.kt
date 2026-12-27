@@ -31,11 +31,13 @@ internal object DownloadFolderStorage {
                     while (true) {
                         active()
                         val count = input.read(buffer)
+                        active()
                         if (count < 0) break
                         out.write(buffer, 0, count)
                     }
                 }
             }
+            active()
             return uri
         } catch (error: Throwable) {
             runCatching { DocumentsContract.deleteDocument(resolver, uri) }
@@ -51,5 +53,8 @@ internal object DownloadFolderStorage {
         context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length.takeIf { size -> size >= 0 } }
     }.getOrNull()
 
-    fun delete(context: Context, uri: Uri) { runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) } }
+    fun deleteConfirmed(context: Context, uri: Uri): Boolean = uri.scheme == "content" &&
+        runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false)
+
+    fun delete(context: Context, uri: Uri) { deleteConfirmed(context, uri) }
 }

@@ -1,7 +1,9 @@
 package com.lladlam.melox.core.library
 
+import com.lladlam.melox.core.music.provider.RecommendationMode
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.model.SearchSong
+import com.lladlam.melox.core.network.NeteaseRequestException
 import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -20,6 +22,7 @@ import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -36,6 +39,8 @@ internal const val SONG_DETAIL_PAGE_SIZE = 100
 /** 服务端单次 song/detail 响应的歌曲数上限；用于区分截断与歌曲本身已失效。 */
 internal const val SONG_DETAIL_RESPONSE_CAP = 100
 
+internal class NeteaseLibraryRequestException(val code: Int, message: String) : IOException(message)
+
 /**
  * 响应填满服务端上限却仍少于请求数时，多余 id 是被截断而非歌曲不存在。
  * 小于上限的缺歌响应不重试，避免已删除歌曲造成无意义的递归请求。
@@ -51,11 +56,8 @@ internal fun isTruncatedSongDetailResponse(
  * 再补上 `song/like/get` 独有的 id（歌单 trackIds 被服务端截断时兜底）。
  * 两侧都按首次出现去重。
  */
-internal fun mergeLikedSongIds(likeIds: List<Long>, playlistIds: List<Long>): List<Long> {
-    if (playlistIds.isEmpty()) return likeIds
-    val known = playlistIds.toHashSet()
-    return playlistIds + likeIds.filterNot { it in known }
-}
+internal fun mergeLikedSongIds(likeIds: List<Long>, playlistIds: List<Long>): List<Long> =
+    (playlistIds + likeIds).distinct()
 
 /**
  * 收藏列表是否需要回读「我喜欢的音乐」歌单本体。
@@ -90,19 +92,32 @@ private const val LIKED_IDS_MAX_PAGES = 200
 class NeteaseLibraryClient(
     private val cookieProvider: () -> String,
     private val httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+    context: android.content.Context? = null,
 ) {
-    private val syntheticDeviceId: String = randomHex(26).uppercase()
+    private val migration = com.lladlam.melox.core.provider.netease.LegacyNeteaseCommunity(context, cookieProvider)
+    // 设备身份由进程级单例提供（2026-11-30）：修复前每个实例各自随机、每次启动换新。
+    private val deviceId: String get() = com.lladlam.melox.core.network.NeteaseDeviceIdentity.deviceId
     private val authenticatedWeapi = com.lladlam.melox.core.network.NeteaseAuthenticatedWeapi(cookieProvider, httpClient)
 
-    suspend fun snapshot(userId: Long): NeteaseLibrarySnapshot = withContext(Dispatchers.IO) {
+    suspend fun snapshot(
+        userId: Long,
+        cachedRecentSongs: List<SearchSong> = emptyList(),
+    ): NeteaseLibrarySnapshot = withContext(Dispatchers.IO) {
         ensureLoggedIn()
-        val allPlaylists = userPlaylistsBlocking(userId)
+        val snapshotCookie = cookieProvider()
+        val allPlaylists = migration.playlists(userId) ?: userPlaylistsBlocking(userId)
         // 「我喜欢的音乐」是 specialType == 5 的系统歌单。靠列表顺序取 firstOrNull() 是
         // 隐患：顺序一变就取错歌单，reconcileLikedSongs 的 trackCount 判据随之全错。
         val likedPlaylist = allPlaylists.firstOrNull { it.specialType == 5 }
         val likedPlaylistId = likedPlaylist?.id ?: allPlaylists.firstOrNull()?.id
         val playlists = allPlaylists
-        var likedIds = likedSongIdsBlocking(userId)
+        val outbox = com.lladlam.melox.core.network.NeteaseFavoriteOutbox
+        val journal = outbox.journal
+        val owner = outbox.owner(snapshotCookie)
+        val awaiting = if (owner == null || likedPlaylist?.creatorUserId != userId) emptyList() else
+            runCatching { journal?.select(owner, true).orEmpty() }.getOrDefault(emptyList())
+        val serverLikes = migration.favorites(userId) ?: likedSongIdsBlocking(userId)
+        var likedIds = serverLikes
         var likedById = songDetailsPaged(likedIds).associateBy(SearchSong::id)
         // ⚠ 「我喜欢的音乐」的顺序**以歌单自己的 trackIds 为准**（与官方客户端一致）。
         //   `song/like/get` 返回的是点赞时间序，和歌单里的顺序并不是一回事：只读 like/get
@@ -132,7 +147,20 @@ class NeteaseLibraryClient(
             throw IOException("liked song details unavailable")
         }
         val liked = likedIds.mapNotNull(likedById::get)
-        val recent = recentSongsBlocking(100)
+        // History is optional. Keep the previous list only on failure, never on a valid empty response.
+        val recent = try {
+            migration.recent(100) ?: recentSongsBlocking(100)
+        } catch (_: IOException) {
+            cachedRecentSongs
+        } catch (_: JSONException) {
+            cachedRecentSongs
+        }
+        check(cookieProvider() == snapshotCookie) { "账号已更换，请刷新音乐库" }
+        // Never infer a successful unlike from an empty or incomplete collection, or from merged cache IDs.
+        if (awaiting.isNotEmpty() && serverLikes.isNotEmpty()) {
+            val candidates = if (likedPlaylist?.trackCount == serverLikes.size) awaiting else awaiting.filter { it.liked }
+            runCatching { journal?.reconcile(candidates, serverLikes.toHashSet()) }
+        }
         NeteaseLibrarySnapshot(playlists = playlists, likedSongs = liked, recentSongs = recent, likedPlaylistId = likedPlaylistId)
     }
 
@@ -296,6 +324,7 @@ class NeteaseLibraryClient(
     suspend fun explorePlaylists(category: String, limit: Int = 50): List<NeteasePlaylistSummary> =
         withContext(Dispatchers.IO) {
             val authenticated = NeteaseSessionStore.containsMusicU(cookieProvider())
+            if (category == "排行榜") migration.rankings()?.let { return@withContext it }
             val response = when (category) {
                 "推荐歌单" -> eapi(
                     "/api/personalized/playlist",
@@ -325,6 +354,7 @@ class NeteaseLibraryClient(
 
     suspend fun intelligenceModeSongs(seedSongId: Long, playlistId: Long): List<SearchSong> = withContext(Dispatchers.IO) {
         ensureLoggedIn()
+        migration.songs(RecommendationMode.Heart, seed = seedSongId, playlist = playlistId)?.let { return@withContext it }
         val response = eapi(
             uri = "/api/playmode/intelligence/list",
             data = JSONObject().put("songId", seedSongId).put("type", "fromPlayOne")
@@ -359,18 +389,19 @@ class NeteaseLibraryClient(
             .userId
         // 「我喜欢的音乐」是 specialType == 5 的系统歌单。靠列表顺序取 firstOrNull() 不稳：
         // 顺序一旦变化就取错歌单，和 snapshot() 里修复的是同一类问题。
-        val userPlaylists = userPlaylistsBlocking(userId)
+        val userPlaylists = migration.playlists(userId) ?: userPlaylistsBlocking(userId)
         val likedPlaylistId = userPlaylists.firstOrNull { it.specialType == 5 }?.id
             ?: userPlaylists.firstOrNull()?.id
             ?: throw IOException("没有找到「我喜欢的音乐」歌单，无法启动心动模式")
         val seed = seedSongId?.takeIf { it > 0L }
-            ?: likedSongIdsBlocking(userId).randomOrNull()
+            ?: (migration.favorites(userId) ?: likedSongIdsBlocking(userId)).randomOrNull()
             ?: throw IOException("收藏歌曲为空，无法启动心动模式")
         intelligenceModeSongs(seed, likedPlaylistId)
     }
 
     suspend fun dailyRecommendedSongs(): List<SearchSong> = withContext(Dispatchers.IO) {
         ensureLoggedIn()
+        migration.songs(RecommendationMode.Daily)?.let { return@withContext it }
         val response = eapi(
             "/api/v3/discovery/recommend/songs",
             JSONObject().put("offset", 0).put("total", true).put("limit", 100),
@@ -385,6 +416,7 @@ class NeteaseLibraryClient(
 
     suspend fun personalFm(explore: Boolean = true, limit: Int = 30): List<SearchSong> = withContext(Dispatchers.IO) {
         ensureLoggedIn()
+        migration.songs(if (explore) RecommendationMode.Explore else RecommendationMode.Familiar, limit.coerceIn(1, 50))?.let { return@withContext it }
         val response = eapi(
             "/api/v1/radio/get",
             JSONObject().put("mode", if (explore) "EXPLORE" else "FAMILIAR").put("limit", limit.coerceIn(1, 50)),
@@ -473,23 +505,28 @@ class NeteaseLibraryClient(
             // 否则同一个游标会被反复请求（死循环 + 白白吃风控额度）。
             val hasMore = response.optInt("hasMore", -1) == 1 || response.optBoolean("hasMore", false)
             val next = response.optString("checkPoint").takeIf(String::isNotBlank)
-            if (!hasMore || next == null || next == checkPoint || page >= LIKED_IDS_MAX_PAGES) break
+            if (!hasMore) break
+            if (next == null || next == checkPoint || page >= LIKED_IDS_MAX_PAGES) throw IOException("网易云收藏分页不完整")
             checkPoint = next
         }
         return ids.toList()
     }
 
-    fun recentSongsBlocking(limit: Int = 100): List<SearchSong> {
-        ensureLoggedIn()
-        val path = "/api/play-record/song/list"
-        val data = JSONObject().put("limit", limit)
-        val response = try {
+    // Some accounts receive HTTP 200 with a 404 payload from the web route.
+    // Only retry these read-only requests, and never retry an authentication error.
+    private fun authenticatedLibraryRead(path: String, data: JSONObject): JSONObject =
+        try {
             authenticatedWeapi.post(path, data)
         } catch (error: IOException) {
-            if (!error.message.orEmpty().contains("空响应")) throw error
+            if ((error as? NeteaseRequestException)?.code != 404 && !error.message.orEmpty().contains("空响应")) throw error
             eapi(path, data, true)
         }
-        val list = response.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
+
+    fun recentSongsBlocking(limit: Int = 100): List<SearchSong> {
+        ensureLoggedIn()
+        val response = authenticatedLibraryRead("/api/play-record/song/list", JSONObject().put("limit", limit))
+        val list = response.optJSONObject("data")?.optJSONArray("list")
+            ?: throw IOException("网易云没有返回最近播放列表")
         return buildList {
             for (index in 0 until list.length()) {
                 val songObject = list.optJSONObject(index)?.optJSONObject("data") ?: continue
@@ -599,12 +636,7 @@ class NeteaseLibraryClient(
         val path = "/api/v3/song/detail"
         val data = JSONObject().put("c", descriptors.toString())
         val authenticated = NeteaseSessionStore.containsMusicU(cookieProvider())
-        val response = if (authenticated) try {
-            authenticatedWeapi.post(path, data)
-        } catch (error: IOException) {
-            if (!error.message.orEmpty().contains("空响应")) throw error
-            eapi(path, data, true)
-        } else eapi(path, data, false)
+        val response = if (authenticated) authenticatedLibraryRead(path, data) else eapi(path, data, false)
         val songs = response.optJSONArray("songs") ?: JSONArray()
         // 服务端截断不返回错误码；响应填满上限却少于请求数时必须拆批，
         // 否则歌单、收藏和一起听会永久缺歌。单 id 不再拆分，已删除歌曲可正常结束。
@@ -711,9 +743,9 @@ class NeteaseLibraryClient(
             authenticatedEapiHeader(cookies, timestampMillis)
         } else {
             JSONObject()
-                .put("os", "ios")
-                .put("appver", "9.0.90")
-                .put("osver", "18.0")
+                .put("os", com.lladlam.melox.core.network.NeteaseDeviceIdentity.OS)
+                .put("appver", com.lladlam.melox.core.network.NeteaseDeviceIdentity.APP_VERSION)
+                .put("osver", com.lladlam.melox.core.network.NeteaseDeviceIdentity.OS_VERSION)
                 .put("requestId", "${timestampMillis}_0000")
         }
         val requestData = JSONObject(data.toString())
@@ -729,14 +761,7 @@ class NeteaseLibraryClient(
 
         val requestBuilder = Request.Builder()
             .url("https://interface.music.163.com${uri.replace("/api/", "/eapi/")}")
-            .header(
-                "User-Agent",
-                if (authenticated) {
-                    "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
-                } else {
-                    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148"
-                },
-            )
+            .header("User-Agent", com.lladlam.melox.core.network.NeteaseDeviceIdentity.USER_AGENT)
             .header("Accept", "*/*")
         if (authenticated) {
             requestBuilder.header("Cookie", encodedCookieHeader(header))
@@ -748,7 +773,7 @@ class NeteaseLibraryClient(
         httpClient.newCall(request).execute().use { response ->
             val body = response.body.string()
             if (!response.isSuccessful) {
-                throw IOException("网易云请求失败：HTTP ${response.code}")
+                throw NeteaseLibraryRequestException(response.code, "网易云请求失败：HTTP ${response.code}")
             }
             if (body.isBlank()) throw IOException("网易云返回了空响应")
             val result = JSONObject(body)
@@ -757,7 +782,7 @@ class NeteaseLibraryClient(
                 val message = result.optString("message")
                     .ifBlank { result.optString("msg") }
                     .ifBlank { "请求失败" }
-                throw IOException("网易云请求失败（$code）：$message")
+                throw NeteaseLibraryRequestException(code, "网易云请求失败（$code）：$message")
             }
             return result
         }
@@ -768,14 +793,14 @@ class NeteaseLibraryClient(
         timestampMillis: Long,
     ): JSONObject {
         val header = JSONObject()
-            .put("osver", cookies["osver"] ?: "16.2")
-            .put("deviceId", cookies["deviceId"] ?: syntheticDeviceId)
-            .put("os", cookies["os"] ?: "iPhone OS")
-            .put("appver", cookies["appver"] ?: "9.0.90")
-            .put("versioncode", cookies["versioncode"] ?: "140")
+            .put("osver", cookies["osver"] ?: com.lladlam.melox.core.network.NeteaseDeviceIdentity.OS_VERSION)
+            .put("deviceId", cookies["deviceId"] ?: deviceId)
+            .put("os", cookies["os"] ?: com.lladlam.melox.core.network.NeteaseDeviceIdentity.OS)
+            .put("appver", cookies["appver"] ?: com.lladlam.melox.core.network.NeteaseDeviceIdentity.APP_VERSION)
+            .put("versioncode", cookies["versioncode"] ?: com.lladlam.melox.core.network.NeteaseDeviceIdentity.VERSION_CODE)
             .put("mobilename", cookies["mobilename"] ?: "")
-            .put("buildver", cookies["buildver"] ?: (timestampMillis / 1_000L).toString())
-            .put("resolution", cookies["resolution"] ?: "1170x2532")
+            .put("buildver", cookies["buildver"] ?: com.lladlam.melox.core.network.NeteaseDeviceIdentity.BUILD_VERSION)
+            .put("resolution", cookies["resolution"] ?: com.lladlam.melox.core.network.NeteaseDeviceIdentity.RESOLUTION)
             .put("__csrf", cookies["__csrf"] ?: "")
             .put("channel", cookies["channel"] ?: "distribution")
             .put("requestId", "${timestampMillis}_${randomDigits(4)}")
@@ -804,12 +829,6 @@ class NeteaseLibraryClient(
             .replace("%28", "(")
             .replace("%29", ")")
             .replace("%7E", "~")
-
-    private fun randomHex(byteCount: Int): String {
-        val bytes = ByteArray(byteCount)
-        SecureRandom().nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
 
     private fun randomDigits(length: Int): String = buildString(length) {
         repeat(length) { append(('0'.code + SecureRandom().nextInt(10)).toChar()) }

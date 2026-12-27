@@ -1,10 +1,10 @@
 package com.lladlam.melox.ui.player
 
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import com.lladlam.melox.playback.PlaybackTrackIdentity
 import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.lyrics.MeloXSharedLyrics
-import com.lladlam.melox.core.lyrics.isShareable
 import com.lladlam.melox.ui.state.rememberRetainedPageState
 
 import android.content.Context
@@ -42,8 +42,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,11 +58,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import com.lladlam.melox.ui.meloXHaptic
-import com.lladlam.melox.ui.meloXSelectionHaptic
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,11 +71,11 @@ import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.audio.MusicQualityPreferences
 import com.lladlam.melox.core.download.MeloXDownloadPlaylistRef
 import com.lladlam.melox.core.download.MeloXDownloadStore
-import com.lladlam.melox.core.download.formatDownloadProgressDetail
 import com.lladlam.melox.core.library.NeteaseLibraryClient
 import com.lladlam.melox.core.library.NeteasePlaylistSummary
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.core.music.model.MusicSource
+import com.lladlam.melox.core.music.provider.readSourceFavoriteState
 import com.lladlam.melox.core.music.provider.MeloXUnifiedFavorites
 import com.lladlam.melox.core.network.MeloXCommentRepliesPage
 import com.lladlam.melox.core.network.MeloXListenTogetherRoom
@@ -86,20 +86,29 @@ import com.lladlam.melox.core.network.MeloXUserPlayRecordPeriod
 import com.lladlam.melox.ui.song.MeloXSongDetailActivity
 import com.lladlam.melox.ui.song.MeloXSongWikiActivity
 import com.lladlam.melox.core.network.MeloXWikiSection
-import com.lladlam.melox.core.network.NeteaseFavoriteSync
 import com.lladlam.melox.core.network.NeteaseMusicOperationsClient
 import com.lladlam.melox.core.network.NeteaseSearchClient
 import com.lladlam.melox.core.network.NeteaseSocialExtrasClient
 import com.lladlam.melox.playback.MeloXListenTogetherCoordinator
 import com.lladlam.melox.playback.PlaybackCommands
+import com.lladlam.melox.playback.PlaybackFailureCenter
 import com.lladlam.melox.ui.glass.MeloXActionIcon
 import com.lladlam.melox.ui.glass.MeloXIosGroupedList
 import com.lladlam.melox.ui.glass.MeloXIosListRow
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSymbolIcon
-import com.lladlam.melox.ui.glass.MeloXThinProgressBar
 import com.lladlam.melox.ui.animation.meloXPanelEnter
 import com.lladlam.melox.ui.animation.meloXPanelExit
+import com.lladlam.melox.ui.glass.glasmio.LocalGlasmioBackdrop
+import com.lladlam.melox.ui.theme.isMeloXDarkTheme
+import io.github.neoruaa.glasmio.core.GlassAppearance
+import io.github.neoruaa.glasmio.core.LocalGlassAppearance
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.core.defaultGlassColors
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.ui.GlasmioActionSheetContent
+import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
+import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -120,11 +129,7 @@ private enum class SongActionPage {
 private data class MeloXMoreAction(
     val title: String,
     val symbol: MeloXSymbol,
-    val subtitle: String? = null,
-    val progressFraction: Float? = null,
-    val showProgress: Boolean = false,
-    val paused: Boolean = false,
-    val trailing: (@Composable () -> Unit)? = null,
+    val filled: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -135,6 +140,7 @@ fun MeloXSongActionsOverlay(
     visible: Boolean,
     onDismiss: () -> Unit,
     playbackState: MeloXPlaybackUiState? = null,
+    playerMenu: Boolean = false,
     onNavigateSearch: ((String, MeloXSearchKind) -> Unit)? = null,
     sourcePlaylist: MeloXDownloadPlaylistRef? = null,
     sourceOwnedPlaylistId: Long? = null,
@@ -142,9 +148,13 @@ fun MeloXSongActionsOverlay(
     // ★ 「天际歌词」入口（2026-10-07）。只有平板双栏传得进来，见
     //   [MeloXNowPlayingActionsSheet] 同名声明的注释；为 null 时本行不渲染。
     onShowSkyline: (() -> Unit)? = null,
+    // 🔴 2026-11-16（打断动画）：收起动画中点击 ⋯ 按钮 ⇒ 反向重开（库锚点豁免回调），
+    //   由宿主把 showActions 重新置 true。
+    onReopen: (() -> Unit)? = null,
     onEditPlaylistTrack: (() -> Unit)? = null,
     onCollapsePlayer: (() -> Unit)? = null,
-    onAnimationActiveChanged: (Boolean) -> Unit = {},
+    // 「播放诊断」入口：只有最近一次播放失败时才会出现在菜单里，由宿主负责渲染面板。
+    onShowDiagnostics: (() -> Unit)? = null,
 ) {
     song.providerTrack?.let { track ->
         MeloXProviderSongActionsOverlay(
@@ -156,26 +166,30 @@ fun MeloXSongActionsOverlay(
             onNavigateSearch = onNavigateSearch,
             onShowSkyline = onShowSkyline,
             onEditPlaylistTrack = onEditPlaylistTrack,
-            onAnimationActiveChanged = onAnimationActiveChanged,
+            onShowDiagnostics = onShowDiagnostics,
         )
         return
     }
     val context = LocalContext.current
-    val haptic = meloXHaptic()
     val app = context.applicationContext
     val scope = rememberCoroutineScope()
     val cookieProvider = remember(app) { { NeteaseSessionStore.readCookie(app) } }
-    val library = remember(app) { NeteaseLibraryClient(cookieProvider = cookieProvider) }
-    val ops = remember(app) { NeteaseMusicOperationsClient(cookieProvider = cookieProvider) }
-    val social = remember(app) { NeteaseSocialExtrasClient(cookieProvider = cookieProvider) }
+    val library = remember(app) { NeteaseLibraryClient(cookieProvider = cookieProvider, context = app) }
+    val ops = remember(app) { NeteaseMusicOperationsClient(cookieProvider = cookieProvider, context = app) }
+    val social = remember(app) { NeteaseSocialExtrasClient(cookieProvider = cookieProvider, context = app) }
     val account = remember(app) { NeteaseSearchClient(cookieProvider = cookieProvider) }
 
     val downloads = remember(app) { MeloXDownloadStore.get(app) }
+    // 最近一次播放失败。有值且宿主接了这个回调时，菜单里才会出现「播放诊断」——
+    // 正常播放时菜单逐项不变，不打扰用户。
+    val failureReport by PlaybackFailureCenter.latest.collectAsState()
 
     var page by rememberSaveable(song.id, visible) { mutableStateOf(SongActionPage.Main) }
     var confirmLyricsUpload by remember(song.id, visible) { mutableStateOf(false) }
     var busy by remember(song.id, visible) { mutableStateOf(false) }
     var message by remember(song.id, visible) { mutableStateOf<String?>(null) }
+    // 歌词上传 / 举报等动作的触感出口（`meloXHaptic()` 是既有统一出口，见 `ui/MeloXHaptics.kt`）。
+    val haptic = com.lladlam.melox.ui.meloXHaptic()
 
     fun uploadCurrentLyrics() {
         haptic(HapticFeedbackType.Confirm)
@@ -195,20 +209,14 @@ fun MeloXSongActionsOverlay(
                     durationMs = song.durationMs,
                 )
             }.getOrNull()
-            val reason = when {
-                document == null -> R.string.player_lyrics_upload_failed
-                document.source == com.lladlam.melox.core.lyrics.LyricSource.Shared -> R.string.player_lyrics_already_shared
-                !document.isShareable() -> R.string.player_lyrics_upload_too_short
-                else -> null
-            }
-            if (reason != null) {
-                val feedback = context.getString(reason)
+            if (document == null || document.lines.isEmpty()) {
+                val feedback = context.getString(R.string.player_lyrics_upload_missing)
                 message = feedback
                 toast(context, feedback)
                 busy = false
                 return@launch
             }
-            val uploaded = MeloXSharedLyrics.upload(
+            val result = MeloXSharedLyrics.upload(
                 context = context,
                 title = song.name,
                 artist = song.artists,
@@ -216,11 +224,9 @@ fun MeloXSongActionsOverlay(
                 durationMs = song.durationMs,
                 platform = identity.sourceId.value,
                 songId = identity.value,
-                document = document!!,
+                document = document,
             )
-            val feedback = context.getString(
-                if (uploaded) R.string.player_lyrics_upload_done else R.string.player_lyrics_upload_failed,
-            )
+            val feedback = context.getString(result.feedbackRes())
             message = feedback
             toast(context, feedback)
             busy = false
@@ -252,9 +258,7 @@ fun MeloXSongActionsOverlay(
             return@LaunchedEffect
         }
         runCatching {
-            val profile = account.accountProfile()
-            val ids = withContext(Dispatchers.IO) { library.likedSongIdsBlocking(profile.userId) }
-            liked = song.id in ids
+            liked = readSourceFavoriteState(app, MusicResourceId(MusicSource.Netease, song.id.toString()))
         }
     }
     LaunchedEffect(visible, playbackState != null) { if (!visible) return@LaunchedEffect; if (playbackState != null) MeloXListenTogetherCoordinator.ensureStarted(app) }
@@ -327,14 +331,243 @@ fun MeloXSongActionsOverlay(
         }
     }
 
-    MeloXGlassSongActionsContainer(
-        visible = visible,
-        inPlayer = playbackState != null,
-        compactAnchored = page == SongActionPage.Main,
+    // ★ 2026-11-11（用户口径 · 第二轮）：⋯ **主菜单**改成 Glasmio 的**小菜单**
+    //   —— ⋯ 旁弹出的 264dp 液态玻璃下拉卡（`GlasmioMenu`），不再是旧的底部大 sheet。
+    //   条目 44dp 紧凑行、模糊/折射/内高光/阴影同源、`DropdownMorphSpring` 弹簧展开收起。
+    //   子页（睡眠 / 歌单 / 评论 / 一起听… 内容较重的流程）仍走下方 `GlasmioActionsSheet`
+    //   （大号玻璃 sheet）—— 功能、条目、闭包全部保持不变，只是主入口变小菜单。
+    val isMainPage = page == SongActionPage.Main
+    // 🔴🔴 2026-11-13（「点击一起听整个软件卡住」根因链）：
+    //   点「一起听 / 睡眠 / 加歌单 / 评论…」任一子页入口 → `page` 切子页 →
+    //   本页下方 `GlasmioActionsSheet`（**Dialog 独立 Window**）的 visible 立即变 true，
+    //   而上方 `MeloXGlasmioQuickMenu`（GlasmioMenu **Popup 独立 Window**）因
+    //   `visible && isMainPage` 变 false 才**开始**收场（液体 morph ~600ms）。
+    //   ⇒ 两个独立 Window + 两份整屏玻璃背板录制/采样在 ~600ms 内**同时**跑，
+    //     vivo（GPU 共享、驱动吃紧）上 RenderThread 帧超时 = 整进程 ANR「卡住」。
+    //   ⛔ 旧设想「先进子页、后关小菜单」就是双 Window 重叠，不能要。
+    //   ⇒ 门控子页 sheet：**小菜单完全收场（Popup 卸载）后才允许弹 Dialog**。
+    //     `subPageGate` 由 QuickMenu 的 `onClosed` 回调打开（见下方接线）。
+    //   ⚠ 时序（IosMenus.kt 收起分支实证）：`expanded=false` 后 `coroutineScope`
+    //     会**等全部收起动画完成**才执行 `release()/popupAlive=false/onClosed`
+    //     ⇒ `onClosed` 触发时 Popup 已同步卸载，subPageGate 放行 = 结构上无双窗口。
+    var subPageGate by remember(song.id, visible) { mutableStateOf(true) }
+    // ⚠⚠ 关闸必须在**入口 onClick 里同步执行**（与 `page = ...` 同帧）：
+    //   若等下面的 `LaunchedEffect(page)` 下一帧再关，点子页那一帧 sheet 的
+    //   `visible && !isMainPage && subPageGate` 会读到旧值 true ⇒ Dialog 先 attach
+    //   一帧、下一帧才 dismiss —— 正是要消除的双 Window 重叠（哪怕一帧）。
+    //   openSubPage 关闭上一轮 LaunchedEffect 门控的写法（已废弃）。
+    // ⚠⚠ 关闸只作用于「QuickMenu 展开期点子页」这一种场景：此时 QuickMenu 的
+    //   Popup 正在收场、必须等它卸载完再让 sheet（Dialog）弹出。
+    //   而 sheet 已经显示后的内部跳转（返回主菜单 → 再进子页）⛔ 不能关闸：
+    //   那会让 sheet 永远停在 hidden 态不显示。区分条件 = QuickMenu 此刻是否仍
+    //   可见（= 主菜单在展示、还没切走）。用「是否来自 QuickMenu 展开态」表达：
+    //   只有 `subPageGate` 仍为 true（上一次未关过、说明还在 QuickMenu 会话）
+    //   且尚未进入任何子页（`isMainPage`）时才关。
+    fun openSubPage(target: SongActionPage) {
+        if (isMainPage && subPageGate) {
+            // QuickMenu 展开态点子页：先关闸等 Popup 卸载，再切页（无双窗口）。
+            subPageGate = false
+        }
+        // sheet 已显示（isMainPage=false）：QuickMenu 已卸载、gate 早已放行，
+        // 子页间/返回后切换属于 sheet 内部导航，不关闸。
+        page = target
+    }
+    // 主页面条目（与旧版逐条一致；顺序：先「移出歌单 / 一起听」，再常规操作）。
+    // 🔴 2026-11-17（用户：「歌名菜单跟大菜单有重叠的两个选项从大菜单里去掉」）：
+    //   「前往专辑 / 前往歌手」已由歌名菜单（MeloXPlaybackTitleMenu 的「专辑 / 艺人」
+    //   两项）承载，大菜单里保留会重复 ⇒ 从大菜单删掉这两项（leading 只剩
+    //   移出歌单 / 一起听）。itemCount 随 mainActions.size 自动收缩。
+    val videoMenu = playbackState?.coverVideo?.takeIf { playerMenu && it.showMenu }
+    var videoAfterClose by remember(videoMenu) { mutableStateOf<VideoMenuAction?>(null) }
+    LaunchedEffect(visible) { if (visible) videoAfterClose = null }
+    val mainActions: List<MeloXMoreAction> = run {
+        val leading = listOfNotNull(
+            sourceOwnedPlaylistId?.let { playlistId ->
+                MeloXMoreAction(
+                    stringResource(R.string.player_remove_from_playlist),
+                    MeloXSymbol.Trash,
+                ) {
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            runCatching { ops.removeSongFromPlaylist(song.id, playlistId) }
+                                .onSuccess { onSourcePlaylistChanged?.invoke(); onDismiss() }
+                                .onFailure { message = it.message ?: context.getString(R.string.player_remove_song_failed) }
+                            busy = false
+                        }
+                    }
+                }
+            },
+            if (playbackState != null) MeloXMoreAction(
+                stringResource(R.string.player_listen_together),
+                MeloXSymbol.RadioWaves,
+            ) { openSubPage(SongActionPage.ListenTogether) } else null,
+        )
+        val actions = listOfNotNull(
+            onShowSkyline?.let { openSkyline ->
+                MeloXMoreAction(stringResource(R.string.player_skyline_lyrics), MeloXSymbol.Lyrics) {
+                    openSkyline()
+                    onDismiss()
+                }
+            },
+            MeloXMoreAction(stringResource(R.string.player_sleep_timer), MeloXSymbol.Moon) { openSubPage(SongActionPage.Sleep) },
+            MeloXMoreAction(stringResource(R.string.player_play_next), MeloXSymbol.Next) {
+                if (playbackState == null) PlaybackCommands.playNext(context, song)
+                onDismiss()
+            },
+            MeloXMoreAction(stringResource(R.string.player_add_to_queue), MeloXSymbol.AddToPlaylist) {
+                if (playbackState != null) playbackState.addCurrentToQueue() else PlaybackCommands.addToQueue(context, song)
+                onDismiss()
+            },
+            MeloXMoreAction(if (downloads.contains(song.id)) stringResource(R.string.player_delete_download) else stringResource(R.string.player_download_song), if (downloads.contains(song.id)) MeloXSymbol.Trash else MeloXSymbol.Download) {
+                if (downloads.contains(song.id)) downloads.remove(song.id) else downloads.start(song, MusicQualityPreferences.read(app), sourcePlaylist)
+            },
+            MeloXMoreAction(stringResource(R.string.player_add_to_playlist), MeloXSymbol.AddToPlaylist) {
+                openSubPage(SongActionPage.AddToPlaylist)
+                scope.launch { loadOwnedPlaylists() }
+            },
+            MeloXMoreAction(if (liked == true) stringResource(R.string.player_unlike) else stringResource(R.string.player_like), MeloXSymbol.Star, filled = liked == true) {
+                // ★ 2026-11-29 收藏丢库修复：网易端的写入统一走 NeteaseFavoriteSync
+                //   （应用级协程 + 失败补写队列），不再挂在本界面协程上被取消。
+                if (unifiedFavoritesEnabled) {
+                    // 先翻本地歌单（界面立即可见），再以本地最终状态同步到网易云。
+                    liked = MeloXUnifiedFavorites.toggle(app, MeloXUnifiedFavorites.fromNetease(song))
+                    com.lladlam.melox.core.network.NeteaseFavoriteSync.submit(
+                        cookie = NeteaseSessionStore.readCookie(app),
+                        songId = song.id,
+                        liked = liked == true,
+                        queueOffline = true,
+                    )
+                    return@MeloXMoreAction
+                }
+                val desired = liked != true
+                liked = desired
+                com.lladlam.melox.core.network.NeteaseFavoriteSync.submit(
+                    cookie = NeteaseSessionStore.readCookie(app),
+                    songId = song.id,
+                    liked = desired,
+                    queueOffline = true,
+                )
+            },
+            MeloXMoreAction(stringResource(R.string.player_system_share), MeloXSymbol.Share) { shareSong(context, song); onDismiss() },
+            MeloXMoreAction(stringResource(R.string.player_share_netease_friends), MeloXSymbol.Mail) { openSubPage(SongActionPage.ShareContacts); scope.launch { loadShareContacts() } },
+            MeloXMoreAction(stringResource(R.string.player_share_timeline), MeloXSymbol.Message) {
+                if (!busy) {
+                    busy = true
+                    scope.launch {
+                        runCatching { social.shareSongToTimeline(song.id) }
+                            .onSuccess { message = context.getString(R.string.player_shared_timeline) }
+                            .onFailure { message = it.message ?: context.getString(R.string.player_share_timeline_failed) }
+                        busy = false
+                    }
+                }
+            },
+            MeloXMoreAction(stringResource(R.string.player_view_comments), MeloXSymbol.Comment) { openSubPage(SongActionPage.Comments); scope.launch { loadComments(false) } },
+            MeloXMoreAction(stringResource(R.string.player_not_interested), MeloXSymbol.Xmark) {
+                busy = true
+                scope.launch {
+                    runCatching { ops.markSongNotInterested(song.id) }
+                        .onSuccess { message = context.getString(R.string.player_not_interested_done) }
+                        .onFailure { message = it.message ?: context.getString(R.string.player_not_interested_failed) }
+                    busy = false
+                }
+            },
+            MeloXMoreAction(stringResource(R.string.player_listening_rank), MeloXSymbol.Clock) { openSubPage(SongActionPage.ListeningRank); scope.launch { loadPlayRecords(MeloXUserPlayRecordPeriod.Week) } },
+            MeloXMoreAction(stringResource(R.string.song_detail_title), MeloXSymbol.Info) {
+                MeloXSongDetailActivity.launch(context, song)
+                onDismiss()
+            },
+            // 🔴🔴 2026-12-16 修「播放页点不开歌曲百科」：
+            //   ① 必须先**收起播放页**再打开：百科页走 `startMeloXPage` →
+            //      `openMeloXDetailPage` → `detailPaneState.open`，是 **App 内嵌子页**
+            //      （不是独立 Activity），不收起就会开在播放页覆盖层**下面**，看起来像没反应。
+            //      与子页路径（`SongActionPage.Main` 里那一条）保持完全一致的时序。
+            //   ② 非网易云曲目**不再静默**：`MeloXSongWikiActivity.launch` 里
+            //      `neteaseWikiSongId(song) ?: return` 会直接返回，这里先 toast 出原因，
+            //      让用户知道「为什么点不开」，而不是以为按钮坏了。
+            MeloXMoreAction(stringResource(R.string.player_wiki), MeloXSymbol.Book) {
+                val wikiId = com.lladlam.melox.ui.song.neteaseWikiSongId(song)
+                if (wikiId == null) {
+                    onDismiss()
+                    val source = song.providerTrack?.id?.sourceId?.builtIn?.displayName
+                        ?: com.lladlam.melox.core.music.model.MusicSource.Netease.displayName
+                    runCatching {
+                        android.widget.Toast.makeText(
+                            context,
+                            "歌曲百科仅支持网易云曲目（当前：$source）",
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                } else {
+                    onDismiss()
+                    onCollapsePlayer?.invoke()
+                    scope.launch {
+                        kotlinx.coroutines.delay(320)
+                        MeloXSongWikiActivity.launch(context, song)
+                    }
+                }
+            },
+            // 只在「刚发生过播放失败」时出现：说清每个平台各自为什么不行。
+            if (failureReport != null && onShowDiagnostics != null) {
+                MeloXMoreAction("播放诊断", MeloXSymbol.Info) {
+                    onShowDiagnostics?.invoke()
+                }
+            } else null,
+        )
+        val videoActions = buildList {
+            videoMenu?.let { session ->
+                if (session.canPlayFull) add(MeloXMoreAction(stringResource(R.string.mv_play), MeloXSymbol.Play) {
+                    videoAfterClose = VideoMenuAction.Play
+                    onDismiss()
+                })
+                if (session.canChange) add(MeloXMoreAction(stringResource(R.string.mv_change), MeloXSymbol.Refresh) {
+                    videoAfterClose = VideoMenuAction.Change
+                    onDismiss()
+                })
+                add(MeloXMoreAction(stringResource(if (session.static) R.string.mv_resume else R.string.mv_still), MeloXSymbol.Play) {
+                    session.toggleStill()
+                    onDismiss()
+                })
+            }
+        }
+        videoActions + leading + actions
+    }
+    MeloXGlasmioQuickMenu(
+        visible = visible && isMainPage,
         onDismiss = onDismiss,
-        onAnimationActiveChanged = onAnimationActiveChanged,
+        itemCount = mainActions.size,
+        // 🔴 2026-11-16（打断动画）：收起动画中点中 ⋯ 按钮 ⇒ 反向重开。上抛给宿主
+        //   把 showActions 重新置 true，菜单从当前形态立即反向展开（库原生 retarget）。
+        onReopen = onReopen,
+        // 🔴 2026-11-13（「点击一起听卡死」）：小菜单完全收场（Popup 卸载）后，
+        //   子页 sheet（Dialog 独立 Window）才允许弹出 —— 见 `subPageGate` 的说明。
+        //   ⚠ `onClosed` 走库的关闭分支（`transitionStarted → onClosed`），收起时也触发，
+        //     此时 page 已回 Main，子页 sheet 本来就不该显示，放行无害。
+        onClosed = {
+            subPageGate = true
+            videoMenu?.afterMenuClosed(videoAfterClose)
+            videoAfterClose = null
+        },
+    ) { menuBackdrop, _ ->
+        mainActions.forEach { action ->
+            MeloXQuickMenuRow(
+                backdrop = menuBackdrop,
+                title = action.title,
+                symbol = action.symbol,
+                filled = action.filled,
+                onClick = action.onClick,
+            )
+        }
+    }
+    // 子页仍走大玻璃 sheet（`visible && !isMainPage` ⇒ 主页面时它整块不显示）。
+    // 🔴 2026-11-13（「点击一起听卡死」）：sheet 是 Dialog 独立 Window，绝不能与
+    //   QuickMenu 的 Popup 同时出现 —— 见 `subPageGate` 说明。这里把可见性再接一层闸：
+    //   小菜单未完全卸载（subPageGate=false）时 sheet 不弹，等 onClosed 放行后再弹。
+    GlasmioActionsSheet(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.player_more_actions),
+        visible = visible && !isMainPage && subPageGate,
     ) {
-        val compactMenu = playbackState != null && page == SongActionPage.Main
         AnimatedContent(
                     targetState = page,
                     transitionSpec = {
@@ -343,48 +576,51 @@ fun MeloXSongActionsOverlay(
             modifier = Modifier.fillMaxWidth(),
             label = "song-action-page",
         ) { target ->
+                    val isMainPage = target == SongActionPage.Main
                     Column(
                         Modifier
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
+                            // ★ 主页面交给 `GlasmioActionSheetContent`（官方排版：headline 标题 +
+                            //   subheadline 副标题 + 自动包一层 GlasmioGroupedList），它自带
+                            //   16dp/18dp 内边距 ⇒ 外层这里必须归零，否则双内边距。
                             .padding(
-                                horizontal = if (compactMenu) 14.dp else 18.dp,
-                                vertical = if (compactMenu) 14.dp else 18.dp,
+                                horizontal = if (isMainPage) 0.dp else 18.dp,
+                                vertical = if (isMainPage) 0.dp else 18.dp,
                             ),
                     ) {
-                        ActionHeader(
-                            song,
-                            when (target) {
-                                SongActionPage.Main -> stringResource(R.string.player_action_title)
-                                SongActionPage.Sleep -> stringResource(R.string.player_sleep_timer)
-                                SongActionPage.AddToPlaylist -> stringResource(R.string.player_add_to_playlist)
-                                SongActionPage.CreatePlaylist -> stringResource(R.string.player_create_playlist)
-                                SongActionPage.Comments -> stringResource(R.string.player_comments)
-                                SongActionPage.CommentReplies -> stringResource(R.string.player_comment_replies)
-                                SongActionPage.ShareContacts -> stringResource(R.string.player_share_netease_friends)
-                                SongActionPage.ListeningRank -> stringResource(R.string.player_listening_rank)
-                                SongActionPage.Wiki -> stringResource(R.string.player_wiki)
-                                SongActionPage.ListenTogether -> stringResource(R.string.player_listen_together)
-                            },
-                        )
-                        (message ?: downloads.errorMessage)?.let {
+                        if (!isMainPage) {
+                            ActionHeader(
+                                song,
+                                when (target) {
+                                    SongActionPage.Main -> stringResource(R.string.player_action_title)
+                                    SongActionPage.Sleep -> stringResource(R.string.player_sleep_timer)
+                                    SongActionPage.AddToPlaylist -> stringResource(R.string.player_add_to_playlist)
+                                    SongActionPage.CreatePlaylist -> stringResource(R.string.player_create_playlist)
+                                    SongActionPage.Comments -> stringResource(R.string.player_comments)
+                                    SongActionPage.CommentReplies -> stringResource(R.string.player_comment_replies)
+                                    SongActionPage.ShareContacts -> stringResource(R.string.player_share_netease_friends)
+                                    SongActionPage.ListeningRank -> stringResource(R.string.player_listening_rank)
+                                    SongActionPage.Wiki -> stringResource(R.string.player_wiki)
+                                    SongActionPage.ListenTogether -> stringResource(R.string.player_listen_together)
+                                },
+                            )
+                        }
+                        message?.let {
                             Text(
                                 it,
                                 color = Color(0xFFFF8A90),
                                 fontSize = 12.sp,
-                                modifier = Modifier.padding(bottom = 6.dp),
+                                // 主页面外层内边距已归零 ⇒ 这里自己补上，否则贴着面板边。
+                                modifier = Modifier.padding(
+                                    horizontal = if (isMainPage) 24.dp else 0.dp,
+                                    vertical = 4.dp,
+                                ),
                             )
                         }
 
                         when (target) {
                             SongActionPage.Main -> {
-                                if (!compactMenu) {
-                                    Text(stringResource(R.string.player_more_actions), Modifier.padding(bottom = 10.dp), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                                }
-                                val activeDownload = downloads.activeDownloads[song.id]
-                                val pausedDownload = downloads.pausedDownloads[song.id]
-                                val downloaded = downloads.contains(song.id)
-                                val preparingText = stringResource(R.string.library_preparing)
                                 // ★ 平板双栏专属：⋯ 里补一条进「天际歌词」的通道（2026-10-07）。
                                 //   放**第一条** —— 它切的是"整屏呈现方式"，与下面那一串歌曲操作不是
                                 //   一类，混在中间会找不到。`onShowSkyline == null`（手机 / 竖屏）时
@@ -405,98 +641,41 @@ fun MeloXSongActionsOverlay(
                                         if (playbackState != null) playbackState.addCurrentToQueue() else PlaybackCommands.addToQueue(context, song)
                                         onDismiss()
                                     },
-                                    when {
-                                        downloaded -> MeloXMoreAction(
-                                            title = stringResource(R.string.player_delete_download),
-                                            symbol = MeloXSymbol.Trash,
-                                        ) { downloads.remove(song.id) }
-                                        activeDownload != null -> MeloXMoreAction(
-                                            title = activeDownload.fractionCompleted?.let { fraction ->
-                                                "正在下载 ${(fraction * 100).toInt()}%"
-                                            } ?: stringResource(R.string.player_downloading),
-                                            symbol = MeloXSymbol.Download,
-                                            subtitle = formatDownloadProgressDetail(
-                                                activeDownload.receivedByteCount,
-                                                activeDownload.expectedByteCount,
-                                                activeDownload.bytesPerSecond,
-                                                preparingText,
-                                            ),
-                                            progressFraction = activeDownload.fractionCompleted,
-                                            showProgress = true,
-                                            trailing = {
-                                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    Text(
-                                                        stringResource(R.string.action_pause),
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        fontSize = 13.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                        modifier = Modifier.clickable { downloads.pause(song.id) }.padding(vertical = 4.dp),
-                                                    )
-                                                    Text(
-                                                        stringResource(R.string.action_cancel),
-                                                        color = Color(0xFFFF6B72),
-                                                        fontSize = 13.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                        modifier = Modifier.clickable { downloads.cancel(song.id) }.padding(vertical = 4.dp),
-                                                    )
-                                                }
-                                            },
-                                        ) { downloads.pause(song.id) }
-                                        pausedDownload != null -> MeloXMoreAction(
-                                            title = pausedDownload.fractionCompleted?.let { fraction ->
-                                                "已暂停 · ${(fraction * 100).toInt()}%"
-                                            } ?: stringResource(R.string.library_paused),
-                                            symbol = MeloXSymbol.Download,
-                                            subtitle = formatDownloadProgressDetail(
-                                                pausedDownload.receivedByteCount,
-                                                pausedDownload.expectedByteCount,
-                                                0L,
-                                                preparingText,
-                                            ) + " · 点击恢复",
-                                            progressFraction = pausedDownload.fractionCompleted,
-                                            showProgress = true,
-                                            paused = true,
-                                            trailing = {
-                                                Text(
-                                                    stringResource(R.string.action_cancel),
-                                                    color = Color(0xFFFF6B72),
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    modifier = Modifier.clickable { downloads.cancel(song.id) }.padding(vertical = 4.dp),
-                                                )
-                                            },
-                                        ) { downloads.resume(song.id) }
-                                        else -> MeloXMoreAction(
-                                            title = stringResource(R.string.player_download_song),
-                                            symbol = MeloXSymbol.Download,
-                                        ) {
-                                            message = null
-                                            downloads.start(song, MusicQualityPreferences.read(app), sourcePlaylist)
-                                        }
+                                    MeloXMoreAction(if (downloads.contains(song.id)) stringResource(R.string.player_delete_download) else stringResource(R.string.player_download_song), if (downloads.contains(song.id)) MeloXSymbol.Trash else MeloXSymbol.Download) {
+                                        if (downloads.contains(song.id)) downloads.remove(song.id) else downloads.start(song, MusicQualityPreferences.read(app), sourcePlaylist)
                                     },
                                     MeloXMoreAction(stringResource(R.string.player_add_to_playlist), MeloXSymbol.AddToPlaylist) {
                                         page = SongActionPage.AddToPlaylist
                                         scope.launch { loadOwnedPlaylists() }
                                     },
-                                    MeloXMoreAction(if (liked == true) stringResource(R.string.player_unlike) else stringResource(R.string.player_like), MeloXSymbol.Heart) {
-                                        haptic(HapticFeedbackType.Confirm)
+MeloXMoreAction(if (liked == true) stringResource(R.string.player_unlike) else stringResource(R.string.player_like), MeloXSymbol.Star, filled = liked == true) {
                                         val desired = liked != true
+                                        // ★ 2026-11-29 收藏丢库修复：网易端的写入统一走
+                                        //   NeteaseFavoriteSync（应用级协程 + 队列补写）。
+                                        //   以前这里 `scope.launch { runCatching { ops.setSongLiked } }`
+                                        //   挂在界面协程上，退后台/关播放页就被取消——界面看着喜欢了，
+                                        //   网易云端一条记录都没有，第二天就「被移除」。
                                         if (unifiedFavoritesEnabled) {
-                                            // 本地歌单与网易云必须同时改：只写本地的话，下一次
-                                            // 资料库刷新（以 /api/song/like/get 为准）会把歌丢掉。
-                                            // ⚠ 用 toggle 之后的**最终状态**，不要用闭包里的旧 desired。
+                                            // 先翻本地歌单（界面立即可见），再把最终意图交给同步器。
                                             liked = MeloXUnifiedFavorites.toggle(app, MeloXUnifiedFavorites.fromNetease(song))
-                                            NeteaseFavoriteSync.submit(app, song.id, liked == true)
+                                            // ⚠ 本地翻完可能又点了一次，以本地最终状态为准，而不是
+                                            //   闭包里的 desired（那样会把用户的第二次点击冲掉）。
+                                            val finalDesired = liked == true
+                                            com.lladlam.melox.core.network.NeteaseFavoriteSync.submit(
+                                                cookie = NeteaseSessionStore.readCookie(app),
+                                                songId = song.id,
+                                                liked = finalDesired,
+                                                queueOffline = true,
+                                            )
                                             return@MeloXMoreAction
                                         }
-                                        busy = true
                                         liked = desired
-                                        NeteaseFavoriteSync.submit(app, song.id, desired) { result ->
-                                            scope.launch {
-                                                result.onFailure { message = it.message }
-                                                busy = false
-                                            }
-                                        }
+                                        com.lladlam.melox.core.network.NeteaseFavoriteSync.submit(
+                                            cookie = NeteaseSessionStore.readCookie(app),
+                                            songId = song.id,
+                                            liked = desired,
+                                            queueOffline = true,
+                                        )
                                     },
                                     MeloXMoreAction(stringResource(R.string.player_lyrics_upload), MeloXSymbol.ArrowUp) {
                                         haptic(HapticFeedbackType.Confirm)
@@ -600,28 +779,55 @@ fun MeloXSongActionsOverlay(
                                         }
                                     },
                                 )
-                                sourceOwnedPlaylistId?.let { playlistId ->
-                                    ActionItem(stringResource(R.string.player_remove_from_playlist), "−") {
-                                        if (!busy) {
-                                            busy = true
-                                            scope.launch {
-                                                runCatching { ops.removeSongFromPlaylist(song.id, playlistId) }
-                                                    .onSuccess { onSourcePlaylistChanged?.invoke(); onDismiss() }
-                                                    .onFailure { message = it.message ?: context.getString(R.string.player_remove_song_failed) }
-                                                busy = false
+                                // ★ 2026-11-11：整页条目收进**同一个** Glasmio grouped list。
+                                //   旧版是「裸 ActionItem × N + 一张 iOS 分组卡」混排；
+                                //   换成官方新菜单后必须是一张卡，否则分隔线与圆角会断开。
+                                //   顺序保持旧版：先「移出歌单 / 一起听 / 专辑 / 歌手」，再 actions。
+                                val leadingActions = listOfNotNull(
+                                    sourceOwnedPlaylistId?.let { playlistId ->
+                                        MeloXMoreAction(
+                                            stringResource(R.string.player_remove_from_playlist),
+                                            MeloXSymbol.Trash,
+                                        ) {
+                                            if (!busy) {
+                                                busy = true
+                                                scope.launch {
+                                                    runCatching { ops.removeSongFromPlaylist(song.id, playlistId) }
+                                                        .onSuccess { onSourcePlaylistChanged?.invoke(); onDismiss() }
+                                                        .onFailure { message = it.message ?: context.getString(R.string.player_remove_song_failed) }
+                                                    busy = false
+                                                }
                                             }
                                         }
-                                    }
-                                }
-                                if (playbackState != null) {
-                                    ActionItem(stringResource(R.string.player_listen_together), "◎") { page = SongActionPage.ListenTogether }
-                                }
-                                if (song.album.isNotBlank() && onNavigateSearch != null) {
-                                    ActionItem(stringResource(R.string.player_go_album, song.album), "▣") { onDismiss(); onNavigateSearch(song.album, MeloXSearchKind.Albums) }
-                                }
-                                if (song.artists.isNotBlank() && onNavigateSearch != null) {
-                                    ActionItem(stringResource(R.string.player_go_artist, song.artists), "♬") { onDismiss(); onNavigateSearch(song.artists.substringBefore(" / "), MeloXSearchKind.Artists) }
-                                }
+                                    },
+                                    if (playbackState != null) MeloXMoreAction(
+                                        stringResource(R.string.player_listen_together),
+                                        MeloXSymbol.RadioWaves,
+                                    ) { page = SongActionPage.ListenTogether } else null,
+                                    if (song.album.isNotBlank() && onNavigateSearch != null) MeloXMoreAction(
+                                        stringResource(R.string.player_go_album, song.album),
+                                        MeloXSymbol.Library,
+                                    ) {
+                                        onDismiss()
+                                        onNavigateSearch(song.album, MeloXSearchKind.Albums)
+                                    } else null,
+                                    if (song.artists.isNotBlank() && onNavigateSearch != null) MeloXMoreAction(
+                                        stringResource(R.string.player_go_artist, song.artists),
+                                        MeloXSymbol.Person,
+                                    ) {
+                                        onDismiss()
+                                        onNavigateSearch(song.artists.substringBefore(" / "), MeloXSearchKind.Artists)
+                                    } else null,
+                                )
+                                val allActions = leadingActions + actions
+                                // ★ 2026-11-11（第二轮）：主页面条目已改由小菜单
+                                //   `MeloXGlasmioQuickMenu` 渲染（在 sheet 之外、更早声明）。
+                                //   这里位于大 sheet 的 Main 分支，只会在「子页 → 主」回退的那一瞬
+                                //   作为 `AnimatedContent` 的离场帧被短暂组合 ⇒ 故意不画列表，
+                                //   避免旧版大列表闪一下。`allActions` 仍算出来保证闭包引用不悬空。
+                                if (allActions.isEmpty()) Unit
+                                // ★ 2026-12-13（上游 0.8.0 歌词共享）：上传确认对话框必须挂在组合树里，
+                                //   否则点「分享歌词」只会改状态、不弹窗。放在主列表之后、与 fork 的小菜单渲染并存。
                                 MeloXShareLyricsConfirmDialog(
                                     visible = confirmLyricsUpload,
                                     trackTitle = song.name,
@@ -631,30 +837,6 @@ fun MeloXSongActionsOverlay(
                                         uploadCurrentLyrics()
                                     },
                                 )
-                                MeloXIosGroupedList(surfaceColor = if (playbackState != null) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                    actions.forEachIndexed { index, action ->
-                                        Column {
-                                            MeloXIosListRow(
-                                                title = action.title,
-                                                subtitle = action.subtitle,
-                                                leading = { MeloXSymbolIcon(action.symbol, Modifier.size(22.dp), MaterialTheme.colorScheme.onSurface, iconSize = 21.sp) },
-                                                trailing = action.trailing,
-                                                showTopSeparator = index > 0,
-                                                onClick = {
-                                                    meloXSelectionHaptic(haptic)
-                                                    action.onClick()
-                                                },
-                                            )
-                                            if (action.showProgress) {
-                                                MeloXThinProgressBar(
-                                                    fraction = action.progressFraction,
-                                                    paused = action.paused,
-                                                    modifier = Modifier.padding(start = 50.dp, end = 16.dp, bottom = 10.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
                             }
 
                             SongActionPage.Sleep -> {
@@ -691,32 +873,35 @@ fun MeloXSongActionsOverlay(
                                     Row(
                                         Modifier.fillMaxWidth().height(58.dp).clickable(enabled = !busy) {
                                             busy = true
-                                            if (playlist.specialType == 5) {
-                                                // 「我喜欢的音乐」必须走 song/like：
-                                                // playlist/manipulate/tracks 写进去的歌，
-                                                // 服务端 like/get 可能读不到（用户实测
-                                                // 660 vs 659，缺的正是这样加的一首）。
-                                                if (unifiedFavoritesEnabled) {
-                                                    MeloXUnifiedFavorites.set(
-                                                        app,
-                                                        MeloXUnifiedFavorites.fromNetease(song),
-                                                        true,
-                                                    )
-                                                }
-                                                NeteaseFavoriteSync.submit(app, song.id, true) { result ->
-                                                    scope.launch {
-                                                        result.onSuccess { onDismiss() }
-                                                            .onFailure { message = it.message }
-                                                        busy = false
+                                            scope.launch {
+                                                runCatching {
+                                                    if (playlist.specialType == 5) {
+                                                        // 「我喜欢的音乐」必须走 song/like：
+                                                        // playlist/manipulate/tracks 写进去的歌，
+                                                        // 服务端 like/get 可能读不到（用户实测
+                                                        // 660 vs 659，缺的正是这样加的一首）。
+                                                        // ★ 2026-11-29：走 NeteaseFavoriteSync，
+                                                        //   别让这次写入随 scope 取消而丢失。
+                                                        if (unifiedFavoritesEnabled) {
+                                                            MeloXUnifiedFavorites.set(
+                                                                app,
+                                                                MeloXUnifiedFavorites.fromNetease(song),
+                                                                true,
+                                                            )
+                                                        }
+                                                        com.lladlam.melox.core.network.NeteaseFavoriteSync.submit(
+                                                            cookie = NeteaseSessionStore.readCookie(app),
+                                                            songId = song.id,
+                                                            liked = true,
+                                                            queueOffline = true,
+                                                        )
+                                                    } else {
+                                                        ops.addSongToPlaylist(song.id, playlist.id)
                                                     }
                                                 }
-                                            } else {
-                                                scope.launch {
-                                                    runCatching { ops.addSongToPlaylist(song.id, playlist.id) }
-                                                        .onSuccess { onDismiss() }
-                                                        .onFailure { message = it.message }
-                                                    busy = false
-                                                }
+                                                    .onSuccess { onDismiss() }
+                                                    .onFailure { message = it.message }
+                                                busy = false
                                             }
                                         },
                                         verticalAlignment = Alignment.CenterVertically,
@@ -805,7 +990,7 @@ fun MeloXSongActionsOverlay(
                             }
                             SongActionPage.ShareContacts -> {
                                 if (busy && shareContacts.isEmpty()) LoadingRow(stringResource(R.string.player_loading_contacts))
-                                LazyColumn(Modifier.fillMaxWidth().height(350.dp)) { items(shareContacts, key = { "share-${it.id}" }) { contact -> Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { busy = true; scope.launch { runCatching { social.sendSongToUser(song.id, contact.id) }.onSuccess { message = context.getString(R.string.player_sent_to, contact.name); page = SongActionPage.Main }.onFailure { message = it.message ?: context.getString(R.string.player_send_failed) }; busy = false } }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { AsyncImage(contact.avatarUrl, null, contentScale = ContentScale.Crop, modifier = Modifier.size(44.dp)); Column(Modifier.weight(1f).padding(start = 10.dp)) { Text(contact.name, color = MaterialTheme.colorScheme.onSurface); if (contact.signature.isNotBlank()) Text(contact.signature, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f), fontSize = 11.sp, maxLines = 1) } } } }
+                                LazyColumn(Modifier.fillMaxWidth().height(350.dp)) { items(shareContacts, key = { "share-${it.id}" }) { contact -> Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { busy = true; scope.launch { runCatching { social.sendSongToUser(song.id, contact.id) }.onSuccess { message = context.getString(R.string.player_sent_to, contact.name); page = SongActionPage.Main }.onFailure { message = it.message ?: context.getString(R.string.player_send_failed) }; busy = false } }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { AsyncImage(contact.avatarUrl, null, contentScale = ContentScale.Crop, modifier = Modifier.size(44.dp)); Column(Modifier.weight(1f).padding(start = 10.dp)) { Text(contact.name, color = Color.White); if (contact.signature.isNotBlank()) Text(contact.signature, color = Color.White.copy(alpha = .45f), fontSize = 11.sp, maxLines = 1) } } } }
                                 ActionItem(stringResource(R.string.player_back), "‹") { page = SongActionPage.Main }
                             }
                             SongActionPage.CommentReplies -> {
@@ -998,7 +1183,58 @@ fun MeloXSongActionsOverlay(
                                 ActionItem(stringResource(R.string.player_back), "‹") { page = SongActionPage.Main }
                             }
                         }
-                    }
+        }
+    }
+
+}
+
+}
+
+/**
+ * ⋯ 菜单的 Glasmio 玻璃外壳（iOS 26/27 modal sheet）。
+ *
+ * ⚠ 必须在这里注入 `LocalGlassColors` / `LocalGlassAppearance`：
+ *   `GlasmioBottomSheet` 与 `GlasmioGroupedList` / `GlasmioListRow` 的配色全部读
+ *   `LocalGlassColors.current`，而播放页这棵子树**不在**底栏的 Glasmio 主题范围内
+ *   （`MeloXGlasmioOfficialChrome` 的 CompositionLocalProvider 只包住底栏本身）。
+ * ⚠ 背板：优先用 App 级 Glasmio 录制背板（`LocalGlasmioBackdrop`，由 MeloXApp 根节点
+ *   provide）；拿不到时退回 `LocalBlurBackdrop`（正是 `GlasmioBottomSheet` 的默认值）。
+ */
+@Composable
+internal fun GlasmioActionsSheet(
+    onDismiss: () -> Unit,
+    title: String,
+    visible: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val isDark = isMeloXDarkTheme()
+    val glassColors = remember(isDark) { defaultGlassColors(isDark) }
+    // 🔴🔴 `GlasmioBottomSheet` 内部是 `Dialog`（`usePlatformDefaultWidth=false`，独立 window）。
+    //   `LocalGlassBackdrop` / `LocalBlurBackdrop` 的默认值都是 **error(...)**（不是空背板），
+    //   所以「不传 backdrop」或「传 null 后回退到 LocalBlurBackdrop」都会在组合期直接抛异常。
+    //   ⇒ 必须永远传一个非空 Backdrop：有 App 级录制背板就用它，没有就现场建一个空层
+    //     （空层只出玻璃底色，不采样内容，但绝不抛）。
+    //   ⚠ **不要再自己包 `rememberCrossWindowBackdrop`**：`GlasmioSheetSurface` 内部
+    //     已经包过了（IosOverlays.kt:「Modal sheet surfaces render in a separate dialog
+    //     window … sample it with window-space coordinates」），外面再包一层是纯冗余。
+    val backdrop = LocalGlasmioBackdrop.current ?: rememberLayerBackdrop()
+    CompositionLocalProvider(
+        LocalGlassColors provides glassColors,
+        LocalGlassAppearance provides GlassAppearance(),
+    ) {
+        GlasmioBottomSheet(
+            onDismissRequest = onDismiss,
+            // ★ 常驻挂载 + `visible` 驱动：Glasmio 的 sheet 有自己的隐藏动画
+            //   （`sheetState.hide()` → `presented=false` → 自动从树上摘掉 Dialog）。
+            //   ⛔ 不要用 `if (visible)` 包住整个调用 —— 那样一点关闭就瞬间消失、
+            //   看不到官方的退场 spring（「展开细节」的一半在这里）。
+            visible = visible,
+            skipPartiallyExpanded = true,
+            fitContent = true,
+            backdrop = backdrop,
+            title = title,
+        ) {
+            content()
         }
     }
 }
@@ -1021,12 +1257,8 @@ private fun ActionHeader(song: SearchSong, title: String) {
 @Composable
 private fun ActionItem(title: String, symbol: String, onClick: () -> Unit) {
     val foreground = MaterialTheme.colorScheme.onSurface
-    val haptic = meloXHaptic()
     Row(
-        Modifier.fillMaxWidth().height(46.dp).clickable(onClick = {
-            meloXSelectionHaptic(haptic)
-            onClick()
-        }).padding(horizontal = 6.dp),
+        Modifier.fillMaxWidth().height(46.dp).clickable(onClick = onClick).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

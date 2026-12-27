@@ -983,10 +983,12 @@ object YouTube {
             }
         }
 
-    suspend fun playlist(playlistId: String): Result<PlaylistPage> =
+    suspend fun playlist(playlistId: String): Result<PlaylistPage> = playlist(playlistId, innerTube)
+
+    private suspend fun playlist(playlistId: String, transport: InnerTube): Result<PlaylistPage> =
         runCatching {
             val response =
-                innerTube
+                transport
                     .browse(
                         client = WEB_REMIX,
                         browseId = "VL$playlistId",
@@ -1060,6 +1062,16 @@ object YouTube {
                 ?.avatarViewModel?.image?.sources?.firstOrNull()
                 ?.url
 
+            // 歌单「保存到资料库 / 移除」的 feedback token（YouTube Music 页头菜单）。
+            val headerMenuItems = header?.buttons?.firstOrNull()?.menuRenderer?.items
+                ?: response.header?.musicHeaderRenderer?.buttons?.firstOrNull()?.menuRenderer?.items
+            val libraryTokens = PageHelper.extractLibraryTokensFromMenuItems(headerMenuItems)
+            // 「已保存」以 header 图标当前状态为准（BOOKMARK/LIBRARY_SAVED），
+            // 不能用 token 推断：未收藏时 removeToken 同样非空（它是 toggle 后的 token）。
+            val isSavedToLibrary = headerMenuItems?.any { item ->
+                PageHelper.isSavedLibraryIcon(item.toggleMenuServiceItemRenderer?.defaultIcon?.iconType)
+            } == true
+
             PlaylistPage(
                 playlist =
                     PlaylistItem(
@@ -1114,6 +1126,9 @@ object YouTube {
                         isEditable = editable,
                         description = description,
                         authorAvatarUrl = authorAvatarUrl,
+                        libraryAddToken = libraryTokens.addToken,
+                        libraryRemoveToken = libraryTokens.removeToken,
+                        isSavedToLibrary = isSavedToLibrary,
                     ),
                 songs = run {
                     val twoColShelf =
@@ -1188,10 +1203,12 @@ object YouTube {
             )
         }
 
-    suspend fun playlistContinuation(continuation: String): Result<PlaylistContinuationPage> =
+    suspend fun playlistContinuation(continuation: String): Result<PlaylistContinuationPage> = playlistContinuation(continuation, innerTube)
+
+    private suspend fun playlistContinuation(continuation: String, transport: InnerTube): Result<PlaylistContinuationPage> =
         runCatching {
             val response =
-                innerTube
+                transport
                     .browse(
                         client = WEB_REMIX,
                         continuation = continuation,
@@ -1847,13 +1864,12 @@ object YouTube {
             )
         }
 
-    suspend fun library(
-        browseId: String,
-        tabIndex: Int = 0,
-    ): Result<LibraryPage> =
+    suspend fun library(browseId: String, tabIndex: Int = 0): Result<LibraryPage> = library(browseId, tabIndex, innerTube)
+
+    private suspend fun library(browseId: String, tabIndex: Int, transport: InnerTube): Result<LibraryPage> =
         runCatching {
             val response =
-                innerTube
+                transport
                     .browse(
                         client = WEB_REMIX,
                         browseId = browseId,
@@ -1924,10 +1940,12 @@ object YouTube {
             }
         }
 
-    suspend fun libraryContinuation(continuation: String) =
+    suspend fun libraryContinuation(continuation: String) = libraryContinuation(continuation, innerTube)
+
+    private suspend fun libraryContinuation(continuation: String, transport: InnerTube): Result<LibraryContinuationPage> =
         runCatching {
             val response =
-                innerTube
+                transport
                     .browse(
                         client = WEB_REMIX,
                         continuation = continuation,
@@ -3356,10 +3374,12 @@ object YouTube {
                 }!!
         }
 
-    suspend fun visitorData(): Result<String> =
+    suspend fun visitorData(): Result<String> = visitorData(innerTube)
+
+    private suspend fun visitorData(transport: InnerTube): Result<String> =
         runCatching {
             Json
-                .parseToJsonElement(innerTube.getSwJsData().bodyAsText().substring(5))
+                .parseToJsonElement(transport.getSwJsData().bodyAsText().substring(5))
                 .jsonArray[0]
                 .jsonArray[2]
                 .jsonArray
@@ -3377,9 +3397,11 @@ object YouTube {
      * official app's account switcher shows. [YouTubeChannel.pageId] is what
      * selects one; the personal channel has none.
      */
-    suspend fun accounts(): Result<List<YouTubeChannel>> =
+    suspend fun accounts(): Result<List<YouTubeChannel>> = accounts(innerTube)
+
+    private suspend fun accounts(transport: InnerTube): Result<List<YouTubeChannel>> =
         runCatching {
-            val raw = innerTube.accountsList(YouTubeClient.WEB_ACCOUNTS).bodyAsText()
+            val raw = transport.accountsList(YouTubeClient.WEB_ACCOUNTS).bodyAsText()
             // Found wherever they are, rather than walked down a path.
             //
             // Two attempts at that path both missed: the response is a popup
@@ -3449,17 +3471,53 @@ object YouTube {
         get() = innerTube.authUser
         set(value) { innerTube.authUser = value }
 
-    suspend fun accountInfo(): Result<AccountInfo> =
-        runCatching {
-            innerTube
-                .accountMenu(WEB_REMIX)
-                .body<AccountMenuResponse>()
-                .actions[0]
-                .openPopupAction.popup.multiPageMenuRenderer
-                .header
-                ?.activeAccountHeaderRenderer
-                ?.toAccountInfo()!!
+    suspend fun accountInfo(): Result<AccountInfo> = accountInfo(innerTube)
+
+    /** Authenticated catalog reads use an isolated transport; never change the live player's account. */
+    class ChannelCatalog internal constructor(private val transport: InnerTube) {
+        suspend fun accounts(): Result<List<YouTubeChannel>> = YouTube.accounts(transport)
+        suspend fun playlist(id: String): Result<PlaylistPage> = YouTube.playlist(id, transport)
+        suspend fun playlistContinuation(cursor: String): Result<PlaylistContinuationPage> = YouTube.playlistContinuation(cursor, transport)
+        suspend fun library(id: String): Result<LibraryPage> = YouTube.library(id, 0, transport)
+        suspend fun libraryContinuation(cursor: String): Result<LibraryContinuationPage> = YouTube.libraryContinuation(cursor, transport)
+    }
+
+    suspend fun <T> withChannelCatalog(cookie: String, visitor: String, syncId: String, channel: String,
+        authIndex: String, requestLocale: YouTubeLocale, read: suspend (ChannelCatalog) -> T): T =
+        InnerTube(useDiskCache = false).use { transport ->
+            transport.locale = requestLocale
+            transport.visitorData = visitor.takeIf(String::isNotBlank)
+            transport.dataSyncId = syncId.takeIf(String::isNotBlank)
+            transport.pageId = channel.takeIf(String::isNotBlank)
+            transport.authUser = authIndex
+            transport.cookie = cookie.takeIf(String::isNotBlank)
+            read(ChannelCatalog(transport))
         }
+
+    /** Validate a challenge or channel without mutating the running player's account or disk cache. */
+    suspend fun probeAccount(cookie: String, visitor: String, syncId: String, channel: String,
+        authIndex: String, requestLocale: YouTubeLocale): Pair<AccountInfo, String> = InnerTube(useDiskCache = false).use { isolated ->
+        isolated.locale = requestLocale
+        isolated.visitorData = visitor.takeIf(String::isNotBlank)
+        isolated.dataSyncId = syncId.takeIf(String::isNotBlank)
+        isolated.pageId = channel.takeIf(String::isNotBlank)
+        isolated.authUser = authIndex
+        var actualVisitor = visitor
+        if (actualVisitor.isBlank()) {
+            val result = visitorData(isolated)
+            result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+            actualVisitor = result.getOrNull().orEmpty()
+            isolated.visitorData = actualVisitor.takeIf(String::isNotBlank)
+        }
+        isolated.cookie = cookie
+        accountInfo(isolated).getOrThrow() to actualVisitor
+    }
+
+    private suspend fun accountInfo(transport: InnerTube): Result<AccountInfo> = runCatching {
+        transport.accountMenu(WEB_REMIX).body<AccountMenuResponse>().actions[0]
+            .openPopupAction.popup.multiPageMenuRenderer.header?.activeAccountHeaderRenderer?.toAccountInfo()
+            ?: error("YouTube Music did not return an authenticated account")
+    }
 
     suspend fun feedback(tokens: List<String>): Result<Boolean> =
         runCatching {
@@ -3521,6 +3579,31 @@ object YouTube {
             } else {
                 removeSongFromLibrary(videoId).getOrThrow()
             }
+        }
+
+    /**
+     * Save (true) / unsave (false) a playlist to the YouTube Music library.
+     * Uses fresh feedback tokens from the playlist page for reliability.
+     */
+    suspend fun savePlaylist(playlistId: String, save: Boolean): Result<Boolean> =
+        runCatching {
+            val page = playlist(playlistId).getOrThrow()
+            val token =
+                if (save) {
+                    page.playlist.libraryAddToken
+                        ?: throw Exception("Add playlist to library token not available")
+                } else {
+                    page.playlist.libraryRemoveToken
+                        ?: throw Exception("Remove playlist from library token not available")
+                }
+            feedback(listOf(token)).getOrThrow()
+        }
+
+    /** Whether the current account has saved this playlist to the library. */
+    suspend fun isPlaylistSaved(playlistId: String): Result<Boolean> =
+        runCatching {
+            val page = playlist(playlistId).getOrThrow()
+            page.playlist.isSavedToLibrary
         }
 
     suspend fun getMediaInfo(videoId: String): Result<MediaInfo> =

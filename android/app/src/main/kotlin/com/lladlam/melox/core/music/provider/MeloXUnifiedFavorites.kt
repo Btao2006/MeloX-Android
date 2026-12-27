@@ -2,22 +2,16 @@ package com.lladlam.melox.core.music.provider
 
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
-import com.lladlam.melox.core.account.NeteaseSessionStore
-import com.lladlam.melox.core.library.NeteaseLibraryClient
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.core.music.model.AudioQualityTier
 import com.lladlam.melox.core.music.model.MeloXTrackJson
-import com.lladlam.melox.core.music.model.MusicAlbumRef
-import com.lladlam.melox.core.music.model.MusicArtistRef
 import com.lladlam.melox.core.music.model.MusicPlaylistSummary
 import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.model.ProviderTrackMetadata
-import com.lladlam.melox.core.music.model.TrackAvailability
 import com.lladlam.melox.core.music.model.rank
-import com.lladlam.melox.core.network.NeteaseSearchClient
-import com.lladlam.melox.core.provider.local.LocalMusicRepository
+import com.lladlam.melox.core.provider.netease.toLegacyNeteaseFavorite
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +24,7 @@ import org.json.JSONArray
  * its full [MusicTrack] metadata so playback still works after a restart.
  */
 object MeloXUnifiedFavorites {
-    const val PlaylistId = "melox_unified_favorites"
+    const val PlaylistId = UnifiedFavoritesPlaylistId
     /** Stable negative id used by the legacy Library UI, which keys rows by Long. */
     const val LegacyPlaylistId: Long = -0x4D454C4F58L
 
@@ -40,7 +34,6 @@ object MeloXUnifiedFavorites {
     private const val KeyTracks = "tracks"
     private const val KeyTracksCorruptBackup = "tracks_corrupt_backup"
     private const val DurationToleranceMs = 10_000L
-    private const val PageSize = 100
 
     private val revisionState = mutableIntStateOf(0)
     private val writeLock = Any()
@@ -118,6 +111,7 @@ object MeloXUnifiedFavorites {
             current.filterNot { sameSong(it, track) }
         }
         writeTracks(context, updated, removed = current.map { it.id }.toSet() - updated.map { it.id }.toSet())
+        Unit
     }
 
     fun remove(context: Context, track: MusicTrack) = set(context, track, false)
@@ -130,6 +124,7 @@ object MeloXUnifiedFavorites {
         val item = updated.removeAt(index)
         updated.add(newIndex.coerceIn(0, updated.size), item)
         writeTracks(context, updated)
+        Unit
     }
 
     /**
@@ -140,118 +135,51 @@ object MeloXUnifiedFavorites {
         val report = withContext(Dispatchers.IO) {
             val app = context.applicationContext
             val existing = readTracks(app)
-            val migrated = mutableListOf<MusicTrack>()
+            val snapshots = mutableListOf<Pair<MusicSource, FavoriteImportRead.Ready>>()
             val failures = mutableListOf<Failure>()
             for (source in sources) {
                 runCatching { loadFavorites(app, source) }
-                    .onSuccess { migrated += it }
+                    .onSuccess { snapshots += source to it }
                     .onFailure { error ->
                         if (error is CancellationException) throw error
                         failures += Failure(source, error.message ?: "${source.displayName} 收藏读取失败")
                     }
             }
-            val merged = TrackAggregation.aggregate(existing + migrated)
-                .mapNotNull { it.recommendation?.track }
-            writeTracks(app, merged, notify = false)
-            prefs(app).edit()
-                .putBoolean(KeyInitialized, true)
-                .putBoolean(KeyEnabled, true)
-                .apply()
-            Report(merged.size, failures)
+            synchronized(writeLock) {
+                // If a lease expires while metadata is merged/encoded, discard that source
+                // and rebuild. Each retry removes at least one result, including empty snapshots.
+                val pending = snapshots.toMutableList()
+                var merged: List<MusicTrack>
+                while (true) {
+                    val stale = mutableSetOf<MusicSource>()
+                    merged = mergeImportedFavorites(existing, readTracks(app), pending.flatMap { it.second.tracks })
+                    val written = writeTracks(app, merged, notify = false, beforePersist = {
+                        pending.filterNot { it.second.current() }.mapTo(stale) { it.first }
+                        stale.isEmpty()
+                    })
+                    if (written) break
+                    pending.removeAll { it.first in stale }
+                    stale.forEach { failures += Failure(it, "收藏来源或账号已切换") }
+                }
+                prefs(app).edit()
+                    .putBoolean(KeyInitialized, true)
+                    .putBoolean(KeyEnabled, true)
+                    .apply()
+                Report(merged.size, failures)
+            }
         }
         bumpRevision()
         return report
     }
 
-    fun fromNetease(song: SearchSong): MusicTrack = MusicTrack(
-        id = MusicResourceId(MusicSource.Netease, song.id.toString()),
-        title = song.name,
-        artists = song.artists.split(" / ")
-            .map(String::trim)
-            .filter(String::isNotBlank)
-            .map { MusicArtistRef(name = it) }
-            .ifEmpty { listOf(MusicArtistRef(name = "未知歌手")) },
-        album = song.album.takeIf(String::isNotBlank)?.let {
-            MusicAlbumRef(name = it, artworkUrl = song.artworkUrl)
-        },
-        artworkUrl = song.artworkUrl,
-        durationMs = song.durationMs.takeIf { it > 0L },
-        availability = TrackAvailability.Playable,
-        providerMetadata = ProviderTrackMetadata.Netease(song.id),
-        bestQuality = song.bestQuality,
-        bestBitrate = song.bestBitrate,
-    )
+    fun fromNetease(song: SearchSong): MusicTrack = song.toLegacyNeteaseFavorite()
 
-    private suspend fun loadFavorites(context: Context, source: MusicSource): List<MusicTrack> = when (source) {
-        MusicSource.Netease -> loadNeteaseFavorites(context)
-        MusicSource.Local -> LocalMusicRepository(context).tracks()
-            .filter { it.isFavorite }
-            .map(::fromLocal)
-        else -> loadProviderFavorites(context, source)
-    }
-
-    private suspend fun loadNeteaseFavorites(context: Context): List<MusicTrack> {
-        val cookie = NeteaseSessionStore.readCookie(context)
-        if (!NeteaseSessionStore.containsMusicU(cookie)) error("请先登录网易云音乐")
-        val client = NeteaseLibraryClient(cookieProvider = { cookie })
-        val profile = NeteaseSearchClient(cookieProvider = { cookie }).accountProfile()
-        val ids = client.likedSongIdsBlocking(profile.userId)
-        return ids.chunked(100)
-            .flatMap { chunk -> client.songDetailsBlocking(chunk) }
-            .map(::fromNetease)
-    }
-
-    private suspend fun loadProviderFavorites(context: Context, source: MusicSource): List<MusicTrack> {
-        val provider = MeloXMusicProviders.create(context)[source]
-            ?: error("${source.displayName} 当前不可用")
-        val library = provider as? UserLibraryCapability
-            ?: error("${source.displayName} 当前不提供个人音乐库")
-        val playlists = provider as? PlaylistCapability
-            ?: error("${source.displayName} 当前不提供歌单读取")
-        val all = loadAllMusicPages(key = { it.id }) { page ->
-            library.userPlaylists(page = page, pageSize = PageSize)
-        }
-        val liked = all.firstOrNull { isLikedPlaylist(it.title) }
-            ?: error("未找到「我喜欢」或「Liked songs」歌单")
-        return playlists.loadAllPlaylistTracks(liked, pageSize = 200).tracks
-    }
-
-    private fun fromLocal(record: com.lladlam.melox.core.provider.local.LocalTrackRecord): MusicTrack =
-        MusicTrack(
-            id = MusicResourceId(MusicSource.Local, record.fileKey),
-            title = record.recognizedTitle ?: record.title.ifBlank { record.displayName },
-            artists = listOf(
-                MusicArtistRef(
-                    name = record.recognizedArtist ?: record.artist.ifBlank { "未知歌手" },
-                ),
-            ),
-            album = (record.recognizedAlbum ?: record.album)
-                .takeIf(String::isNotBlank)
-                ?.let { MusicAlbumRef(name = it, artworkUrl = record.recognizedArtworkUrl ?: record.artworkUri) },
-            artworkUrl = record.recognizedArtworkUrl ?: record.artworkUri,
-            durationMs = record.durationMs.takeIf { it > 0L },
-            availability = TrackAvailability.Playable,
-            providerMetadata = ProviderTrackMetadata.Local(
-                contentUri = record.contentUri,
-                fileKey = record.fileKey,
-            ),
+    private suspend fun loadFavorites(context: Context, source: MusicSource): FavoriteImportRead.Ready {
+        val provider = MeloXMusicProviders.create(context)[source] ?: error("${source.displayName} 当前不可用")
+        return selectFavoriteImport(
+            { (provider as? LeasedFavoriteImports)?.selectedFavoriteImport() ?: FavoriteImportRead.NotSelected },
+            { provider.favoriteTracksForImport() },
         )
-
-    private fun isLikedPlaylist(title: String): Boolean {
-        val value = title.trim().lowercase()
-        return value in setOf(
-            "我喜欢",
-            "我喜欢的音乐",
-            "喜欢的音乐",
-            "我的喜欢",
-            "我的收藏",
-            "liked songs",
-            "liked",
-            "favorites",
-            "favourites",
-            "my favorites",
-            "favorite songs",
-        ) || value.contains("liked songs") || value.contains("我喜欢的音乐")
     }
 
     private fun sameSong(left: MusicTrack, right: MusicTrack): Boolean {
@@ -281,7 +209,8 @@ object MeloXUnifiedFavorites {
         FavoriteSnapshot(raw, tracks, FavoriteTrackIndex(tracks)).also { snapshotCache[appContext] = it }
     }
 
-    private fun writeTracks(context: Context, tracks: List<MusicTrack>, notify: Boolean = true, removed: Set<MusicResourceId> = emptySet()) {
+    private fun writeTracks(context: Context, tracks: List<MusicTrack>, notify: Boolean = true, removed: Set<MusicResourceId> = emptySet(),
+                            beforePersist: () -> Boolean = { true }): Boolean {
         synchronized(writeLock) {
             val raw = prefs(context).getString(KeyTracks, null).orEmpty()
             // A corrupt payload must never crash a favorite toggle, and must not be
@@ -295,10 +224,13 @@ object MeloXUnifiedFavorites {
                 }
             }
             val array = mergeFavoriteRecords(previous, tracks, removed)
-            prefs(context).edit().putString(KeyTracks, array.toString()).apply()
+            val editor = prefs(context).edit().putString(KeyTracks, array.toString())
+            if (!beforePersist()) return false
+            editor.apply()
             snapshotCache.remove(context.applicationContext)
         }
         if (notify) bumpRevision()
+        return true
     }
 
     private fun prefs(context: Context) = context.applicationContext
@@ -306,19 +238,6 @@ object MeloXUnifiedFavorites {
 
     private fun bumpRevision() {
         revisionState.intValue++
-    }
-}
-
-/** Index only narrows candidates; duration matching retains the existing favorite semantics. */
-internal class FavoriteTrackIndex(tracks: List<MusicTrack>) {
-    private val byKey = tracks.groupBy(TrackAggregation::keyOf)
-
-    fun contains(track: MusicTrack): Boolean {
-        val duration = track.durationMs?.takeIf { it > 0L }
-        return byKey[TrackAggregation.keyOf(track)].orEmpty().any { candidate ->
-            val candidateDuration = candidate.durationMs?.takeIf { it > 0L }
-            duration == null || candidateDuration == null || abs(duration - candidateDuration) <= 10_000L
-        }
     }
 }
 
@@ -334,8 +253,7 @@ internal fun mergeFavoriteRecords(previous: JSONArray, tracks: List<MusicTrack>,
         val encoded = MeloXTrackJson.encode(track)
         oldRecords[track.id]?.let { old ->
             // Preserve opaque top-level extension data, but don't resurrect removed standard fields.
-            val known = setOf("source", "id", "title", "artists", "album", "artwork", "durationMs", "availability", "bestQuality", "bestBitrate", "metadata")
-            old.keys().forEach { key -> if (key !in known) encoded.put(key, old.get(key)) }
+            MeloXTrackJson.copyUnknownTrackFields(old, encoded)
             val metadata = old.optJSONObject("metadata")
             if (track.providerMetadata == ProviderTrackMetadata.Empty && metadata?.optString("type") !in setOf(null, "empty")) {
                 encoded.put("metadata", metadata)

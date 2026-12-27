@@ -234,47 +234,102 @@ class MeloXFloatingLyricsService : Service() {
         val density = resources.displayMetrics.density
         val highContrast = MeloXSettingsPreferences.boolean(this, "floating_lyrics_high_contrast", true)
         val fontSize = MeloXSettingsPreferences.int(this, "floating_lyrics_font_size", 18).coerceIn(14, 28)
+        // Width in dp of the lyric bar (QQ Music parity). Default matches the historical 330dp.
+        val widthDp = MeloXSettingsPreferences.int(this, "floating_lyrics_width", 330).coerceIn(200, 560)
+        // Background opacity 0f..1f; 0 means "use the high-contrast preset" for back-compat.
+        val bgAlphaPref = MeloXSettingsPreferences.float(this, "floating_lyrics_bg_alpha", 0f)
+        val containerAlpha = if (bgAlphaPref > 0f) bgAlphaPref.coerceIn(0.05f, 1f) else 1f
+        val baseBgColor = if (highContrast) Color.argb(205, 12, 12, 16) else Color.argb(125, 18, 18, 22)
+        // "No background" mode: render bare lyric text with no rounded box or border —
+        // the QQ-Music-style status-bar look (lyrics-only, overlaid directly on the bar).
+        val noBackground = MeloXSettingsPreferences.boolean(this, "floating_lyrics_no_background", false)
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding((18 * density).toInt(), (10 * density).toInt(), (18 * density).toInt(), (10 * density).toInt())
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(if (highContrast) Color.argb(205, 12, 12, 16) else Color.argb(125, 18, 18, 22))
+            if (noBackground) {
+                // Drop the box padding too so text hugs the bar edge; position is
+                // controlled by the y-offset slider.
+                setPadding((6 * density).toInt(), (2 * density).toInt(), (6 * density).toInt(), (2 * density).toInt())
+            } else {
+                setPadding((18 * density).toInt(), (10 * density).toInt(), (18 * density).toInt(), (10 * density).toInt())
+            }
+            background = if (noBackground) null else android.graphics.drawable.GradientDrawable().apply {
+                val a = (Color.alpha(baseBgColor) * containerAlpha).toInt().coerceIn(0, 255)
+                setColor(Color.argb(a, Color.red(baseBgColor), Color.green(baseBgColor), Color.blue(baseBgColor)))
                 cornerRadius = 22 * density
                 setStroke((1 * density).toInt(), Color.argb(75, 255, 255, 255))
             }
         }
+        val primaryColor = readTextColor()
+        val align = readAlignGravity()
         primaryText = TextView(this).apply {
-            setTextColor(Color.WHITE)
+            setTextColor(primaryColor)
             textSize = fontSize.toFloat()
-            gravity = Gravity.CENTER
+            gravity = align
             maxLines = 2
             text = getString(R.string.floating_lyrics_title)
         }
         secondaryText = TextView(this).apply {
-            setTextColor(Color.argb(150, 255, 255, 255))
+            setTextColor(deriveSecondaryColor(primaryColor))
             textSize = (fontSize * .68f).coerceAtLeast(10f)
-            gravity = Gravity.CENTER
+            gravity = align
             maxLines = 1
         }
         container.addView(primaryText, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT))
         container.addView(secondaryText, LinearLayout.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT).apply { topMargin = (3 * density).toInt() })
+        val clickPause = MeloXSettingsPreferences.boolean(this, "floating_lyrics_click_pause", false)
+        if (clickPause) {
+            // Tap the lyric bar to toggle play/pause. Drag still works: makeDraggable only
+            // consumes moves, and a tap without movement falls through to performClick.
+            container.setOnClickListener { togglePlayback() }
+        }
         val params = WindowManager.LayoutParams(
-            (330 * density).toInt(),
+            (widthDp * density).toInt(),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                // Let taps on the lyric row reach it while staying non-focusable.
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = (18 * density).toInt()
-            y = (110 * density).toInt()
+            // Docking height below the status bar; user can still drag from here.
+            y = (MeloXSettingsPreferences.float(this@MeloXFloatingLyricsService, "floating_lyrics_y_offset", 110f).coerceIn(0f, 400f).toInt() * density).toInt()
         }
         makeDraggable(container, params)
         manager.addView(container, params)
         overlay = container
+    }
+
+    /** Reads the user-selected lyric color as an ARGB int; falls back to white. */
+    private fun readTextColor(): Int {
+        val hex = MeloXSettingsPreferences.string(this, "floating_lyrics_text_color", "")
+        if (hex.isBlank()) return Color.WHITE
+        return runCatching { Color.parseColor(hex) }.getOrDefault(Color.WHITE)
+    }
+
+    /** Derives the secondary (translation/romanization) color from the primary by reducing alpha. */
+    private fun deriveSecondaryColor(primary: Int): Int = Color.argb(
+        (Color.alpha(primary) * 0.59f).toInt().coerceIn(0, 255),
+        Color.red(primary),
+        Color.green(primary),
+        Color.blue(primary),
+    )
+
+    private fun readAlignGravity(): Int {
+        return when (MeloXSettingsPreferences.string(this, "floating_lyrics_align", "center")) {
+            "start" -> Gravity.START
+            "end" -> Gravity.END
+            else -> Gravity.CENTER
+        }
+    }
+
+    private fun togglePlayback() {
+        val player = controller ?: return
+        runCatching { if (player.isPlaying) player.pause() else player.play() }
     }
 
     private fun makeDraggable(view: View, params: WindowManager.LayoutParams) {

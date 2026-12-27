@@ -29,5 +29,6 @@ internal fun lyricInterludeDotBrightness(progress: Float, index: Int): Float {
 internal fun lyricInterludeBreathingScale(elapsedMs: Long, reduceMotion: Boolean): Float {
     if (reduceMotion) return 1f
     val phase = (elapsedMs % BreathPeriodMs).toDouble() / BreathPeriodMs
-    return 1f + sin(phase * 2.0 * PI).toFloat() * .05f
+    // Keep the trough at .95, raise the old 1.05 maximum by 50%.
+    return .95f + .625f * (.5f + .5f * sin(phase * 2.0 * PI).toFloat())
 }

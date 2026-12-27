@@ -62,7 +62,7 @@ import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
 import com.lladlam.melox.ui.song.MeloXSongWikiActivity
 import com.lladlam.melox.ui.song.MeloXSongWikiPage
 import com.lladlam.melox.ui.cloud.MeloXCloudMusicScreen
-import com.lladlam.melox.ui.library.LibraryScreen
+import com.lladlam.melox.ui.library.MeloXOfflineDownloadsScreen
 import com.lladlam.melox.ui.messages.MessagesScreen
 import com.lladlam.melox.ui.messages.MeloXMessagesActivity
 import com.lladlam.melox.ui.podcast.MeloXPodcastScreen
@@ -455,7 +455,7 @@ private fun DetailPage(
 ) {
     when (intent.getStringExtra("route")) {
         "Podcasts" -> MeloXPodcastScreen(applyStatusBarPadding = true, onExit = onBack)
-        "Downloads" -> LibraryScreen(session = session, onLogin = null, forcedPageName = "Downloads")
+        "Downloads" -> MeloXOfflineDownloadsScreen(onBack = onBack)
         "Cloud" -> MeloXCloudMusicScreen()
     }
     when (intent.component?.className) {

@@ -184,7 +184,7 @@ class BilibiliWbiSignerTest {
             good,
             BilibiliLyricAlignment.selectReplacement(
                 listOf(current, compilation, wrongDuration, good),
-                "BVcurrent:1",
+                current.id,
                 "晴天",
                 "周杰伦",
                 198_000L,
@@ -193,12 +193,25 @@ class BilibiliWbiSignerTest {
         assertNull(
             BilibiliLyricAlignment.selectReplacement(
                 listOf(compilation, wrongDuration),
-                "BVcurrent:1",
+                current.id,
                 "晴天",
                 "周杰伦",
                 198_000L,
             ),
         )
+    }
+
+    @Test
+    fun replacementSelectionSkipsForeignAndUnusableIdsBeforeRanking() {
+        val current = MusicResourceId(MusicSource.Bilibili, "BVcurrent:1")
+        val valid = track("BVgood:2", "晴天", "周杰伦", 199_500L)
+        val malformed = track("unusable", "晴天", "周杰伦", 198_000L)
+        val foreign = malformed.copy(id = MusicResourceId(MusicSource.Local, "BVforeign:3"))
+        fun best(rows: List<MusicTrack>) = BilibiliLyricAlignment.selectReplacement(
+            rows, current, "晴天", "周杰伦", 198_000L,
+        )?.track
+        assertNull(best(listOf(foreign, malformed)))
+        assertEquals(valid, best(listOf(foreign, malformed, valid)))
     }
 
     @Test

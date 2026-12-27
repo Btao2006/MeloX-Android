@@ -14,6 +14,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LegacyLocalPluginTest {
+    @org.junit.Test fun currentPublishedPackageCanUseAllOptInLegacyRoutes() {
+        val migration = "897ff5fc89fe30d63ebd6b45878c8fd8d6d7be3a6499ff337d05ace601914916"
+        val release = "d78fc9b9b4d9fe1a71c9270a1dee36914a7fff64dd0b3e4df2cd6c8e2537f9e6"
+        val previous = "9c202f6067cbae34766baece64bf4d91950c28fda4e5139280780a990d0b63e3"
+        val routes = listOf(LegacyLocalPlugin.search, LegacyLocalPlugin.favorites,
+            LegacyLocalPlugin.playlists, LegacyLocalPlugin.lyrics,
+            requireNotNull(com.lladlam.melox.playback.LegacyPluginPlayback.forLegacy(com.lladlam.melox.core.music.model.MusicSource.Local)))
+        routes.forEach { route ->
+            assertTrue(route.isTrusted(migration))
+            assertFalse(route.approved(migration))
+            org.junit.Assert.assertTrue(route.isTrusted(release))
+            org.junit.Assert.assertTrue(route.isTrusted(previous))
+            org.junit.Assert.assertFalse(route.isTrusted("0".repeat(64)))
+            org.junit.Assert.assertFalse(route.approved(release))
+        }
+    }
+
     private val tracks = List(240) { index ->
         MusicTrack(id = MusicResourceId(LegacyLocalPlugin.search.source, index.toString(16).padStart(64, '0')), title = "Track $index", artists = emptyList())
     }

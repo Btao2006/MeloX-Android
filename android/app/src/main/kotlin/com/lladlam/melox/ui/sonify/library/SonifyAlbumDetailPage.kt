@@ -11,6 +11,7 @@
  * (other providers); MediaController -> PlaybackCommands supplied by the host.
  */
 package com.lladlam.melox.ui.sonify.library
+import com.lladlam.melox.ui.glass.MeloXGlassHeaderScrimToolbarHeight
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -50,7 +51,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.kyant.backdrop.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.ui.sonify.LocalTitlePageBackdrop
 import com.lladlam.melox.ui.sonify.MochiIndexBar
@@ -174,9 +176,11 @@ internal fun SonifyAlbumDetailPage(
                     state = state,
                     modifier = Modifier
                         .fillMaxSize()
-                        .layerBackdrop(titleBackdrop)
+                        .glasmioLayerBackdrop(titleBackdrop)
+                        .glasmioTrackBackdropPosition(titleBackdrop)
                         .background(pageColor),
-                    contentPadding = PaddingValues(bottom = 18.dp, top = 54.dp),
+                    // 顶栏高与 `MeloXGlassHeaderScrimToolbarHeight` 同口径（54dp → 62dp）。
+                    contentPadding = PaddingValues(bottom = 18.dp, top = MeloXGlassHeaderScrimToolbarHeight),
                 ) {
                     item("AlbumHeader") {
                         val album = data
@@ -345,7 +349,7 @@ internal fun SonifyAlbumDetailPage(
                         .align(Alignment.CenterEnd)
                         .sonifyStatusBarsPadding()
                         .navigationBarsPadding()
-                        .padding(top = 54.dp, bottom = 110.dp, end = 2.dp),
+                        .padding(top = MeloXGlassHeaderScrimToolbarHeight, bottom = 110.dp, end = 2.dp),
                 )
             }
         }

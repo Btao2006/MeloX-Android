@@ -31,3 +31,9 @@ internal fun resolveSeekAwarePositionMs(
     if (nearTarget || elapsed >= MeloXSeekSettleTimeoutMs) return MeloXResolvedPosition(reported, settled = true)
     return MeloXResolvedPosition(seek.targetMs, settled = false)
 }
+
+// An unknown timeline duration must not erase a known duration, or borrow one
+// from another song. The deck and controller can change items a callback apart.
+internal fun stableSongDuration(deck: Long?, controller: Long, previous: Long, metadata: Long): Long =
+    deck?.takeIf { it > 0L } ?: controller.takeIf { it > 0L }
+    ?: previous.takeIf { it > 0L } ?: metadata.coerceAtLeast(0L)

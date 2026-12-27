@@ -1,5 +1,8 @@
 package com.lladlam.melox.ui.player
 
+import androidx.compose.ui.res.stringResource
+import com.lladlam.melox.R
+
 import com.lladlam.melox.core.plugin.PluginUiSlot
 import com.lladlam.melox.ui.plugin.PluginUiEntries
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -42,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +75,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -84,6 +89,7 @@ import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSymbolIcon
 import com.lladlam.melox.ui.glass.meloXBackdropBlur
 import com.lladlam.melox.ui.meloXEdgeOverscrollHaptic
+import com.lladlam.melox.ui.MeloXUiMotionRuntime
 import com.lladlam.melox.ui.meloXHaptic
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -149,6 +155,8 @@ fun MeloXQueuePanel(
     val manualQueue = upcoming.filter { it.origin == MeloXQueueOrigin.Manual }
     val continuing = upcoming.filter { it.origin != MeloXQueueOrigin.Manual }
     val listState = rememberLazyListState()
+    // ⚠ 2026-11-10（方案 B）：队列页滚动期间冻结流光背景（`scrollActive`）。
+    MeloXUiMotionRuntime.observeScrollForBackdropNudge(listState)
     val historyItemCount = if (history.isEmpty()) 0 else history.size + 1
 
     LaunchedEffect(state.mediaId, historyItemCount) {
@@ -219,7 +227,7 @@ fun MeloXQueuePanel(
         //   歌词页同位置用 88dp（见 MeloXIOSNowPlayingScene.kt 的 `.padding(top = 88.dp)`），
         //   按钮栏是实心磨砂块、比文字更"重"，取 96dp 与顶部那一行拉开。
         //   横屏不受影响：它的间距由自己的紧凑档与显隐动画共同决定。
-        val modeControlsTopGap = if (compact) 0.dp else 16.dp
+        val modeControlsTopGap = if (compact) 0.dp else 24.dp
         if (modeControlsVisible) {
             QueueModeControlsSurface(
                 state = state,
@@ -309,20 +317,20 @@ fun MeloXQueuePanel(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (history.isNotEmpty()) {
-                        item(key = "history-title") { QueueSectionTitle("历史记录", subdued = true) }
+                        item(key = "history-title") { QueueSectionTitle(stringResource(R.string.settings_section_history), subdued = true) }
                         items(history, key = { "history-${it.entryId}" }) { entry ->
                             QueueRow(entry, state, interactive, onInteract)
                         }
                     }
 
                     if (manualQueue.isNotEmpty()) {
-                        item(key = "manual-title") { QueueSectionTitle("队列") }
+                        item(key = "manual-title") { QueueSectionTitle(stringResource(R.string.queue_manual_title)) }
                         items(manualQueue, key = { "manual-${it.entryId}" }) { entry ->
                             QueueRow(entry, state, interactive, onInteract)
                         }
                     }
 
-                    item(key = "continue-title") { QueueSectionTitle("继续播放") }
+                    item(key = "continue-title") { QueueSectionTitle(stringResource(R.string.queue_continue_title)) }
                     if (continuing.isEmpty()) {
                         item(key = "continue-empty") {
                             Box(Modifier.fillMaxWidth().height(96.dp), contentAlignment = Alignment.Center) {
@@ -399,6 +407,9 @@ private fun Modifier.queueEdgeFade(
 @Composable
 private fun QueueSongHeaderSurface(entry: MeloXQueueEntry) {
     val shape = RoundedCornerShape(22.dp)
+    // ★ 2026-11-29：传给 Coil 的目标解码尺寸（见 `Artwork` 的注释）。
+    val density = LocalDensity.current
+    val thumbSize = remember(density) { with(density) { IntSize(56.dp.roundToPx(), 56.dp.roundToPx()) } }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -413,7 +424,11 @@ private fun QueueSongHeaderSurface(entry: MeloXQueueEntry) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Artwork(entry.artworkUrl, Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)))
+        Artwork(
+            entry.artworkUrl,
+            Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)),
+            targetSizePx = thumbSize,
+        )
         Column(Modifier.weight(1f)) {
             Text(entry.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(entry.artist, color = Color.White.copy(alpha = .62f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
@@ -546,6 +561,11 @@ private fun QueueRow(
     onInteract: () -> Unit = {},
 ) {
     val dragOffset = remember(entry.entryId) { mutableFloatStateOf(0f) }
+    // ★ 2026-11-29：传给 Coil 的目标解码尺寸（见 `Artwork` 的注释）。
+    val rowDensity = LocalDensity.current
+    val thumbSize = remember(rowDensity) {
+        with(rowDensity) { IntSize(48.dp.roundToPx(), 48.dp.roundToPx()) }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -588,7 +608,11 @@ private fun QueueRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Artwork(entry.artworkUrl, Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)))
+        Artwork(
+            entry.artworkUrl,
+            Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)),
+            targetSizePx = thumbSize,
+        )
         Column(Modifier.weight(1f)) {
             Text(entry.title, color = Color.White, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(entry.artist, color = Color.White.copy(alpha = .58f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
@@ -635,15 +659,24 @@ private fun QueueModeButton(
     var showHint by remember { mutableStateOf(false) }
     val haptic = meloXHaptic()
     val density = LocalDensity.current
-    val loadingAlpha = rememberInfiniteTransition(label = "queue-mode-loading").animateFloat(
-        initialValue = 1f,
-        targetValue = .28f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 620, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "queue-mode-loading-alpha",
-    )
+    // 🔴 2026-12-02（静止 60fps 空转根因）：这里原来**无条件**创建 `rememberInfiniteTransition`，
+    //   即使 `loading=false` 也每帧更新 4 个按钮 × 60fps = 240 次/s 状态写入，把整个外壳
+    //   锁在 60fps 重绘上（meilox 静止 0 帧）。改成**只在 `loading=true` 时才创建**：
+    //   `loading` 变 false ⇒ Compose 销毁这个分支 ⇒ InfiniteTransition 停止 ⇒ 不再空转。
+    //   `loadingAlpha` 类型变为 `State<Float>?`，消费点（下方 graphicsLayer）用 `?.value ?: 1f`。
+    val loadingAlpha: State<Float>? = if (loading) {
+        rememberInfiniteTransition(label = "queue-mode-loading").animateFloat(
+            initialValue = 1f,
+            targetValue = .28f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 620, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "queue-mode-loading-alpha",
+        )
+    } else {
+        null
+    }
     // 松手（或按钮被禁用/离开按住态）即收气泡；长按触发时才亮起。
     LaunchedEffect(pressed) {
         if (!pressed) showHint = false
@@ -680,7 +713,7 @@ private fun QueueModeButton(
             modifier = Modifier
                 .size(iconSizeDp)
                 // 呼吸只在绘制相位读值：不重建、不触发本按钮重组。
-                .graphicsLayer { alpha = if (loading) loadingAlpha.value else 1f },
+                .graphicsLayer { alpha = loadingAlpha?.value ?: 1f },
             color = when {
                 // loading 期间按钮是禁用的，但那只是防重入 —— 视觉上不该跟着置灰，
                 // 否则"等一秒"会被读成"这个档位也不可用"。

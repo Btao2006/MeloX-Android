@@ -1,5 +1,12 @@
 package com.lladlam.melox.core.update
 
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -95,6 +102,7 @@ class MeloXUpdateClientTest {
     fun releasesSelectTheSecurityTagAsARelease() {
         val release = client.parseReleases(
             """[{"tag_name":"0.7.4-security","draft":false,"html_url":"https://github.com/MeloX-Third/MeloX-Android/releases/tag/0.7.4-security","assets":[{"name":"MeloX-Android-0.7.4-security-arm64-v8a.apk","browser_download_url":"https://github.com/MeloX-Third/MeloX-Android/releases/download/0.7.4-security/MeloX-Android-0.7.4-security-arm64-v8a.apk"}]}]""",
+            supportedAbis = listOf("arm64-v8a"),
         )
         requireNotNull(release)
         assertEquals("0.7.4-security", release.version)
@@ -119,4 +127,101 @@ class MeloXUpdateClientTest {
         assertEquals("0.5.0", release.version)
         assertEquals("MeloX.apk", release.apkName)
     }
+
+    @Test
+    fun releaseRevisionDoesNotRepeatOrDowngrade() {
+        assertFalse(client.isNewer("0.8.0-v1", "0.8.0"))
+        assertTrue(client.isNewer("0.8.0-v2", "0.8.0-v1"))
+        assertFalse(client.isNewer("0.8.0-v3", "0.8.0-v3"))
+        assertFalse(client.isNewer("0.8.0-v2", "0.8.0-v3"))
+        assertTrue(client.isNewer("0.8.1", "0.8.0-v3"))
+    }
+
+    @Test
+    fun githubSelectsDeviceAbiAndOrdersRevisionsBeforeDates() {
+        val body = """[
+            {"tag_name":"0.8.0-v2","html_url":"https://github.com/MeloX-Third/MeloX-Android/releases/tag/0.8.0-v2","published_at":"2026-12-16T00:00:00Z"},
+            {"tag_name":"0.8.0-v3","html_url":"https://github.com/MeloX-Third/MeloX-Android/releases/tag/0.8.0-v3","published_at":"2026-12-14T00:00:00Z","assets":[
+                {"name":"MeloX-arm64-v8a.apk","browser_download_url":"https://github.com/MeloX-Third/MeloX-Android/releases/download/0.8.0-v3/MeloX-arm64-v8a.apk"},
+                {"name":"MeloX-armeabi-v7a.apk","browser_download_url":"https://github.com/MeloX-Third/MeloX-Android/releases/download/0.8.0-v3/MeloX-armeabi-v7a.apk"}
+            ]}
+        ]""".trimIndent()
+        val arm32 = requireNotNull(client.parseReleases(body, listOf("armeabi-v7a")))
+        assertEquals("0.8.0-v3", arm32.version)
+        assertEquals("MeloX-armeabi-v7a.apk", arm32.apkName)
+        assertEquals("MeloX-arm64-v8a.apk", client.parseReleases(body, listOf("arm64-v8a", "armeabi-v7a"))?.apkName)
+        val x86 = requireNotNull(client.parseReleases(body, listOf("x86_64")))
+        assertEquals(null, x86.apkUrl)
+        assertTrue(x86.pageUrl.endsWith("/0.8.0-v3"))
+    }
+
+    @Test
+    fun incompatibleMirrorDefaultDoesNotOverrideMissingAbi() {
+        val body = """{
+            "version":"0.8.0",
+            "pageUrl":"https://github.com/MeloX-Third/MeloX-Android/releases/tag/0.8.0",
+            "apkUrl":"https://mdl.lladlam.top/app/0.8.0/MeloX-arm64-v8a.apk",
+            "apkName":"MeloX-arm64-v8a.apk",
+            "assets":[{"abi":"arm64-v8a","name":"MeloX-arm64-v8a.apk","url":"https://mdl.lladlam.top/app/0.8.0/MeloX-arm64-v8a.apk"}]
+        }""".trimIndent()
+        assertEquals(null, client.parseManifest(body, listOf("armeabi-v7a")).apkUrl)
+        assertEquals("MeloX-arm64-v8a.apk", client.parseManifest(body, listOf("arm64-v8a")).apkName)
+    }
+
+    @Test
+    fun installedBuildRevisionPreventsRepeatedOrOlderUpdates() {
+        assertTrue(client.isNewer("0.8.0-v3", "0.8.0", currentRevision = 2))
+        assertFalse(client.isNewer("0.8.0-v3", "0.8.0", currentRevision = 3))
+        assertFalse(client.isNewer("0.8.0-v2", "0.8.0", currentRevision = 3))
+        assertFalse(client.isNewer("0.8.0-v1", "0.8.0"))
+        assertTrue(client.isNewer("0.8.0-v3-security", "0.8.0-v2"))
+        assertTrue(client.isNewer("0.8.1", "0.8.0", currentRevision = 20))
+    }
+
+    @Test
+    fun misleadingHttp200FallsBackToMdl() = runBlocking {
+        val seen = mutableListOf<Request>()
+        val client = mirrorClient(seen, byteArrayOf(0x28, 0xb5.toByte(), 0x2f, 0xfd.toByte()), "0.8.0-v3")
+        assertEquals("0.8.0-v3", client.latestStableRelease().version)
+        assertEquals(listOf("mdl-cdn.lladlam.top", "mdl.lladlam.top"), seen.map { it.url.host })
+        assertEquals("identity", seen.first().header("Accept-Encoding"))
+        assertEquals("identity", seen.first().url.queryParameter("format"))
+    }
+
+    @Test
+    fun manualCheckRevalidatesAndDoesNotStopAtOlderCdnRevision() = runBlocking {
+        val seen = mutableListOf<Request>()
+        val client = mirrorClient(seen, manifest("0.8.0-v3"), "0.8.0-v4")
+        assertEquals("0.8.0-v4", client.latestStableRelease(forceSourceBenchmark = true).version)
+        assertEquals(2, seen.size)
+        assertTrue(seen.all { it.cacheControl.noCache })
+    }
+
+    @Test
+    fun mirrorDoesNotApplyArm64DigestToV7aApk() {
+        val prefix = "https://mdl.lladlam.top/app/0.8.0-v3"
+        val json = """{"version":"0.8.0-v3","pageUrl":"https://github.com/MeloX-Third/MeloX-Android/releases/tag/0.8.0-v3",
+            "apkUrl":"$prefix/MeloX-arm64-v8a.apk","apkSha256":"primary-digest","apkBytes":123,
+            "assets":[{"abi":"armeabi-v7a","name":"MeloX-armeabi-v7a.apk","url":"$prefix/MeloX-armeabi-v7a.apk"}]}""".trimIndent()
+        val release = client.parseManifest(json, listOf("armeabi-v7a"))
+        assertEquals("MeloX-armeabi-v7a.apk", release.apkName)
+        assertEquals(null, release.apkSha256)
+        assertEquals(0L, release.apkBytes)
+    }
+
+    private fun mirrorClient(seen: MutableList<Request>, cdnBody: ByteArray, mdlVersion: String) =
+        MeloXUpdateClient(httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            seen += request
+            Response.Builder()
+                .request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body((if (request.url.host == "mdl-cdn.lladlam.top") cdnBody else manifest(mdlVersion))
+                    .toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build())
+
+    private fun manifest(version: String) =
+        """{"version":"$version","pageUrl":"https://github.com/MeloX-Third/MeloX-Android/releases/tag/$version","apkUrl":"https://mdl.lladlam.top/app/$version/MeloX.apk"}"""
+            .toByteArray(Charsets.UTF_8)
+
 }

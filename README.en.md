@@ -30,19 +30,16 @@ The **Windows** and **Linux** editions are in their final verification stage. Th
 
 > MeloX Android is an unofficial open-source project. It is not affiliated with, partnered with, or authorized by NetEase Cloud Music, Xiaomi, Apple, or their related companies.
 
-## Current version: 0.7.5
+## Current version: 0.8.1
 
-`0.7.5` (versionCode **30**, 2026-11-17) completes the Apple Music appearance migration, adds the first-run appearance picker, download progress and MeloX Favorites, improves lyric recognition and fixes several layout/navigation issues.
+2026-12-19 · `versionCode 33` · [Download signed APKs](https://github.com/MeloX-Third/MeloX-Android/releases/tag/0.8.1) for Android 7.0 and later. Choose `arm64-v8a` for most phones or `armeabi-v7a` for 32-bit ARM devices. The official release can update 0.8.0 in place.
 
-- Apple Music UI: Home, Library, Explore, Artist and library secondary pages now use the migrated appearance, liquid glass, hero palette/reflection and page transitions. Dark page backgrounds are pure black.
-- Library: online section first; Local Music only contains downloads. Added download progress with Apple-style bars, saved albums, MeloX Favorites and batch downloads.
-- Player: artist/album/wiki pages animate like settings detail pages, keep the dock/mini player visible, and collapse the player before opening. Added a volume-slider toggle and album release dates.
-- Recognition and lyrics: Bilibili title cleanup, two random audio-file fingerprint segments with 9-second retry, persisted recognition IDs, optional MediaProjection system-audio recognition, and a launcher shortcut.
-- Fixes: predictive-back fullscreen flash, tab-order alignment, default launch page, Messages crash, and Japanese copy shortened using Gramophone terminology.
+- Copy playlists between supported services without changing the originals. Unmatched tracks are skipped.
+- AutoMix keeps intros and adapts fades to timing and loudness. Analysis requests standard quality without overriding your playback preference.
+- Reverse player gestures mid-transition, resume saved queues and open the playlist menu without the icon-library crash. Optional Bilibili video covers are off by default, foreground-only and can be restricted to unmetered networks.
+- Share line-timed lyrics, confirm the visible version before uploading and flag or withdraw contributions.
 
-- Download and full notes: [GitHub Releases](https://github.com/MeloX-Third/MeloX-Android/releases/tag/0.7.5)
-- Version history: [CHANGELOG.md](CHANGELOG.md)
-- This release: [docs/releases/0.7.5.md](docs/releases/0.7.5.md)
+[Release notes and SHA-256 checksums](docs/releases/0.8.1.md) · [Changelog](CHANGELOG.md)
 
 > [!WARNING]
 > Third-party music sources are imported by the user and depend on external services. Sources used for testing before release have failed because of dead endpoints, rate limits, DNS or certificate errors, or unplayable URLs. MeloX cannot guarantee that any third-party source works. If you hit a problem, open Settings → About, scroll to the bottom, export all MeloX logs, and send them to `lladlam114@gmail.com`. Logs may contain account state, song metadata, request URLs, or other private data. Review them before sending.

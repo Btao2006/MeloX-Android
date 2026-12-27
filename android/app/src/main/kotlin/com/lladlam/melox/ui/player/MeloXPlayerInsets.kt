@@ -4,10 +4,14 @@ import android.view.View
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -48,7 +52,7 @@ import kotlinx.coroutines.delay
  * ⚠ 只在**窗口是竖的**（`height >= width`）且读到 > 0 时写入：横屏档这两条 inset 本来就
  *   按契约恒 0（见两个助手的 KDOC），把横屏读数写进来只会污染竖屏取值。
  */
-private object MeloXPlayerInsetCache {
+internal object MeloXPlayerInsetCache {
     var statusBarTopPx: Int = 0
     var navigationBarBottomPx: Int = 0
 }
@@ -59,11 +63,62 @@ private fun meloXLiveStatusBarTopPx(view: View): Int =
         ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())
         ?.top ?: 0
 
-/** 真实底部导航栏高度（忽略可见性）。 */
-private fun meloXLiveNavigationBarBottomPx(view: View): Int =
-    ViewCompat.getRootWindowInsets(view)
+/**
+ * 当前内容区**顶部实际让位的像素高度**（= `meloXPlayerStatusBarsPadding()` 真正 apply 的量）。
+ *
+ * 供需要「反向抵消」的调用方使用：竖屏沉浸封面要把顶边贴到物理屏幕顶，就必须把这一条
+ * 减回去。⚠ 不能自己读 `WindowInsets.statusBars`（Compose 通道在 content 层可能被清零，
+ * 实测 vivo 上读数为 0），必须走这里同一条取数链（平台 Insets API + 挖孔 + 缓存兜底）。
+ */
+internal fun meloXPlayerAppliedStatusBarTopPx(view: View): Int {
+    val compat = ViewCompat.getRootWindowInsets(view)
+    val live = compat
+        ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())
+        ?.top ?: 0
+    val cutout = compat
+        ?.getInsets(WindowInsetsCompat.Type.displayCutout())
+        ?.top ?: 0
+    return maxOf(live, cutout, MeloXPlayerInsetCache.statusBarTopPx)
+}
+
+/**
+ * 播放器区域「底部系统栏让位」的真实像素高度（**带兜底链**）。
+ *
+ * 取数顺序（**只在读到 0 时才往下退**，正常机型第一条就命中 ⇒ 行为与旧版逐像素相同）：
+ * ① `navigationBars`（忽略可见性）—— 竖屏 / 三键导航的正解；
+ * ② `mandatorySystemGestures.bottom` —— 手势导航：vivo **关掉小白条后** `navigationBars`
+ *    通道被系统归 0（实测：白条开 bottom=72px、关后清 0），但手势区高度**与小白条显隐无关**
+ *    （恒定 72px），由这条给出抬升 ⇒ 白条开 / 关两态底部间距一致、不贴底；
+ * ③ `systemGestures.bottom` —— ② 也被清零时的同源退路；
+ * ④ 全为 0 ⇒ 用 `navigation_bar_height`（android 系统 dimen，`getIdentifier` 读资源不涉
+ *    hidden API）兜底，并**钳到 24dp**（手势条带宽实际上限），硬下限 12dp：宁可稍高一点
+ *    也绝不贴底，等权威 inset 到位后轮询会覆盖成真值。
+ *
+ * ⚠ 与主界面底栏 chrome（`MeloXApp.stableNavigationBarsPadding` 的
+ * `meloXStableNavigationBottomPx`）**同源同口径**（2026-11-23 用户：「关小白条后播放页
+ * 底部按钮靠下、整页靠下」——主界面早踩过同坑，播放页此前未同步）。
+ */
+internal fun meloXPlayerNavigationBottomPx(view: View): Int {
+    val nav = ViewCompat.getRootWindowInsets(view)
         ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars())
         ?.bottom ?: 0
+    if (nav > 0) return nav
+    val insets = ViewCompat.getRootWindowInsets(view)
+    val mandatory = insets
+        ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.mandatorySystemGestures())
+        ?.bottom ?: 0
+    if (mandatory > 0) return mandatory
+    val gesture = insets
+        ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemGestures())
+        ?.bottom ?: 0
+    if (gesture > 0) return gesture
+    val res = view.resources
+    val id = res.getIdentifier("navigation_bar_height", "dimen", "android")
+    val fromRes = if (id != 0) res.getDimensionPixelSize(id) else 0
+    val capped = fromRes.coerceAtMost((24 * res.displayMetrics.density).toInt())
+    val floor = (12 * res.displayMetrics.density).toInt()
+    return maxOf(capped, floor)
+}
 
 /** 当前 app 窗口是否竖着（`height >= width`）—— 决定 inset 读数能否写进 [MeloXPlayerInsetCache]。 */
 private fun meloXIsPortraitWindow(view: View): Boolean = view.height >= view.width
@@ -85,84 +140,15 @@ private fun meloXIsPortraitWindow(view: View): Boolean = view.height >= view.wid
  *   回退到可见式（回退＝可见 inset 归 0、恢复时弹回 ⇒ 上下跳）。
  */
 fun Modifier.meloXPlayerStatusBarsPadding(): Modifier = composed {
+    // ★★ 2026-12-17 转屏稳定性（用户：「转屏还能更流畅、更稳定、不出 bug 吗」→「先做 ad」）：
+    //   改为读**播放页共享快照**（[rememberMeloXPlayerInsetsSnapshot] 在 SharedHost 根部
+    //   一次轮询，状态栏 / 导航栏 / 挖孔左 / 挖孔右 **四值同帧**更新）。
+    //   旧实现本 Modifier 自己 `DisposableEffect` 注册监听，而导航栏 / 挖孔各自 16~50ms 轮询
+    //   ⇒ 转屏时三者不在同一帧更新，表现就是「顶部已归位、底部还差一帧」「挖孔残留」。
+    //   横屏规则不变（恒 0）；竖屏口径不变（稳定值 = max(忽略可见性 statusBars, 挖孔顶, 缓存)）。
     val isLandscape = rememberMeloXWindowInfo().isLandscape
-    val view = LocalView.current
-    val density = LocalDensity.current
-    // ⚠ **首帧同步读真实值**，不要从 0 起跳。
-    //   `MeloXIOSNowPlayingSharedHost` 只在播放页打开时挂载（折叠态只有迷你栏），
-    //   挂载首帧 `remember { mutableIntStateOf(0) }` 会让封面终点**少掉一整条状态栏高度**
-    //   （封面偏下），直到 `DisposableEffect` 提交后读到真实 inset 才重排上浮 —— 正是用户
-    //   说的「封面偏下再上浮矫正」。改为挂载当帧就把缓存初值设为当前真实高度 ⇒ 终点首帧即正确。
-    //   仍保留下面的 `DisposableEffect` 做后续显隐更新（隐藏期间按「可见且 >0 才写入」稳定）。
-    //   ★ 2026-10-08 补：**转屏导致子树重建**是同一类问题的第二条路径（竖屏子树在横屏期间被
-    //     dispose，`remember` 全丢）。重建首帧 `isVisible(statusBars)` 仍为 false（横屏是沉浸态）
-    //     ⇒ 初值又变 0 ⇒ 顶部整条下移归位。故 `live == 0` 时退回 [MeloXPlayerInsetCache]。
-    //   ❌ 顺带删掉 `isVisible(statusBars)` 判据本身 —— 下方 DisposableEffect 的注释早就写明
-    //     **vivo 上它可能恒为 false**，这里却拿它当守卫，等于首帧必然取 0。
-    var stableTopPx by remember {
-        mutableIntStateOf(
-            meloXLiveStatusBarTopPx(view).takeIf { it > 0 }
-                ?: MeloXPlayerInsetCache.statusBarTopPx,
-        )
-    }
-
-    // ⚠ **兜底：挖孔（摄像头）顶部 inset 与状态栏显隐无关**。vivo 在 `hide(statusBars)` 后连
-    //   `getInsetsIgnoringVisibility(statusBars)` 都清零（见下），但 `displayCutout` **不清**
-    //   （实测 `frame=[0,0][1440,142] visible=true`）。所以「进播放页时状态栏已被藏」导致
-    //   stableTopPx 采到 0 的场景下，用挖孔高兜底 ⇒ 顶部 grabber / 封面不会压到摄像头。
-    var cutoutTopPx by remember(view) { mutableIntStateOf(0) }
-    val configuration = LocalConfiguration.current
-    LaunchedEffect(view, configuration.screenWidthDp, configuration.screenHeightDp) {
-        repeat(20) {
-            val c = ViewCompat.getRootWindowInsets(view)
-                ?.getInsets(WindowInsetsCompat.Type.displayCutout())?.top ?: 0
-            if (c > 0) {
-                cutoutTopPx = c
-                // ★ 同时喂缓存：vivo 在沉浸态会把 `statusBars` 读数一起清零，这条路径可能是
-                //   竖屏下**唯一**能拿到「顶部安全区高度」的来源（挖孔高通常 = 状态栏高）。
-                //   口径与上面 `top = maxOf(stableTopPx, cutoutTopPx)` 保持一致。
-                if (meloXIsPortraitWindow(view)) {
-                    MeloXPlayerInsetCache.statusBarTopPx =
-                        maxOf(MeloXPlayerInsetCache.statusBarTopPx, c)
-                }
-                return@LaunchedEffect
-            }
-            delay(50L)
-        }
-    }
-
-    // ⚠ **只在拿到 >0 的值时写入缓存**：部分 ROM（实测 vivo）在 `hide(statusBars)` 后连
-    //   `getInsetsIgnoringVisibility(statusBars)` 也一起清零 ⇒ 若照单写入，缓存会随显隐
-    //   0↔真实高度跳，退出沉浸时内容就下移（本类 bug 的真凶）。改为「>0 才写入」，
-    //   隐藏期间保留上一次真实高度 = 真正稳定。
-    //   ⚠⚠**不要用 `insets.isVisible(statusBars)` 当守卫**：vivo 上它可能恒为 false，
-    //   加了会导致缓存**一次都没被写入**、恒为 0 ⇒ 内容顶到状态栏底下。只看 `v > 0`。
-    DisposableEffect(view) {
-        // ⚠ 同一条「>0 才写入」纪律同时喂给缓存：横屏 / 沉浸期间读到 0 时不清缓存，
-        //   这样转屏重建的第一帧就有值可用（见 [MeloXPlayerInsetCache]）。
-        val record: (WindowInsetsCompat) -> Unit = { insets ->
-            val v = maxOf(
-                insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars()).top,
-                insets.getInsets(WindowInsetsCompat.Type.statusBars()).top,
-            )
-            if (v > 0) {
-                stableTopPx = v
-                if (meloXIsPortraitWindow(view)) {
-                    MeloXPlayerInsetCache.statusBarTopPx = v
-                }
-            }
-        }
-        ViewCompat.getRootWindowInsets(view)?.let(record)
-        ViewCompat.setOnApplyWindowInsetsListener(view) { _, insets ->
-            record(insets)
-            insets
-        }
-        onDispose {
-            ViewCompat.setOnApplyWindowInsetsListener(view, null)
-        }
-    }
-
-    val top = if (isLandscape) 0.dp else with(density) { maxOf(stableTopPx, cutoutTopPx).toDp() }
+    val insets = LocalMeloXPlayerInsets.current
+    val top = if (isLandscape) 0.dp else with(LocalDensity.current) { insets.statusBarTopPx.toDp() }
     padding(top = top)
 }
 
@@ -231,41 +217,96 @@ fun Modifier.meloXPlayerDisplayCutoutPadding(): Modifier = composed {
  * ⚠ 与 [meloXPlayerStatusBarsPadding] 同规则：**横屏恒为 0**（横屏强制沉浸 + `systemBars`
  *   恒藏 ⇒ 底栏满幅），竖屏用稳定值（竖屏只藏 `statusBars`，导航栏恒可见 ⇒ 稳定值恒等于真实值）。
  *
+ * ⚠ **关掉小白条（手势导航提示条）后** vivo 会把 `navigationBars` inset 归 0 ⇒ 底部按钮
+ *   直接贴屏幕底（2026-11-23 用户报障）。取数走 [meloXPlayerNavigationBottomPx] 的
+ *   兜底链（`navigationBars` → `mandatorySystemGestures` → `systemGestures` → dimen
+ *   12dp 下限），与主界面底栏 chrome 同源 ⇒ 白条开 / 关两态底部间距一致。
+ *
  * ⚠ **不注册** `setOnApplyWindowInsetsListener`（覆盖式，会顶掉 [meloXPlayerStatusBarsPadding]
  *   里那个），改轮询到拿到为止；转屏后按 screenWidthDp/screenHeightDp 重新读取。
  */
 fun Modifier.meloXPlayerNavigationBarsPadding(): Modifier = composed {
+    // ★★ 2026-12-17：改为读播放页共享快照（与状态栏 / 挖孔**四值同帧**），
+    //   见 [rememberMeloXPlayerInsetsSnapshot]。横屏恒 0；竖屏取兜底链
+    //   （navigationBars → mandatorySystemGestures → systemGestures → dimen 12dp 下限）。
     val isLandscape = rememberMeloXWindowInfo().isLandscape
+    val insets = LocalMeloXPlayerInsets.current
+    val bottom = if (isLandscape) 0.dp else with(LocalDensity.current) { insets.navBottomPx.toDp() }
+    padding(bottom = bottom)
+}
+
+/**
+ * 播放页一次读取的 inset 快照（px）。**四值同帧更新** —— 转屏时不会出现
+ * 「顶部已归位、底部还差一帧」「挖孔残留」这类时序不一致（2026-12-17 用户要求「转屏更稳定」）。
+ */
+@Immutable
+internal data class MeloXPlayerInsetsSnapshot(
+    val statusBarTopPx: Int = 0,
+    val navBottomPx: Int = 0,
+    val cutoutLeftPx: Int = 0,
+    val cutoutRightPx: Int = 0,
+)
+
+/**
+ * 快照的注入通道：`MeloXIOSNowPlayingSharedHost` 根部 `CompositionLocalProvider` 提供一次，
+ * 子树里所有 inset Modifier / 读取点都用它 ⇒ **同一个值、同一帧**。
+ *
+ * ⚠ 用 CompositionLocal 而不是模块级单例：Provider 的值第一帧就有（子树同帧可用）；
+ *   模块级 `mutableStateOf` 要等 `SideEffect` 才写入，首帧 padding=0 ⇒ 归位跳变。
+ */
+internal val LocalMeloXPlayerInsets = compositionLocalOf { MeloXPlayerInsetsSnapshot() }
+
+/**
+ * 播放页 inset 的**唯一驱动点**（在 `MeloXIOSNowPlayingSharedHost` 根部调用一次）。
+ *
+ * - 首帧**同步读**作为初值（子树同一帧组合即可用，不会「先 0 再跳」）；
+ * - `setOnApplyWindowInsetsListener` **只在这里注册一次**（旧实现由状态栏 Modifier 注册，
+ *   导航栏 / 挖孔各自 16~50ms 轮询 ⇒ 三者不同帧，转屏时错位）；
+ * - 16ms 轮询兜底 480ms（部分 ROM 沉浸态不派发 insets）；
+ * - 竖屏时把值喂给 [MeloXPlayerInsetCache]（转屏重建首帧兜底）。
+ */
+@Composable
+internal fun rememberMeloXPlayerInsetsSnapshot(): MeloXPlayerInsetsSnapshot {
     val view = LocalView.current
-    val density = LocalDensity.current
     val configuration = LocalConfiguration.current
-    // ★ 2026-10-08：转屏后竖屏子树被 dispose ⇒ 这里的 `remember` 是**全新组合**，而首帧
-    //   `navigationBars.bottom` 还是横屏的值（手势条在侧边 ⇒ 0）⇒ 底部控制条掉到屏幕最底，
-    //   下一帧 inset 到位才上移归位（用户报障：「底部三按钮会偏下，然后上移归位」）。
-    //   故 `live == 0` 时退回 [MeloXPlayerInsetCache] 里上一次竖屏读到的真实值。
-    var navBottomPx by remember(view, configuration.screenWidthDp, configuration.screenHeightDp) {
-        mutableIntStateOf(
-            meloXLiveNavigationBarBottomPx(view).takeIf { it > 0 }
-                ?: MeloXPlayerInsetCache.navigationBarBottomPx,
+    fun read(): MeloXPlayerInsetsSnapshot {
+        val cutout = ViewCompat.getRootWindowInsets(view)
+            ?.getInsets(WindowInsetsCompat.Type.displayCutout())
+        return MeloXPlayerInsetsSnapshot(
+            statusBarTopPx = meloXPlayerAppliedStatusBarTopPx(view),
+            navBottomPx = meloXPlayerNavigationBottomPx(view),
+            cutoutLeftPx = cutout?.left ?: 0,
+            cutoutRightPx = cutout?.right ?: 0,
         )
     }
+    fun feedCache(next: MeloXPlayerInsetsSnapshot) {
+        if (!meloXIsPortraitWindow(view)) return
+        if (next.statusBarTopPx > 0) MeloXPlayerInsetCache.statusBarTopPx = next.statusBarTopPx
+        if (next.navBottomPx > 0) MeloXPlayerInsetCache.navigationBarBottomPx = next.navBottomPx
+    }
+    var snapshot by remember(view, configuration.screenWidthDp, configuration.screenHeightDp) {
+        mutableStateOf(read().also(::feedCache))
+    }
+    DisposableEffect(view) {
+        ViewCompat.setOnApplyWindowInsetsListener(view) { _, insets ->
+            val next = read()
+            if (next != snapshot) {
+                snapshot = next
+                feedCache(next)
+            }
+            insets
+        }
+        onDispose { ViewCompat.setOnApplyWindowInsetsListener(view, null) }
+    }
     LaunchedEffect(view, configuration.screenWidthDp, configuration.screenHeightDp) {
-        // ⚠ **不要先 delay 再读**：inset 要等系统下一次派发，原实现先 `delay(50L)` 才读第一个值
-        //   ⇒ 至少 3 帧里底部是错的。改成当帧先读一次，再按帧（16ms）轮询兜底。
-        repeat(20) {
-            val live = meloXLiveNavigationBarBottomPx(view)
-            if (live > 0) {
-                navBottomPx = live
-                if (meloXIsPortraitWindow(view)) {
-                    MeloXPlayerInsetCache.navigationBarBottomPx = live
-                }
-                return@LaunchedEffect
+        repeat(30) {
+            val next = read()
+            if (next != snapshot) {
+                snapshot = next
+                feedCache(next)
             }
             delay(16L)
         }
     }
-    val bottom = if (isLandscape) 0.dp else with(density) { navBottomPx.toDp() }
-    // ── 临时取证（转屏安全区滞后）：用完即删 ──────────────────────────────────
-    // ★ 2026-10-26 功耗：同上方 `meloXPlayerStatusBarsPadding` —— 实参在门控内求值。
-    padding(bottom = bottom)
+    return snapshot
 }

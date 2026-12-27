@@ -9,6 +9,7 @@ import org.json.JSONObject
 
 internal class NeteasePhoneAuthClient(
     httpClient: OkHttpClient = MeloXHttpClient.shared,
+    private val current: () -> Boolean = { true },
 ) {
     private var requestCookie = ""
     private val eapi = NeteaseAuthenticatedEapi(cookieProvider = { requestCookie }, httpClient = httpClient)
@@ -18,7 +19,9 @@ internal class NeteasePhoneAuthClient(
             uri = "/api/sms/captcha/sent",
             data = JSONObject().put("cellphone", phone).put("ctcode", countryCode),
             authenticated = false,
+            current = current,
         )
+        check(current()) { "CANCELLED" }
         requestCookie = mergeNeteaseResponseCookies(requestCookie, response.setCookieHeaders)
         response.authError()?.let { throw IOException(it) }
     }
@@ -33,7 +36,9 @@ internal class NeteasePhoneAuthClient(
                 .put("type", 1)
                 .put("captcha", code),
             authenticated = false,
+            current = current,
         )
+        check(current()) { "CANCELLED" }
         val bodyCookie = response.body.optString("cookie").takeIf(String::isNotBlank).orEmpty()
         requestCookie = mergeNeteaseResponseCookies(
             mergeNeteaseResponseCookies(requestCookie, bodyCookie.split(';')),

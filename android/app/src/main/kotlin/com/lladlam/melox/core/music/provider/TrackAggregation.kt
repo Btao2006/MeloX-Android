@@ -1,7 +1,7 @@
 package com.lladlam.melox.core.music.provider
 
 import com.lladlam.melox.core.music.model.AudioQualityTier
-import com.lladlam.melox.core.music.model.MusicSource
+import com.lladlam.melox.core.music.model.catalogPolicy
 import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.model.TrackAvailability
 import com.lladlam.melox.core.music.model.audioQualityForBitrate
@@ -148,7 +148,7 @@ object TrackAggregation {
             TrackAvailability.CopyrightRestricted,
             TrackAvailability.Unavailable -> 0
         }
-        val sourceBonus = track.id.sourceId.builtIn?.let(::sourceBonus) ?: 0
+        val sourceBonus = track.id.sourceId.catalogPolicy.aggregationBonus
         return AggregatedTrackCandidate(
             track = track,
             identityScore = identity,
@@ -174,14 +174,6 @@ object TrackAggregation {
         AudioQualityTier.HiResolution,
         AudioQualityTier.Immersive,
         AudioQualityTier.Master -> 1_411_200
-    }
-
-    private fun sourceBonus(source: MusicSource): Int = when (source) {
-        MusicSource.AppleMusic -> 3
-        MusicSource.QQMusic -> 2
-        MusicSource.Netease -> 1
-        MusicSource.Kugou, MusicSource.KugouLite, MusicSource.Kuwo -> 1
-        else -> 0
     }
 
     private fun qualityLabel(tier: AudioQualityTier?): String = when (tier) {

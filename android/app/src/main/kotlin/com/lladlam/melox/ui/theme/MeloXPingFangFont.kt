@@ -62,7 +62,8 @@ internal object MeloXPingFangFont {
         FontSource("GitHub", RawRoot),
     )
 
-    val SourceUrl: String = OwnRoot
+    val SourceUrl: String get() = Sources.first().url
+    internal val UpstreamSourceUrl: String get() = Sources.last().url
 
     private val fonts = listOf(
         FontSpec(RegularName, 10_968_108L, "b869cf204e9ac1cfa405505a2bf33f85e474cd0ba954dc9c09ad2cb6e62bd82b"),

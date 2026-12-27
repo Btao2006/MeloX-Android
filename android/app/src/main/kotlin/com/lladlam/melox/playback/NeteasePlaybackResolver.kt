@@ -8,6 +8,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.ResolvingDataSource
 import com.lladlam.melox.core.audio.MusicQuality
 import com.lladlam.melox.core.audio.MusicQualityRuntime
+import com.lladlam.melox.core.audio.PlaybackAudioReport
 import com.lladlam.melox.core.audio.MeloXPlaybackUnavailableException
 import com.lladlam.melox.core.audio.NeteaseQualityClient
 import com.lladlam.melox.core.audio.NeteasePlaybackUnavailableException
@@ -33,9 +34,15 @@ class NeteasePlaybackResolver(
     private val localSourceProvider: (Long) -> Uri? = { null },
     private val providerLocalSourceProvider: (MusicResourceId) -> Uri? = { null },
     private val crossProviderFallback: CrossProviderPlaybackFallbackResolver? = null,
+    private val lxUserPlayback: LxUserPlaybackResolver? = null,
+    private val pyncmdPlayback: PyncmdPlaybackResolver? = null,
     private val providerPlaybackEnabled: (com.lladlam.melox.core.music.model.MusicSource) -> Boolean = { true },
     private val thirdPartySourcesEnabled: () -> Boolean = { true },
+    /** 本地 fork 的「第三方只用于会员/版权兜底」开关（透传给 provider 音轨解析器的前置层）。 */
+    private val thirdPartyOnlyForMembership: () -> Boolean = { false },
     private val thirdPartyResolver: ThirdPartyPlaybackResolver? = null,
+    /** 只拿到试听片段时的提示回调（透传给 provider 音轨解析器，由播放服务弹 toast）。 */
+    private val previewOnlyNotice: ((MusicTrack) -> Unit)? = null,
 ) : ResolvingDataSource.Resolver {
     private data class ResolveKey(
         val songId: Long,
@@ -49,6 +56,16 @@ class NeteasePlaybackResolver(
         val headers: Map<String, String> = emptyMap(),
         val expiresAtEpochMs: Long? = null,
         val cacheIdentity: String = "netease",
+        val report: PlaybackAudioReport,
+        /**
+         * 第三方通道胜出时的原始请求。
+         *
+         * 老路径（`melox://song/...`）的第三方直链**没有 TTL**，会一直被复用；CDN 直链
+         * 几分钟后失效，于是每次 seek 重开 DataSource 都拿同一条死链。取流失败时要靠它
+         * 把 B 站 / pyncmd 通道层的解析结果与失败冷却一起清掉。
+         */
+        val thirdPartyRequest: CrossProviderFallbackRequest? = null,
+        val nativeMediaCurrent: (() -> Boolean)? = null,
     )
     private data class RecentFailure(val error: Throwable, val atMs: Long)
 
@@ -78,6 +95,19 @@ class NeteasePlaybackResolver(
 
     private val qualityClient = NeteaseQualityClient(cookieProvider = cookieProvider)
 
+    /** 第三方裁决的共享协调器：通道排序 + 打分统一在 [ThirdPartyFallbackCoordinator] 里完成。 */
+    private val thirdPartyCoordinator = ThirdPartyFallbackCoordinator(
+        lxUserPlayback = lxUserPlayback,
+        pyncmdPlayback = pyncmdPlayback,
+        logTag = TAG,
+    )
+
+    /**
+     * 上游 0.7.0 的统一兜底链：跨平台官方严格全曲匹配 → 已配置的第三方解析器（CHKSZ / LX）。
+     *
+     * 本地裁决层（[thirdPartyCoordinator]）先跑，这一层是第二级：这样既保住 fork 的
+     * 「第三方优先于跨平台官方」优先级，又让上游新增的 CHKSZ 通道仍然可达。
+     */
     private val fallbackChain = PlaybackFallbackChain(crossProviderFallback, thirdPartyResolver)
 
     @Volatile
@@ -93,22 +123,64 @@ class NeteasePlaybackResolver(
         quality: MusicQuality = MusicQualityRuntime.selected,
     ): Uri = resolveSongRequest(songId, quality, fallbackRequest = null).uri
 
+    /**
+     * 播放取流失败（EOF / 403 / 截断）时作废这条直链的解析结果。
+     *
+     * 两条解析路径各有一套 LRU，`melox://song/...`（老路径，第三方替换音源最常走这条）
+     * 与 `melox://track/...`（provider 音轨）都要清：不作废的话 ExoPlayer 重开
+     * DataSource 拿回的还是同一条死链，重试三次全灭 ⇒ 用户看到「一拖进度条就无法继续播放」。
+     * 通道层（B 站 / pyncmd）缓存与失败冷却由各自的 `invalidate(request)` 负责。
+     */
+    fun invalidateCachedLink(url: String) {
+        val legacy = synchronized(cacheLock) {
+            val key = resolvedUris.entries.firstOrNull { it.value.uri.toString() == url }?.key
+            if (key == null) {
+                null
+            } else {
+                recentFailures.remove(key)
+                resolvedUris.remove(key)
+            }
+        }
+        if (legacy != null) {
+            Log.i(TAG, "Invalidate stale link song=${legacy.uri.lastPathSegment} thirdParty=${legacy.thirdPartyRequest != null}")
+            legacy.thirdPartyRequest?.let(thirdPartyCoordinator::invalidate)
+        }
+        providerDelegate?.invalidateResolvedUrl(url)
+    }
+
+    /**
+     * 按媒体项 URI 作废解析结果 —— 播放器原地重开前只有 `melox://...` 这一个线索。
+     *
+     * 老路径按 songId 把**所有**质量的条目一起清（同一首歌的 URL 只可能在同一条链上失效），
+     * provider 音轨按解析 key 精确清。
+     */
+    fun invalidateMediaLink(uri: Uri) {
+        if (ProviderPlaybackResolver.isProviderTrackUri(uri)) {
+            providerDelegate?.invalidateTrack(uri)
+            return
+        }
+        val songId = uri.lastPathSegment?.toLongOrNull() ?: return
+        val removed = synchronized(cacheLock) {
+            val keys = resolvedUris.entries.filter { it.key.songId == songId }.map { it.key }
+            recentFailures.keys.removeIf { it.songId == songId }
+            keys.mapNotNull { key -> resolvedUris.remove(key) }
+        }
+        removed.forEach { removedRequest ->
+            removedRequest.thirdPartyRequest?.let(thirdPartyCoordinator::invalidate)
+        }
+        if (removed.isNotEmpty()) {
+            Log.i(TAG, "Invalidate stale link by song=$songId entries=${removed.size}")
+        }
+    }
+
     private fun resolveSongRequest(
         songId: Long,
         quality: MusicQuality,
         fallbackRequest: CrossProviderFallbackRequest?,
+        cookieHeader: String = cookieProvider(),
     ): ResolvedRequest {
-        localSourceProvider(songId)?.let { return ResolvedRequest(it) }
-        val cookieHeader = cookieProvider()
-        val key = ResolveKey(
-            songId = songId,
-            quality = quality,
-            cookieHeader = cookieHeader,
-            fallbackIdentity = fallbackChain.cacheIdentity(),
-            metadataIdentity = fallbackRequest?.let {
-                "${it.title}\u001f${it.artist}\u001f${it.durationMs.orZero()}"
-            }.orEmpty(),
-        )
+        localSourceProvider(songId)?.let { return ResolvedRequest(it, report = PlaybackAudioReport(local = true)) }
+        val key = resolveKey(songId, quality, cookieHeader, fallbackRequest)
         cached(key)?.let { return it }
         recentFailure(key)?.let { throw it }
         val pending = CompletableFuture<ResolvedRequest>()
@@ -127,43 +199,50 @@ class NeteasePlaybackResolver(
                     songId = songId,
                     requestedQuality = quality,
                 )
-                MusicQualityRuntime.recordActual(
-                    songId = songId,
-                    requested = quality,
-                    actual = source.quality ?: quality,
-                    bitrate = source.bitrate,
-                    format = source.format,
-                )
-                if (quality == MusicQualityRuntime.selected) {
-                    CrossProviderPlaybackRuntime.clear(songId)
-                }
                 ResolvedRequest(
                     uri = Uri.parse(source.url),
+                    report = PlaybackAudioReport(source.quality, source.bitrate, source.format),
                     expiresAtEpochMs = System.currentTimeMillis() + DEFAULT_NETEASE_URL_TTL_MS,
                 )
             } catch (error: NeteasePlaybackUnavailableException) {
-                val track = fallbackTrack(songId, fallbackRequest)
-                // The terminal NetEase failure covers membership/rights/region,
-                // so it counts as a membership failure for the third-party switch.
-                val fallback = track?.let {
-                    fallbackChain.resolve(it, quality.toCommonTier(), membershipFailure = true)
-                } ?: throw error
-                fallback.crossProvider?.let { cross ->
-                    MusicQualityRuntime.recordActual(
-                        songId = songId,
-                        requested = quality,
-                        actual = cross.actualQuality.toMusicQuality(quality),
-                    )
-                    if (quality == MusicQualityRuntime.selected) {
-                        CrossProviderPlaybackRuntime.record(songId, cross.source)
+                // ── 音源替换链（2026-10-23 用户要求调整优先级）─────────────────────
+                // ① LX 音源脚本（用户自行导入；一个都没导入时整层直接跳过）
+                // ② 用户配置的解析接口（pyncmd / GD Studio 形态）——默认生效的那层
+                // ③ 跨平台官方兜底（B站 → QQ音乐 → 酷狗 → 酷我）
+                // 2026-10-24：设置里不再提供「MeloX 轻音源」内置入口，所以绝大多数形态下
+                // 实际是 ② ③ 两层在工作，① 只在用户自己导入了脚本后才参与。
+                // 把第三方源提到官方跨平台之前的依据：真机实测 QQ音乐对周杰伦整批返回
+                // 104003「无播放权限」，官方那层在这个曲库上零产出；而咪咕能出 320k 原曲。
+                // 每条第三方通道这次的结论；失败时随异常一起带给 UI。纯观测，不影响选源。
+                val thirdPartyOutcomes = mutableListOf<PlaybackChannelOutcome>()
+                val thirdParty = thirdPartyFallback(fallbackRequest) { thirdPartyOutcomes += it }
+                if (thirdParty != null) {
+                    thirdParty
+                } else {
+                    // 上游 0.7.0 的统一兜底链（跨平台官方严格匹配 → 已配置的第三方解析器
+                    // CHKSZ / LX）。它排在本地裁决层之后：本地通道优先（上面的优先级决定），
+                    // 上游新增的 CHKSZ 通道靠这一层才可达。
+                    val fallbackOutcomes = mutableListOf<PlaybackChannelOutcome>()
+                    val track = fallbackTrack(songId, fallbackRequest)
+                    val fallback = track?.let {
+                        fallbackChain.resolve(it, quality.toCommonTier(), membershipFailure = true) { diagnostics ->
+                            fallbackOutcomes += diagnostics
+                        }
                     }
+                    if (fallback == null) throw withDiagnostics(error, thirdPartyOutcomes + fallbackOutcomes)
+                    val tier = fallback.crossProvider?.actualQuality ?: fallback.thirdParty?.actualQuality
+                    ResolvedRequest(
+                        uri = Uri.parse(fallback.url),
+                        report = PlaybackAudioReport(
+                            actual = tier?.toMusicQuality(quality),
+                            fallbackSource = fallback.crossProvider?.source,
+                        ),
+                        headers = fallback.requestHeaders,
+                        expiresAtEpochMs = fallback.expiresAtEpochMs,
+                        cacheIdentity = fallback.cacheIdentity,
+                        nativeMediaCurrent = fallback.crossProvider?.nativeMediaCurrent,
+                    )
                 }
-                ResolvedRequest(
-                    uri = Uri.parse(fallback.url),
-                    headers = fallback.requestHeaders,
-                    expiresAtEpochMs = fallback.expiresAtEpochMs,
-                    cacheIdentity = fallback.cacheIdentity,
-                )
             }
             synchronized(cacheLock) {
                 recentFailures.remove(key)
@@ -184,12 +263,14 @@ class NeteasePlaybackResolver(
         }
     }
 
-    override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
+    override fun resolveDataSpec(dataSpec: DataSpec): DataSpec = resolveDataSpec(dataSpec, MediaReadPurpose.Playback)
+
+    internal fun resolveDataSpec(dataSpec: DataSpec, purpose: MediaReadPurpose): DataSpec {
         val uri = dataSpec.uri
         if (ProviderPlaybackResolver.isProviderTrackUri(uri)) {
             val delegate = providerDelegate()
                 ?: throw IOException("MeloX provider playback runtime is not initialized")
-            return delegate.resolveDataSpec(dataSpec)
+            return delegate.resolveDataSpec(dataSpec, purpose)
         }
         if (uri.scheme != MELOX_SCHEME || uri.host != SONG_HOST) {
             return dataSpec
@@ -197,27 +278,45 @@ class NeteasePlaybackResolver(
 
         val songId = uri.lastPathSegment?.toLongOrNull()
             ?: throw IOException("Invalid MeloX song URI: $uri")
-        localSourceProvider(songId)?.let { local ->
-            return dataSpec.withUri(local)
+        val requestedQuality = purpose.neteaseQuality {
+            MusicQuality.fromApiLevel(uri.getQueryParameter(QUALITY_QUERY)) ?: MusicQualityRuntime.selected
         }
-        val requestedQuality = MusicQuality.fromApiLevel(uri.getQueryParameter(QUALITY_QUERY))
-            ?: MusicQualityRuntime.selected
         val currentCookieHeader = cookieProvider()
         val fallbackRequest = fallbackRequest(uri, songId, requestedQuality)
-        val key = resolveKey(songId, requestedQuality, currentCookieHeader, fallbackRequest)
-
-        val resolved = resolveSongRequest(songId, requestedQuality, fallbackRequest)
+        if (usesReviewedPlayback() && providerPlaybackEnabled(MusicSource.Netease)) {
+            localSourceProvider(songId)?.let { return dataSpec.withUri(it) }
+            val track = MusicTrack(MusicResourceId(MusicSource.Netease, songId.toString()), uri.getQueryParameter(TITLE_QUERY).orEmpty(), emptyList(),
+                durationMs = uri.getQueryParameter(DURATION_QUERY)?.toLongOrNull(),
+                providerMetadata = ProviderTrackMetadata.Netease(songId))
+            providerDelegate()?.resolveReviewedMedia(dataSpec, track, requestedQuality.toCommonTier(), purpose) { audio ->
+                MusicQualityRuntime.publish(songId, uri.getQueryParameter(ENTRY_QUERY), requestedQuality,
+                    PlaybackAudioReport(audio.actualQuality?.toMusicQuality(requestedQuality), audio.bitrate, audio.format))
+            }?.let { return it }
+        }
+        val resolved = resolveSongRequest(songId, requestedQuality, fallbackRequest, currentCookieHeader)
+        resolved.nativeMediaCurrent?.let { NativeMediaRequest(it).verify() }
+        Log.i(TAG, "Audio route: purpose=$purpose song=$songId requested=${requestedQuality.apiLevel} actual=${resolved.report.actual?.apiLevel}")
+        // The cache and in-flight future hold immutable facts. Binding them to a queue entry
+        // happens here, not when a download, AutoMix analysis or explicit prefetch resolves.
+        if (purpose.publishesQuality) {
+            val accepted = MusicQualityRuntime.publish(
+                songId, uri.getQueryParameter(ENTRY_QUERY), requestedQuality, resolved.report,
+            )
+            if (!accepted) Log.i(TAG, "Stale audio result ignored: song=$songId requested=${requestedQuality.apiLevel}")
+        }
+        if (resolved.report.local) return dataSpec.withUri(resolved.uri)
         val cacheKey = playbackCacheKey(
             songId = songId,
             quality = requestedQuality,
             cookieHeader = currentCookieHeader,
-            sourceIdentity = "${resolved.cacheIdentity}:${crossProviderFallback?.cacheIdentity().orEmpty()}",
+            sourceIdentity = "${resolved.cacheIdentity}:${fallbackCacheIdentity()}",
         )
 
         return dataSpec.buildUpon()
             .setUri(resolved.uri)
             .setHttpRequestHeaders(dataSpec.httpRequestHeaders + resolved.headers)
             .setKey(cacheKey)
+            .setCustomData(resolved.nativeMediaCurrent?.let(::NativeMediaRequest))
             .build()
     }
 
@@ -228,6 +327,7 @@ class NeteasePlaybackResolver(
         if (uri.scheme != MELOX_SCHEME || uri.host != SONG_HOST) return uri
         val songId = uri.lastPathSegment?.toLongOrNull() ?: return uri
         localSourceProvider(songId)?.let { return it }
+        if (usesReviewedPlayback()) return uri
         val requestedQuality = MusicQuality.fromApiLevel(uri.getQueryParameter(QUALITY_QUERY))
             ?: MusicQualityRuntime.selected
         val currentCookieHeader = cookieProvider()
@@ -244,7 +344,7 @@ class NeteasePlaybackResolver(
         val songId = uri.lastPathSegment?.toLongOrNull() ?: return
         val quality = MusicQuality.fromApiLevel(uri.getQueryParameter(QUALITY_QUERY))
             ?: MusicQualityRuntime.selected
-        resolveSongRequest(songId, quality, fallbackRequest(uri, songId, quality))
+        if (!usesReviewedPlayback()) resolveSongRequest(songId, quality, fallbackRequest(uri, songId, quality))
     }
 
     /** 作废指定曲目的已缓存播放直链与失败冷却，供中途断流/过期自愈重连时强制拉取新链接。 */
@@ -273,7 +373,7 @@ class NeteasePlaybackResolver(
         songId = songId,
         quality = quality,
         cookieHeader = cookieHeader,
-        fallbackIdentity = fallbackChain.cacheIdentity(),
+        fallbackIdentity = fallbackCacheIdentity(),
         metadataIdentity = fallbackRequest?.let {
             "${it.title}\u001f${it.artist}\u001f${it.durationMs.orZero()}"
         }.orEmpty(),
@@ -297,7 +397,7 @@ class NeteasePlaybackResolver(
 
     private fun cached(key: ResolveKey): ResolvedRequest? = synchronized(cacheLock) {
         resolvedUris[key]?.also { cached ->
-            if (cached.expiresAtEpochMs?.let { System.currentTimeMillis() >= it } == true) {
+            if (cached.expiresAtEpochMs?.let { System.currentTimeMillis() >= it } == true || cached.nativeMediaCurrent?.invoke() == false) {
                 resolvedUris.remove(key)
                 return@synchronized null
             }
@@ -305,8 +405,107 @@ class NeteasePlaybackResolver(
     }
 
     /**
-     * Third-party stage for a legacy NetEase song. CHKSZ resolves by song ID;
-     * LX scripts use their own source selection and may also match by metadata.
+     * 官方音源不可用时的第三方替换链。仅由 [resolveSongRequest] 的官方失败分支调用，
+     * 所以正常歌曲永远走官方，不受影响。
+     *
+     * **不再依赖用户选择顺序**（2026-10-24）。所有可用通道各自产出候选（「在哪一帧找到了同一首歌
+     * 的哪个版本」），由 [ThirdPartyArbiter] 统一按「准确性优先、其次音质、最后通道历史可靠度」
+     * 打分裁决 —— 用户不需要知道该选哪个源，也拿不到机会成本：只要某个源里有更好的版本，就会赢。
+     *
+     * 通道顺序由 [SourceHealthTracker] 动态排（成率高、Historically 平均码率高的先跑），并且：
+     * - 有总时限 [THIRD_PARTY_DEADLINE_MS]，到点就用当前最好的候选，绝不把 buffering 拉长；
+     * - 已经拿到足够好的候选（时长吻合 + 256k 以上）就提前收敛，不再打扰其他源。
+     *
+     * ⚠ LX 未导入脚本时整层直接返回空（见 LxUserPlaybackResolver.resolveUncached），开销为零。
+     */
+    private fun thirdPartyFallback(
+        request: CrossProviderFallbackRequest?,
+        onDiagnostics: (List<PlaybackChannelOutcome>) -> Unit = {},
+    ): ResolvedRequest? {
+        if (request == null || !thirdPartySourcesEnabled()) {
+            onDiagnostics(
+                listOf(
+                    PlaybackChannelOutcome(
+                        sourceLabel = "第三方替换",
+                        kind = PlaybackFailureKind.NOT_ATTEMPTED,
+                        detail = if (request == null) {
+                            "缺少歌名或歌手信息，无法在第三方搜索"
+                        } else {
+                            "第三方音源开关已关闭"
+                        },
+                        attempted = false,
+                    ),
+                ),
+            )
+            return null
+        }
+        val winner = thirdPartyCoordinator.resolve(request, onDiagnostics = onDiagnostics) ?: return null
+
+        return ResolvedRequest(
+            uri = Uri.parse(winner.url),
+            // A bitrate alone does not confirm a service-specific quality level.
+            report = PlaybackAudioReport(bitrate = winner.bitrateKbps.takeIf { it in 1..2_000_000 }?.times(1000)),
+            headers = winner.headers,
+            cacheIdentity = "tp:${winner.sourceId}",
+            thirdPartyRequest = request,
+        )
+    }
+
+    /**
+     * 给「官方拿不到 + 第三方也没有」的最终异常补上原因清单。
+     *
+     * 类型换成 [PlaybackFailureException]（仍是 `MeloXPlaybackUnavailableException` 子类），
+     * 所以跳过 / 15s 冷却 / 「重试无意义」的既有判定全部保持原样。
+     */
+    private fun withDiagnostics(
+        error: NeteasePlaybackUnavailableException,
+        thirdPartyOutcomes: List<PlaybackChannelOutcome>,
+    ): PlaybackFailureException {
+        val channels = buildList {
+            add(NeteaseFailureMapper.toOutcome(error.detail))
+            addAll(thirdPartyOutcomes)
+            if (thirdPartyOutcomes.any { it.attempted }) {
+                add(
+                    PlaybackChannelOutcome(
+                        sourceLabel = "第三方替换",
+                        kind = PlaybackFailureKind.THIRD_PARTY_EXHAUSTED,
+                        detail = "已尝试，仍没有取得可播放链接",
+                    ),
+                )
+            } else {
+                add(
+                    PlaybackChannelOutcome(
+                        sourceLabel = "跨平台兜底",
+                        kind = PlaybackFailureKind.NOT_ATTEMPTED,
+                        detail = "没有参与（开关关闭或缺少歌名/歌手）",
+                        attempted = false,
+                    ),
+                )
+            }
+        }
+        return PlaybackFailureException(
+            message = error.message ?: "无法播放",
+            channels = channels,
+            cause = error,
+        )
+    }
+
+    /**
+     * 兜底链的身份串。换脚本、换解析接口地址/音源都会改变它，从而让已缓存的解析结果失效，
+     * 避免用户改了配置后仍拿到旧链接。
+     *
+     * 2026-10-25：除本地通道（[thirdPartyCoordinator]）与跨平台兜底外，把上游 0.7.0 的
+     * 第三方解析器（CHKSZ / LX）也纳入 —— 换 CHKSZ key 同样必须让旧直链失效。
+     */
+    private fun fallbackCacheIdentity(): String = listOfNotNull(
+        crossProviderFallback?.cacheIdentity(),
+        thirdPartyCoordinator.cacheIdentity(),
+        thirdPartyResolver?.cacheIdentity(),
+    ).joinToString("|")
+
+    /**
+     * Third-party stage for a legacy NetEase song（上游 0.7.0 的兜底链入口）。CHKSZ resolves by
+     * song ID; LX scripts use their own source selection and may also match by metadata.
      */
     private fun fallbackTrack(
         songId: Long,
@@ -344,9 +543,13 @@ class NeteasePlaybackResolver(
                 localSourceProvider = providerLocalSourceProvider,
                 authKeyProvider = ProviderPlaybackRuntime::authKey,
                 providerPlaybackEnabled = providerPlaybackEnabled,
+                lxUserPlayback = lxUserPlayback,
+                pyncmdPlayback = pyncmdPlayback,
                 thirdPartySourcesEnabled = thirdPartySourcesEnabled,
+                thirdPartyOnlyForMembership = thirdPartyOnlyForMembership,
                 crossProviderFallback = crossProviderFallback,
                 thirdPartyResolver = thirdPartyResolver,
+                previewOnlyNotice = previewOnlyNotice,
             ).also { providerDelegate = it }
         }
     }
@@ -355,6 +558,7 @@ class NeteasePlaybackResolver(
         private const val MELOX_SCHEME = "melox"
         private const val SONG_HOST = "song"
         private const val QUALITY_QUERY = "quality"
+        private const val ENTRY_QUERY = "entryId"
         private const val TITLE_QUERY = "title"
         private const val ARTIST_QUERY = "artist"
         private const val DURATION_QUERY = "durationMs"
@@ -364,6 +568,11 @@ class NeteasePlaybackResolver(
 
         /** 「音源不可用」失败的冷却时长：重试期间不重复跑整条降级链。 */
         private const val FAILURE_COOLDOWN_MS = 15_000L
+
+        internal fun usesReviewedPlayback(): Boolean = ProviderPlaybackRuntime.legacyPlugin(
+            com.lladlam.melox.core.music.model.SourceId.fromBuiltIn(MusicSource.Netease)) != null
+
+        fun isSongUri(uri: Uri): Boolean = uri.scheme == MELOX_SCHEME && uri.host == SONG_HOST
 
         /** 网易云标准播放链接安全有效期（12 分钟），防止旧链接在中途 Range 续读时 403 断流。 */
         private const val DEFAULT_NETEASE_URL_TTL_MS = 12 * 60 * 1000L
@@ -377,12 +586,26 @@ class NeteasePlaybackResolver(
             "netease:v$PLAYBACK_CACHE_VERSION:$songId:${quality.apiLevel}:" +
                 "${cookieHeader.hashCode().toUInt().toString(16)}:${sourceIdentity.hashCode().toUInt().toString(16)}"
 
+        /** Only local MeloX song URIs carry queue identity. Never rewrite a provider/file or signed URL. */
+        internal fun withQueueSelection(uri: Uri, entryId: String?, quality: MusicQuality? = null): Uri {
+            if (!isSongUri(uri)) return uri
+            return uri.buildUpon().clearQuery().apply {
+                for (name in uri.queryParameterNames) {
+                    if (name == ENTRY_QUERY || (quality != null && name == QUALITY_QUERY)) continue
+                    uri.getQueryParameters(name).forEach { appendQueryParameter(name, it) }
+                }
+                quality?.let { appendQueryParameter(QUALITY_QUERY, it.apiLevel) }
+                entryId?.let { appendQueryParameter(ENTRY_QUERY, it) }
+            }.build()
+        }
+
         fun uriForSong(
             songId: Long,
             quality: MusicQuality = MusicQualityRuntime.selected,
             title: String? = null,
             artist: String? = null,
             durationMs: Long? = null,
+            entryId: String? = null,
         ): Uri = Uri.Builder()
             .scheme(MELOX_SCHEME)
             .authority(SONG_HOST)
@@ -392,6 +615,7 @@ class NeteasePlaybackResolver(
                 title?.takeIf(String::isNotBlank)?.let { appendQueryParameter(TITLE_QUERY, it) }
                 artist?.takeIf(String::isNotBlank)?.let { appendQueryParameter(ARTIST_QUERY, it) }
                 durationMs?.takeIf { it > 0L }?.let { appendQueryParameter(DURATION_QUERY, it.toString()) }
+                entryId?.let { appendQueryParameter(ENTRY_QUERY, it) }
             }
             .build()
     }

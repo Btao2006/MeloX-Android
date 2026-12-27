@@ -1,440 +1,64 @@
-# MeloX Android
+# 弥乐 · MeloX Android
 
-[中文](README.zh-Hans.md)
+Apple Music 风格的开源 Android 音乐播放器。用一个播放器听网易云音乐、管理已下载歌曲，也可以按需接入其他音源。支持逐字歌词、悬浮歌词和 AutoMix，不需要 Root。
 
-[![Downloads](https://img.shields.io/github/downloads/MeloX-Third/MeloX-Android/total?label=downloads&color=2ea44f)](https://github.com/MeloX-Third/MeloX-Android/releases)
-[![Release](https://img.shields.io/github/v/release/MeloX-Third/MeloX-Android?display_name=release&label=release&color=ff2d55)](https://github.com/MeloX-Third/MeloX-Android/releases/latest)
-[![Last Commit](https://img.shields.io/github/last-commit/MeloX-Third/MeloX-Android/main?label=last%20commit&color=007aff)](https://github.com/MeloX-Third/MeloX-Android/commits/main)
-[![QQ Group](https://img.shields.io/badge/QQ%20Group-MeloX--Android-12B7F5?logo=tencentqq&logoColor=white)](https://qm.qq.com/q/wbhFQxj7mo)
-[![Telegram](https://img.shields.io/badge/Telegram-MeloX--Android-26A5E4?logo=telegram&logoColor=white)](https://t.me/+Eiy42NxIVNUwOWU1)
-[![License](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+**[下载最新版 APK](https://github.com/MeloX-Third/MeloX-Android/releases/latest)** · **[帮助文档](https://md.lladlam.top/)** · [English](README.en.md)
 
-<p align="center">
-  <img src="docs/icon.png" width="128" alt="MeloX Android icon" />
-</p>
+支持 **Android 7.0 及以上**。大多数近年的手机选 `arm64-v8a`；只有 32 位 ARM 设备才选 `armeabi-v7a`。
 
-<p align="center">
-  Native Android port of MeloX, built with Kotlin and Jetpack Compose
-</p>
+这是你能在安卓上用到的**像** iOS 的应用，**之一**；
 
-## Screenshots
+这是首个支持**所有主流音乐源**的三方客户端；
 
-Captured on a Xiaomi 2602BRT18C (HyperOS 4.0.5, Android 17) running `0.7.5`; the interface language is Simplified Chinese.
+支持拓展各种自定义音源。
 
-| Home | Library | Settings |
+我们相信，**这个世界不会永远是强者恒强，后来者总有机会！**
+
+## 安装与上手
+
+- **下载：** [0.8.1 正式版](https://github.com/MeloX-Third/MeloX-Android/releases/tag/0.8.1)（`versionCode 33`）。大多数手机选择 `arm64-v8a`，32 位 ARM 设备选择 `armeabi-v7a`。
+- **先听歌：** 打开后可先跳过登录；想同步网易云收藏和歌单，再登录对应账号。其他音源可按需在「设置 → 音乐服务」配置，部分服务需要单独登录或导入插件。
+- **从旧版升级：** 同签名的正式版可覆盖安装。不要用 `dev-latest` 开发版覆盖正式版，两者签名不同。遇到安装或播放问题，先看 [帮助文档](https://md.lladlam.top/)。
+
+## 0.8.1 更新亮点
+
+- **歌单迁移**：在设置中把歌单复制到其他已登录的音乐服务。未匹配的歌曲会跳过，原歌单不变。
+- **AutoMix**：保留下一首前奏，根据节拍、乐句和响度调整转场。分析请求标准音质，播放仍按所选音质协商。
+- **播放器**：开合中途可反向拖动，改善队列恢复，修复歌单「更多」闪退。B 站视频封面默认关闭，仅前台播放，可单独限制为非计费网络。
+- **共享歌词**：支持逐行投稿，手动上传前可确认当前版本，也可标记错版或撤回。
+
+[中英文发行说明与 SHA-256](docs/releases/0.8.1.md) · [更新日志](CHANGELOG.md)
+
+## 你能用它做什么
+
+- **看歌词：** 逐字点亮、伴唱、翻译，以及系统歌词和悬浮歌词；部分设备支持 HDR 高光。
+- **听歌和整理歌单：** 网易云音乐、已下载歌曲、队列、收藏、批量下载和离线播放；音源与账户的权限决定可用曲目和音质。
+- **按自己习惯播放：** AutoMix、均衡器、睡眠定时和多种音频输出；系统歌词样式、液态玻璃效果等会随 Android 版本或设备变化。
+
+## 实机预览
+
+| 主页 | 资料库 | 逐字歌词 |
 |:---:|:---:|:---:|
-| <img src="docs/screenshots/01-home.jpg" width="230" alt="Home screen"> | <img src="docs/screenshots/02-library.jpg" width="230" alt="Library screen"> | <img src="docs/screenshots/03-settings.jpg" width="230" alt="Settings screen"> |
-| Greeting title with For You and daily recommendations, floating mini player, glass tab bar and the floating search button. | Online section first, then local music (downloads only); each row opens its own list page. | Account card, grouped app settings, in-page settings search, mini player and tab bar. |
+| <img src="docs/screenshots/01-home.jpg" width="220" alt="弥乐主页"> | <img src="docs/screenshots/02-library.jpg" width="220" alt="弥乐资料库"> | <img src="docs/screenshots/05-lyrics-portrait.jpg" width="220" alt="弥乐逐字歌词"> |
 
-| Playlist detail | Lyrics (portrait) |
-|:---:|:---:|
-| <img src="docs/screenshots/04-playlist-detail.jpg" width="230" alt="Playlist detail"> | <img src="docs/screenshots/05-lyrics-portrait.jpg" width="230" alt="Lyrics in portrait"> |
-| Liked Music: hero artwork with a glass back button, share and more, track count, shuffle/play, and the current track in the accent color. | Word-by-word highlight with translation, distance-based blur on the neighbouring lines, progress bar, negotiated quality badge (Hi-Res) and transport controls. |
+以上为 0.7.5 的实机截图。[查看更多截图](README.zh-Hans.md#实机截图) · [更新日志](CHANGELOG.md)
 
-| Lyrics (landscape) | Split screen |
-|:---:|:---:|
-| <img src="docs/screenshots/06-lyrics-landscape.jpg" width="430" alt="Lyrics in landscape"> | <img src="docs/screenshots/07-split-screen.jpg" width="430" alt="Split screen mode"> |
-| Landscape player: cover on the left, enlarged current line plus translation on the right, trailing lines blurred by distance. | Split-screen mode keeps a primary page and a secondary settings page side by side, with the navigation bar and mini player pinned to the corners chosen in Settings. |
+## 问题反馈
 
-## Other platform editions
+先查 [帮助文档](https://md.lladlam.top/)。仍有问题，欢迎到 [GitHub Issues](https://github.com/MeloX-Third/MeloX-Android/issues) 反馈，附上 **弥乐版本、手机型号、系统版本和复现步骤**。也可以在 [QQ 群](https://qm.qq.com/q/wbhFQxj7mo) 或 [Telegram](https://t.me/+Eiy42NxIVNUwOWU1) 交流。无法使用 GitHub 时，可发邮件到 `lladlam@outlook.com`。
 
-The **Windows** and **Linux** editions are in their final verification stage. The **Wear OS** watch edition is made by OnlineMo. Please Star these projects:
+必要时可在「设置 → 关于」底部导出日志。日志可能包含账号状态、曲目信息或请求地址，发出前请先检查并遮盖隐私。
 
-- [MeloX-Windows](https://github.com/MeloX-Third/MeloX-Windows)
-- [MeloX-Linux](https://github.com/MeloX-Third/MeloX-Linux)
-- [MeloX-Watch](https://github.com/OnlineMo/MeloX-Watch) (made by OnlineMo)
+## 关于本项目
 
-> [!IMPORTANT]
-> **MeloX Android is still in development.** Core features for the current Android scope have been migrated and continue to follow the MeloX mainline. Third-party APIs, OEM protocols, and OS versions can still change compatibility.
+弥乐是 [MeloX](https://github.com/youshen2/MeloX) 的原生 Android 移植版，使用 Kotlin、Jetpack Compose 和 Media3。iOS / macOS 原版由 [youshen2](https://github.com/youshen2) 开发，和 Android 版由不同维护者维护。另有 [Windows](https://github.com/MeloX-Third/MeloX-Windows)、[Linux](https://github.com/MeloX-Third/MeloX-Linux) 和 [Wear OS](https://github.com/MeloX-Third/MeloX-Watch) 项目。
 
-> MeloX Android is an unofficial open-source project. It is not affiliated with, partnered with, or authorized by NetEase Cloud Music, Xiaomi, Apple, or their related companies.
+弥乐是非官方项目，与 Apple、网易云音乐、小米等无隶属或授权关系。第三方音源和服务的可用性随接口、地区与设备变化；请遵守当地法律、版权和相关服务条款。
 
-## Current version: 0.8.0
+## 构建与贡献
 
-`0.8.0` (versionCode **31**, 2026-12-12) rolls up the cover-tinted and HDR lyric work, cross-window glass sampling, editable plugin playlists and the quality-negotiation fixes. The Apple Music appearance migration and the rest of the 0.7.5 scope stay as they were.
+开发环境、Gradle 步骤、APK 签名指纹和目录结构见 [开发与构建说明](README.zh-Hans.md#运行环境)。维护者欢迎与音乐播放或使用体验相关的修复和改进。请先 Fork，再向本仓库的 **`contributor`** 分支提交 PR；涉及界面或交互时，请附实机截图或录屏。详见 [贡献指南](README.zh-Hans.md#贡献指南)。
 
-- Apple Music UI: Home, Library, Explore, Artist and library secondary pages now use the migrated appearance, liquid glass, hero palette/reflection and page transitions. Dark page backgrounds are pure black.
-- Library: online section first; Local Music only contains downloads. Added download progress with Apple-style bars, saved albums, MeloX Favorites and batch downloads.
-- Player: artist/album/wiki pages animate like settings detail pages, keep the dock/mini player visible, and collapse the player before opening. Added a volume-slider toggle and album release dates.
-- Recognition and lyrics: Bilibili title cleanup, two random audio-file fingerprint segments with 9-second retry, persisted recognition IDs, optional MediaProjection system-audio recognition, and a launcher shortcut.
-- Fixes: predictive-back fullscreen flash, tab-order alignment, default launch page, Messages crash, and Japanese copy shortened using Gramophone terminology.
+## 许可证与鸣谢
 
-- Builds: `MeloX-0.8.0-arm64-v8a.apk` (137,856,338 bytes, SHA-256 `1ef66dacc4b49eb8dc157a50705f2921ccd8f8abfa01cc5c273d5c21721c4cd4`) and `MeloX-0.8.0-armeabi-v7a.apk` (123,745,754 bytes, SHA-256 `25e06a5d846426b1c675855becdc0a1107b4afed23a8059618dd6a0e25b3e846`); both verify on APK Signature Scheme v2 + v3 with certificate `CN=MeloX, OU=Development, O=lladlam, C=CN` (SHA-256 `dfcca9865b87a402d341985a48eb132bd8679dfa6d9d502f365dd16210a5ebe9`), so they install over previous releases.
-
-- Downloads: signed APKs are published on [GitHub Releases](https://github.com/MeloX-Third/MeloX-Android/releases); the 0.8.0 release page is not published yet.
-- Version history: [CHANGELOG.md](CHANGELOG.md)
-- This release: [docs/releases/0.8.0.md](docs/releases/0.8.0.md)
-
-## 0.8.0 highlights
-
-Everything below shipped in `0.8.0`.
-
-- **Lyrics.** Backing vocals are attached to their lead line with their own window, and the three regressions around them are fixed (row dimming while the backing sings, never collapsing, never lighting up once the lead line ended). Translation matching was rewritten, the cascade got a minimum scroll duration plus ease-out, sung characters mix 30% of the cover's dominant colour, the sweep interpolates between player callbacks, and Android 14+ can highlight the sung line in HDR (up to 2.2x SDR white). The lyrics detail page also gained system / floating lyric entries.
-- **Playback.** Audio offload, screen-off polling throttled, fast-skip debounce, persisted queue order, AutoMix aligned with iOS, Hi-Res+ entitlement flags and Dolby/master fallbacks that report the negotiated tier and bitrate instead of "unconfirmed".
-- **Plugins.** Session auth with signed requests, full media and paging support, editable playlists (create, rename, delete, add/remove and reorder by stable identity) and a provider registry rebuilt around stable source identities.
-- **Glass UI.** Dialogs, dropdown menus, the MiPlay output panel, message bubbles and text fields moved to Glasmio on Android 12+. Cross-window sampling was fixed so the glass shows the real page instead of a flat colour and keeps following it. Selection menus now put the check mark on the right in the accent colour, split long labels into title plus subtitle, and no longer truncate or clip.
-- **Library and downloads.** The manual download folder is user-selectable (SAF), download progress is live in song menus and lists, and "Liked Music" follows the playlist's own track order.
-- **Known limitations.** The in-page `GlasmioSwitch` stays on our own implementation (two render-phase crashes on device), `GlasmioBottomSheet` is still untested and disabled, and HDR mode switches the screen edge fade off.
-
-> [!WARNING]
-> Third-party music sources are imported by the user and depend on external services. Sources used for testing before release have failed because of dead endpoints, rate limits, DNS or certificate errors, or unplayable URLs. MeloX cannot guarantee that any third-party source works. If you hit a problem, open Settings → About, scroll to the bottom, export all MeloX logs, and send them to `lladlam114@gmail.com`. Logs may contain account state, song metadata, request URLs, or other private data. Review them before sending.
-
-## About
-
-MeloX Android is a native Android port of the design, interaction, and business logic in [MeloX](https://github.com/youshen2/MeloX), the iOS / macOS client created by [youshen2](https://github.com/youshen2). The iOS version is not made by the Android maintainer.
-
-The goal is not a WebView wrapper. MeloX is reimplemented with native Android capabilities:
-
-- **Kotlin + Jetpack Compose** for the interface;
-- **AndroidX Media3 / ExoPlayer** for playback, background audio, and the system media session;
-- iOS-only capabilities mapped to Android platform features;
-- optional HyperOS Focus Notification / Super Island support, while remaining usable on stock Android;
-- a MeloX / Apple Music style player, lyrics, library, and transitions;
-- Apple Watch features are outside the Android scope.
-
-Root is not required. Platform extras use standard Android or OEM APIs and degrade when unsupported.
-
-## Implemented
-
-### Account and NetEase Cloud Music
-
-- NetEase web login;
-- persistent `MUSIC_U` cookie session;
-- authenticated search, song details, lyrics, playback URLs, and library requests;
-- playback cache refresh after account entitlement changes.
-
-### Search and library
-
-- Songs, playlists, albums, artists, users, and podcasts;
-- Liked songs;
-- User playlists;
-- Create public or private playlists, add songs, and remove songs from your own playlists;
-- Recently played;
-- Playlist, album, artist, song wiki, and comment details;
-- Charts, home recommendations, daily recommendations, private FM, and heart mode;
-- Podcast home, categories, subscriptions, and episode details;
-- NetEase cloud drive read, search, upload, playback, and delete;
-- Multi-select download, per-download quality, offline lyrics, auto cache, storage repair, and pause / resume;
-- App-private offline copies, optional MediaStore export, and a local library by song, artist, album, and folder;
-- Play directly from the library or search results;
-- Library-wide search across songs, playlists, albums, artists, and recent playback.
-
-### Player
-
-- Mini player;
-- Apple Music and Classic full-screen shells;
-- Queue;
-- Play next, manual queue, and queue ordering;
-- Play, pause, previous, next, and seeking;
-- Background playback;
-- MediaSession and system media controls;
-- Lock-screen metadata;
-- Artwork and dynamic color background;
-- AutoMix dual-player preload, analysis, transition planning, tempo matching, fades, and EQ envelope;
-- 10-band equalizer from 31 Hz to 16 kHz, presets, system or player volume, and a sleep timer;
-- Shared-element player transitions, expand and collapse, and landscape player;
-- Tap the now-playing title for a glass menu to open the artist, album, or current queue;
-- Lyrics picture-in-picture with previous / play-pause / next remote actions.
-- In-app playback device picker for the phone speaker, Bluetooth, wired and USB outputs.
-- Nearby MeloX over LAN: control, cast (MeloX PCM), transfer, and listen together; see `docs/MELOX-LAN.md`.
-
-### Quality
-
-NetEase playback follows the MeloX quality model:
-
-- Standard: `standard`
-- Higher: `exhigh`
-- Lossless: `lossless`
-- Hi-Res: `hires`
-- HD surround: `jyeffect`
-- Immersive surround: `sky`
-- Master: `jymaster`
-
-The playable quality depends on the track, account entitlement, region, and the NetEase response. Unavailable targets fall back to an available resource, and the player shows the quality the server actually returned when possible.
-
-### Lyrics
-
-- Line-synced LRC;
-- Official word-synced YRC;
-- Current-line follow and scrolling;
-- Word-level progress;
-- Focus, scale, and color transitions;
-- Ruby layout, translation, interlude countdown, tap-to-seek, and long-press share;
-- Apple Music trailing scroll, bounce, blur, highlight, long-tone, and refresh-rate settings;
-- EVA layouts and 18 TextPV templates;
-- Skyline landscape lyrics;
-- System media lyrics, a dedicated lyric notification, and a draggable floating lyric window;
-- ColorOS lockscreen lyrics (`lyricInfo`) and SuperLyricApi publishing share the same lyric timeline.
-
-### HyperOS
-
-- Standard Android media notification and MediaSession;
-- Optional HyperOS Focus Notification / Super Island bridge;
-- OEM features live in a separate adapter and are not required on stock Android.
-
-### Social, recognition, and settings
-
-- Listen Together rooms, members, progress, and queue sync;
-- Contacts, conversations, text messages, and in-app sharing;
-- Microphone recording, NetEase audio fingerprinting, and continuous recognition;
-- First-run welcome and account pages, in-app release notes, in-app log viewer, sponsor acknowledgements, clipboard link detection, page ordering, and feature switches;
-- GitHub version check, update prompt, license, and settings reset.
-
-### Third-party music sources
-
-- Third-party sources can be enabled separately in Music Services after reading their agreement. The switch is local and is not cloud-controlled.
-- YouTube Music uses the dual-backend design from [lladlam/Square](https://github.com/lladlam/Square). The InnerTube module is vendored at `android/innertube/` from [Metrolist](https://github.com/mostafaalagamy/Metrolist) and keeps the `com.metrolist.innertube` package.
-- Spotify follows the Square Spotify backend. Playback uses `librespot-java`; catalog and OAuth use the Spotify Web API. The user enters a Client ID in the app.
-- Spotify, YouTube Music, NetEase, and the other sources share the provider-neutral download and offline path (`MeloXProviderDownloadStore`).
-- vivo devices automatically try OriginOS Atomic Island. There is no separate switch. Unsupported devices keep the standard Android media notification. The adapter uses the documented local `notification.superx.*` extras and does not depend on EMAS push.
-- LX Music compatible JavaScript sources can be imported and resolved in a restricted QuickJS runtime.
-- A personal CHKSZ API key can be configured to resolve NetEase, QQ Music, and Kugou tracks **after** the current source and the built-in cross-provider fallback both fail. Register at `api.chksz.com`. Registration currently requires a LinuxDo account.
-- Playback order is: the current source → a strict full-audio match from another built-in source (only when "fetch unavailable resources from other platforms" is on) → configured third-party resolvers (only when that switch and its agreement are on). If every stage fails, the track is reported as unavailable instead of playing a preview.
-
-## Platform scope
-
-iOS Live Activity and Dynamic Island map to the Android media notification, lyric notification, and optional HyperOS Focus Notification. iOS picture-in-picture lyrics map to Android's native picture-in-picture window, with the draggable floating lyric window as a fallback. Apple Watch, watchOS, and macOS targets are not part of the Android APK.
-
-Liquid Glass uses Kyant0 `AndroidLiquidGlass` Backdrop. Dropdown and selection menus use Glasmio's anchored liquid-glass menu on Android 12+; Android 7-11 keeps the existing in-app popup fallback. The result still depends on the Android version, GPU, and OEM compositor.
-
-## Stack
-
-| Use | Android implementation |
-| --- | --- |
-| UI | Kotlin + Jetpack Compose |
-| Navigation / lifecycle | AndroidX Navigation / Lifecycle |
-| Playback | AndroidX Media3 / ExoPlayer |
-| System media controls | MediaSession / MediaSessionService |
-| Networking | OkHttp |
-| Images | Coil 3 |
-| Async | Kotlin Coroutines |
-| Glass / Backdrop | Kyant0 `AndroidLiquidGlass` / `backdrop`; Glasmio menus on Android 12+ |
-| Xiaomi extras | HyperOS Focus Notification adapter |
-
-## iOS to Android
-
-| MeloX / iOS | MeloX Android |
-| --- | --- |
-| SwiftUI | Jetpack Compose |
-| NavigationStack | Navigation Compose |
-| AVPlayer / AVFoundation | Media3 ExoPlayer |
-| MPNowPlayingInfoCenter / Remote Commands | MediaSession |
-| Live Activity / Dynamic Island | Standard media notification + optional HyperOS Focus Notification / Super Island |
-| SwiftUI Mesh / Flowing Light | Compose Canvas / dynamic color background |
-| Apple Liquid Glass | AndroidLiquidGlass Backdrop refraction, blur, and fallback; Glasmio anchored menus on Android 12+ |
-
-## Requirements
-
-- Android 7.0 (API 24) or newer;
-- Android SDK 37.1 (platform `android-37.1`);
-- JDK 17;
-- Gradle 9.5.0;
-- Open the `android/` directory in a current Android Studio.
-
-Some RuntimeShader and Backdrop effects need a newer Android version. Older versions use a fallback style.
-
-## Build
-
-1. Clone:
-
-   ```bash
-   git clone https://github.com/MeloX-Third/MeloX-Android.git
-   cd MeloX-Android
-   ```
-
-2. Open this directory in Android Studio:
-
-   ```text
-   MeloX-Android/android
-   ```
-
-3. Install Android SDK 37.1 (platform `android-37.1`) and use JDK 17.
-
-4. Or build a debug APK with Gradle:
-
-   ```bash
-   cd android
-   ./gradlew :app:assembleDebug --no-daemon --max-workers=2 --stacktrace
-   ```
-
-5. Output:
-
-   ```text
-    android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
-    android/app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
-   ```
-
-GitHub Actions builds a debug APK when `main` changes. Rolling development builds are published to the `dev-latest` prerelease; they are signed with Android's default debug key, so they cannot update an official release install in place. Official releases are signed with the MeloX release key described below.
-
-## Experimental CLI
-
-Enable **Settings → Experimental features → CLI mode** to control playback over ADB:
-
-```bash
-python3 tools/melox_cli.py --package com.lladlam.melox.android.dev status
-```
-
-Supports playback controls, queue/status queries, seeking, volume, shuffle/repeat, and provider search/play. See [CLI documentation](docs/CLI.md) for setup and commands.
-
-A local, token-protected MCP endpoint is available under the same experimental section; see [MCP documentation](docs/MCP.md).
-
-## Bilibili carrier data (experimental)
-
-**Settings → Bilibili → Bilibili carrier data (experimental)** prefers official Bilibili CDN addresses for DASH audio on mobile data and avoids PCDN or third-party hosts. It only changes which media address is used — cookies, `Referer`, `User-Agent` and the WBI request identity are untouched, and host rewrites are limited to paths whose signature is host-agnostic. Whether traffic is actually exempt is decided by your carrier; the app cannot verify or guarantee it. See [the documentation](docs/BILIBILI-DIRECTED-TRAFFIC.md).
-
-## Release signature
-
-Official APKs on GitHub Releases are signed with the MeloX release certificate. SHA-256 fingerprint:
-
-```text
-DF:CC:A9:86:5B:87:A4:02:D3:41:98:5A:48:EB:13:2B:D8:67:9D:FA:6D:9D:50:2F:36:5D:D1:62:10:A5:EB:E9
-```
-
-Verify with Android SDK Build Tools:
-
-```bash
-apksigner verify --verbose --print-certs MeloX-Android-0.5.3.apk
-```
-
-## Layout
-
-```text
-.
-├── android/
-│   ├── app/
-│   │   └── src/main/
-│   │       ├── kotlin/com/lladlam/melox/
-│   │       │   ├── core/          # account, network, quality, lyrics, library
-│   │       │   ├── playback/      # Media3 service and source resolution
-│   │       │   ├── platform/      # HyperOS and other platform adapters
-│   │       │   └── ui/            # Compose screens, player, library, glass
-│   │       └── res/
-│   ├── build.gradle.kts
-│   ├── innertube/                  # vendored Square/Metrolist InnerTube module
-│   └── settings.gradle.kts
-├── .github/workflows/             # Android CI / Release
-├── LICENSE
-└── README.md
-```
-
-## Credits
-
-MeloX Android comes from the MeloX Android migration and also uses or references the projects below. **Each project keeps its own license. The GPLv3 of MeloX Android does not replace those licenses.**
-
-### Upstream
-
-- [youshen2/MeloX](https://github.com/youshen2/MeloX) — the original iOS / macOS MeloX, created by [youshen2](https://github.com/youshen2), and the main source of implementation, interface, interaction, and NetEase logic. Mostly GPLv3.
-
-### Direct Android dependencies
-
-- [AndroidX / Jetpack Compose](https://github.com/androidx/androidx) — Compose UI, Activity, Lifecycle, and Navigation. Mostly Apache License 2.0.
-- [AndroidX Media3](https://github.com/androidx/media) — ExoPlayer, MediaSession, and background playback. Apache License 2.0.
-- [Jellyfin androidx-media](https://github.com/jellyfin/jellyfin-androidx-media) — prebuilt Media3 FFmpeg audio decoder used as the software FLAC fallback on affected Android 8.1 devices; GPL-3.0.
-- [Coil](https://github.com/coil-kt/coil) — Compose image loading. Apache License 2.0.
-- [OkHttp](https://github.com/square/okhttp) — HTTP client. Apache License 2.0.
-- [kotlinx.coroutines](https://github.com/Kotlin/kotlinx.coroutines) — coroutines. Apache License 2.0.
-- `librespot-java` — Spotify session, playback, and offline cache. Apache License 2.0.
-- [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) — anonymous YouTube Music search and stream URLs. GPL-3.0.
-- [Metrolist InnerTube](https://github.com/mostafaalagamy/Metrolist) — signed-in YouTube Music catalog, library, and playlists. GPL-3.0, vendored at `android/innertube/`.
-- [ONNX Runtime](https://github.com/microsoft/onnxruntime) — on-device AutoSync lyric-alignment inference. MIT.
-- [QuickJS Android](https://github.com/HarlonWang/quickjs-wrapper) — isolated runtime for LX Music-compatible source scripts. See the wrapper and QuickJS licenses.
-- [ZXing](https://github.com/zxing/zxing) — QR-code generation. Apache License 2.0.
-- [Shizuku](https://github.com/RikkaApps/Shizuku) — optional non-root HyperOS compatibility integration. Apache License 2.0.
-
-### Liquid Glass
-
-The Android app depends on the `backdrop` component from [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass). `MeloXBackdropComponents.kt` adapts the official `LiquidButton` and `LiquidBottomTabs` samples while keeping MeloX iOS sizes and layout.
-
-Dropdown and selection menus use [NEORUAA/Glasmio](https://github.com/NEORUAA/Glasmio) 0.1.6 on Android 12+ (Apache License 2.0). Glasmio's AAR declares `minSdk 31`; the app keeps `minSdk 24` and routes Android 7-11 to the previous popup implementation, so no Glasmio menu is composed on those releases. The player quality selector is intentionally left on its existing implementation.
-
-SF Pro / SF Symbols are Apple Inc. system fonts used only for the app's icon glyphs. Normal UI text uses the Android system font everywhere by default; the optional PingFangSC family is fetched on demand from a pinned upstream source and is not bundled in the APK. SF Pro / SF Symbols are not covered by GPLv3; see [SF-Pro-NOTICE.md](docs/SF-Pro-NOTICE.md). PingFangSC provenance and usage caveats are documented in [PingFangSC-NOTICE.md](docs/PingFangSC-NOTICE.md).
-
-The glass effect is still experimental.
-
-### API and UI references
-
-- [megadonkatsu/YTRear](https://github.com/megadonkatsu/YTRear) — source for the experimental optional [MeloX Rear fork](https://github.com/lladlam/YTRear); the upstream repository does not specify a license.
-- [WXRIW/Lyricify-Lyrics-Helper](https://github.com/WXRIW/Lyricify-Lyrics-Helper) — QQ Music anonymous search and lyric protocols, instrumental-placeholder detection, NetEase YRC, Lyricify Lines and Lyricify Syllable format references (Apache-2.0). See [LYRICS.md](docs/LYRICS.md).
-- [guowenye/qishui-api](https://github.com/guowenye/qishui-api) — Qishui Music native API, QR sign-in, catalog, lyric, and playback-field reference. MIT; scope and validation: [QISHUI.md](docs/QISHUI.md).
-- [NEORUAA/MeiloX](https://github.com/NEORUAA/MeiloX) — Mei-based Apple Music style NetEase client used as a UI reference.
-- [thlucas1/SpotifyWebApiPython](https://github.com/thlucas1/SpotifyWebApiPython) — Spotify Web API reference.
-- [bromothymolb/bilibili-api-zoku](https://github.com/bromothymolb/bilibili-api-zoku) — Bilibili API reference.
-- [MakcRe/KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi) — KuGou Lite protocol, request signing, daily VIP claims, and upgrade parameters. MIT; implementation notes: [KUGOU-LITE.md](docs/KUGOU-LITE.md).
-- [MoeKoeMusic/MoeKoeMusic](https://github.com/MoeKoeMusic/MoeKoeMusic) — desktop KuGou Lite account and daily-VIP flow reference. GPL-2.0.
-- [MoeKoeMusic/MoeKoeMusic-mobile](https://github.com/MoeKoeMusic/MoeKoeMusic-mobile) — mobile sign-in flow and activity-result handling reference. GPL-2.0. The MoeKoe projects were used for behavioural reference; their code and UI assets were not copied.
-- [lladlam/Square](https://github.com/lladlam/Square) — Spotify / YouTube Music dual-backend architecture reference.
-- [lladlam/MeloX-AutoSync](https://github.com/lladlam/MeloX-AutoSync) — local word-level lyric alignment and pronunciation-mapping reference; see the bundled component notices for individual licenses.
-- [neteasecloudmusicapienhanced/api-enhanced](https://github.com/neteasecloudmusicapienhanced/api-enhanced) — song recognition and audio-fingerprint runtime reference.
-- [mjhydri/BeatNet](https://github.com/mjhydri/BeatNet) — AutoMix beat, downbeat, and tempo analysis. CC BY 4.0.
-
-### Upstream MeloX references
-
-Upstream MeloX also credits these projects. The Android port inherits parts of their lyric and NetEase work through that implementation:
-
-- [jayfunc/BetterLyrics](https://github.com/jayfunc/BetterLyrics) — word-synced lyric rendering, glow, and motion;
-- [qier222/YesPlayMusic](https://github.com/qier222/YesPlayMusic) — NetEase API and player reference.
-- [DanteAlighieri13210914/pv-tool](https://github.com/DanteAlighieri13210914/pv-tool) — original Text PV templates and effects, ported under the PV Tool Non-Commercial License.
-
-Text PV / PV Tool, BeatNet, and other MeloX features keep their separate licenses and attribution as required upstream.
-
-## Contributing
-
-Welcome to MeloX! Contributions are warmly welcome, whether you hand-craft every line or let an AI ride shotgun.
-
-### Reporting issues or suggestions
-
-- Prefer opening an issue on [GitHub Issues](https://github.com/MeloX-Third/MeloX-Android/issues).
-- If GitHub is unreachable from your network, email **`lladlam@outlook.com`** instead. Include a clear **subject**, a **detailed description** of the problem or suggestion, and **screenshots and logs**.
-
-### Contributing code
-
-1. **Fork this repository.** Note that the target branch is **`contributor`**, not `main`.
-2. Make your changes in your fork and commit them with clear messages.
-3. Open a **pull request against the `contributor` branch**.
-4. **Attach a screen recording or screenshots of the change running on a real device** in the PR comments.
-5. After review we merge into `contributor`; once it has been verified again there, it is merged into `main`.
-
-> Pull requests opened directly against `main` are detected automatically and redirected to `contributor`.
-
-### Contribution requirements
-
-Changes are accepted only if they meet all of the following:
-
-1. **No useless features** — anything unrelated to music or the listening experience is not accepted.
-2. **No illegal content** — nothing that violates national laws and regulations, such as providing pirated music services.
-3. **No breaking changes.**
-
-## Disclaimer
-
-This project is for learning, research, and open-source exchange.
-
-- MeloX Android is not intended to bypass payment, copyright, region locks, or NetEase service limits;
-- Users must follow local law, the NetEase Cloud Music terms, and music copyright;
-- Third-party interfaces can change, and continued availability is not guaranteed;
-- The project is provided without warranty under its license. Use is at your own risk.
-
-## License
-
-The MeloX Android code is released under the same **GNU General Public License version 3 (GPLv3)** as upstream MeloX. See [LICENSE](LICENSE).
-
-Copying, modifying, or distributing this project requires compliance with GPLv3, including source availability, copyright notices, change notices, and same-license distribution.
-
-## Sponsors
-
-Thank you to the following sponsors for supporting MeloX Android!
-
-| Sponsor | Contribution |
-| --- | --- |
-| Afdian user\_26d40 | CNY 50 |
-| Afdian user\_aec4c | CNY 6 |
-| Bai | CNY 5 |
-| 中末 | CNY 8.88 |
-| Afdian user\_361ef | CNY 20 |
-| Afdian user\_f8b67 | CNY 12.24 |
-| 清风与黑糖C | CNY 18 |
-
-## Links
-
-- [LINUX DO](https://linux.do/)
-
-Third-party code, libraries, assets, and models keep their own licenses. Contributors retain copyright in their contributions.
+项目按 [GPLv3](LICENSE) 发布。感谢上游 MeloX、Glasmio、MeiloX 及其他开源项目的贡献和参考，也感谢所有贡献者与赞助者。[完整依赖与鸣谢](README.zh-Hans.md#开源项目与特别鸣谢) · [赞助致谢](README.zh-Hans.md#赞助致谢)

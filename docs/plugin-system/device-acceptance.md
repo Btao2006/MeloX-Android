@@ -22,7 +22,7 @@ adb push /tmp/opencode/melox-api-token-hardening.melox-plugin /sdcard/Download/
 adb shell monkey -p com.lladlam.melox.android.dev -c android.intent.category.LAUNCHER 1
 ```
 
-在“设置 → 音乐源插件”通过系统文件选择器导入；核对确认页并安装、启用，设置为主来源。
+在“设置 → 插件”通过系统文件选择器导入；核对确认页并安装、启用，设置为主来源。
 逐项执行下方 A–E。运行示例时快速执行以下命令，以抓到短生命周期 worker：
 
 ```sh

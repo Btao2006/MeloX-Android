@@ -34,6 +34,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.lladlam.melox.ui.animation.boundsInRootUnclipped
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +57,9 @@ internal fun SonifyLocalAlbumsPage(
     refreshing: Boolean = false,
     loading: Boolean = false,
     error: String? = null,
+    // 2026-12-16：AM 外观「点封面 -> 详情页」卡片展开（见 SonifyPlaylistsPage 同名参数）。
+    onOpenAlbumWithBounds: ((SonifyAlbumTarget, Rect) -> Unit)? = null,
+    sourceArtworkHiddenKey: String? = null,
 ) {
     var searchText by rememberSaveable { mutableStateOf("") }
     var sortOrdinal by rememberSaveable { mutableIntStateOf(SonifyLibrarySort.Name.ordinal) }
@@ -128,20 +135,28 @@ internal fun SonifyLocalAlbumsPage(
                     key = { index, album -> "local-album-$index-${album.name}" },
                     contentType = { _, _ -> "LocalAlbums_item" },
                 ) { _, album ->
+                    val albumTarget = remember(album) {
+                        SonifyAlbumTarget(
+                            title = album.name,
+                            artistText = album.artistText,
+                            artworkUrl = album.artworkUrl,
+                            localSongs = album.songs,
+                            trackCount = album.songs.size,
+                        )
+                    }
+                    var artworkBounds by remember(albumTarget) { mutableStateOf(Rect.Zero) }
                     SonifyAlbumGridCard(
                         title = album.name,
                         artistOrCount = "${album.songs.size} 首 · ${album.artistText}",
                         artworkUrl = album.artworkUrl,
+                        artworkHidden = sourceArtworkHiddenKey == albumTarget.expandKey(),
+                        onArtworkPositioned = { artworkBounds = it },
                     ) {
-                        onOpenAlbum(
-                            SonifyAlbumTarget(
-                                title = album.name,
-                                artistText = album.artistText,
-                                artworkUrl = album.artworkUrl,
-                                localSongs = album.songs,
-                                trackCount = album.songs.size,
-                            ),
-                        )
+                        if (onOpenAlbumWithBounds != null) {
+                            onOpenAlbumWithBounds(albumTarget, artworkBounds)
+                        } else {
+                            onOpenAlbum(albumTarget)
+                        }
                     }
                 }
             }
@@ -154,6 +169,9 @@ internal fun LazyGridItemScope.SonifyAlbumGridCard(
     title: String,
     artistOrCount: String?,
     artworkUrl: String?,
+    // 2026-12-16：AM 外观「点封面 -> 详情页」卡片展开用（见 SonifyPlaylistsPage 同名参数）。
+    artworkHidden: Boolean = false,
+    onArtworkPositioned: ((Rect) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     Column(
@@ -165,10 +183,23 @@ internal fun LazyGridItemScope.SonifyAlbumGridCard(
                 onClick = onClick,
             ),
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .then(
+                    if (onArtworkPositioned != null) {
+                        Modifier.onGloballyPositioned { onArtworkPositioned(it.boundsInRootUnclipped()) }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
             SonifyArtwork(
                 url = artworkUrl,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (artworkHidden) 0f else 1f },
                 cornerRadius = 7.dp,
                 contentDescription = title,
             )

@@ -20,11 +20,24 @@ private fun PluginFavoriteContent(provider: PluginMusicProvider, track: MusicTra
     var favorite by remember(track.id) { mutableStateOf<Boolean?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(provider, track.id) {
-        try { favorite = provider.isFavorite(track) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = com.lladlam.melox.core.plugin.PluginErrors.describe(failure) }
+    var interaction by remember { mutableStateOf<(() -> Boolean)?>(null) }
+    var loadedSession by remember { mutableStateOf(false) }
+    suspend fun readState() {
+        busy = true
+        try {
+            if (!loadedSession) {
+                interaction = provider.bindFavoriteInteraction()
+                loadedSession = true
+            }
+            favorite = provider.isFavorite(track, interaction)
+            error = null
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            favorite = null
+            error = com.lladlam.melox.core.plugin.PluginErrors.describe(failure)
+        } finally { busy = false }
     }
+    LaunchedEffect(provider, track.id) { readState() }
     MeloXAlertDialog(
         visible = true,
         onDismiss = dismiss,
@@ -32,17 +45,26 @@ private fun PluginFavoriteContent(provider: PluginMusicProvider, track: MusicTra
         buttons = listOf(
             MeloXAlertButton(label = "关闭", onClick = dismiss, cancel = true),
             MeloXAlertButton(
-                label = if (favorite == true) "取消音源收藏" else "收藏到音源",
+                label = when (favorite) { true -> "取消音源收藏"; false -> "收藏到音源"; null -> "刷新收藏状态" },
                 onClick = {
+                    val previous = favorite
                     busy = true
                     scope.launch {
-                        try { provider.setFavorite(track, !favorite!!); favorite = !favorite!!; error = null }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (failure: Exception) { error = com.lladlam.melox.core.plugin.PluginErrors.describe(failure) }
-                        finally { busy = false }
+                        if (previous == null) readState() else {
+                            try {
+                                provider.setFavorite(track, !previous, interaction)
+                                favorite = !previous
+                                error = null
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (failure: Exception) {
+                                // Re-read before offering another mutation after a lost receipt or account change.
+                                favorite = null
+                                error = com.lladlam.melox.core.plugin.PluginErrors.describe(failure)
+                            } finally { busy = false }
+                        }
                     }
                 },
-                enabled = favorite != null && !busy,
+                enabled = !busy && (favorite != null || error != null),
             ),
         ),
     ) {

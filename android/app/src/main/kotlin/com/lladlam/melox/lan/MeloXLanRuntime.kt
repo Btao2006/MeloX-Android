@@ -84,6 +84,29 @@ internal object MeloXLanRuntime {
 
     fun isAvailable(): Boolean = prefs != null && host != null
 
+    /**
+     * 是否有任何**真实消费者**在听 LAN 状态：投送端 / 一起听 / DLNA / 连着本机 LAN 服务端的远端。
+     *
+     * ★ 2026-10-26 功耗：`MeloXPlaybackService` 的 `lanStateRunnable` 原来在 `onCreate` 里
+     *   **无条件**按 100ms 重建 `MeloXLanPlayback`（含字符串、URI）并回调
+     *   `onPlaybackUpdated()`。而 LAN 开关没开、也没人在投送/一起听时，这些对象**没有任何
+     *   读者** —— `snapshot()` / `queueSnapshot()` 只在 `MeloXLanCast` / `MeloXLanDialog` /
+     *   `MeloXLanTogetherCoordinator` 里被取用。
+     *   ⇒ 无人消费时把它降到 1s 一拍（不是停：投送端可能刚起来还没 attach），
+     *     有人消费时恢复 100ms。判据本身是几个 volatile 读，零成本。
+     *
+     *   ⚠⚠ 必须包含 `server.hasConnectedClients`：LAN 服务端自己每 200ms 会
+     *     `broadcastState()` → `host.snapshot()`，有远端连着时它**就是**消费者。
+     *     漏掉这一条会让投送/一起听之外的「远端遥控」场景掉到 1s 档，对端进度变迟钝。
+     */
+    internal fun hasActiveConsumers(): Boolean =
+        castSender != null ||
+            castClient != null ||
+            hostTogetherClient != null ||
+            com.lladlam.melox.dlna.DlnaSession.active ||
+            MeloXLanTogetherCoordinator.active ||
+            server?.hasConnectedClients == true
+
     fun isEnabled(context: Context): Boolean =
         (prefs ?: MeloXLanPreferences(context.applicationContext)).enabled
 

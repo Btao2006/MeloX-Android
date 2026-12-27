@@ -2,7 +2,15 @@
 <resources>
     <string name="player_lyrics_upload">上傳這版歌詞</string>
     <string name="player_lyrics_upload_done">已上傳到共享歌詞庫</string>
-    <string name="player_lyrics_upload_failed">暫無可上傳內容——這首歌還沒有逐字時間軸</string>
+    <string name="player_lyrics_upload_failed">歌詞投稿失敗，請稍後重試。</string>
+    <string name="player_lyrics_upload_missing">暫無可上傳的歌詞。</string>
+    <string name="player_lyrics_upload_duplicate">這版歌詞已在本機投稿過。</string>
+    <string name="player_lyrics_upload_invalid">這份歌詞的時間軸不符合共享要求。</string>
+    <string name="player_lyrics_upload_offline">網路未連線，無法投稿。</string>
+    <string name="player_lyrics_upload_unavailable">共享歌詞投稿暫不可用。</string>
+    <string name="player_lyrics_upload_daily_limit">本機今天的 20 次投稿額度已用完。</string>
+    <string name="player_lyrics_upload_rate_limit">目前網路的投稿次數過多，請稍後再試。</string>
+    <string name="player_lyrics_upload_removed">這版歌詞已從共享庫下架。</string>
     <string name="player_lyrics_report">這版歌詞有問題</string>
     <string name="player_lyrics_report_not_shared">目前歌詞不是來自共享庫</string>
     <string name="player_lyrics_report_done">已檢舉，感謝回饋</string>
@@ -24,11 +32,23 @@
     <string name="share_lyrics_confirm_cancel">取消</string>
     <string name="settings_lyrics_prefer_cloud">優先使用共享逐字歌詞</string>
     <string name="settings_lyrics_prefer_cloud_note">開啟後，只要雲端有這首歌就優先使用（即使音源本身也回傳了逐字）；關閉時只在雲端品質更高時才替換。</string>
-    <string name="player_lyrics_upload_line_only">這首歌只有逐行歌詞——螢幕上的逐字效果是本地合成的，共享庫只接受音源自帶的逐字時間軸。</string>
-    <string name="player_lyrics_upload_too_short">有效歌詞行數太少，這份暫時不能共享。</string>
     <string name="player_lyrics_already_shared">這版歌詞已經來自共享庫，不用再傳。</string>
     <string name="settings_lyrics_withdraw_confirm_title">撤回已上傳的歌詞？</string>
     <string name="settings_lyrics_withdraw_confirm_body">將從共享庫移除本機上傳的 %1$d 首（別人也傳過的會保留）。此操作無法復原。</string>
     <string name="settings_lyrics_withdraw_confirm_ok">確認撤回</string>
     <string name="settings_lyrics_withdraw_confirm_wait">確認撤回 (%1$d)</string>
+    <string name="player_quality_unknown">音質未知</string>
+    <string name="mv_cover_title">B 站影片封面（實驗性）</string>
+    <string name="mv_cover_note">只在非計費 Wi-Fi 下，將歌名和歌手傳送至 B 站匹配影片。封面保留原曲聲音，點擊 MV 使用影片原聲觀看完整版。</string>
+    <string name="mv_unavailable">影片暫不可用，已返回原曲。</string>
+    <string name="provider_plugin_source">外掛音源</string>
+    <string name="provider_plugin_source_disabled">外掛音源 · 未啟用</string>
+    <string name="provider_plugin_source_failed">外掛音源 · 啟用失敗</string>
+    <string name="provider_plugin_source_unavailable">外掛音源無法使用</string>
+    <string name="provider_plugin_enable_source">啟用並使用此音源</string>
+    <string name="provider_plugin_manage">管理外掛</string>
+    <string name="provider_plugin_setup">設定音源</string>
+    <string name="provider_plugin_tab_unsupported">這個音源沒有提供此頁面的內容。</string>
+    <string name="provider_plugin_search_prompt">輸入關鍵字搜尋目前的音源。</string>
+    <string name="library_downloaded_other_sources">其他音樂來源</string>
 </resources>

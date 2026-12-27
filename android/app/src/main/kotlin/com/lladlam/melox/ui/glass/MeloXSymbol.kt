@@ -278,6 +278,7 @@ fun MeloXSymbolIcon(
     variant: MeloXSymbolVariant = MeloXSymbolVariant.Regular,
     iconSize: TextUnit = 24.sp,
     contentDescription: String? = null,
+    inkInset: Float = 0f,
 ) {
     // ★★ 2026-10-25（用户：「大部分图标大小都有些不对」）：**在入口统一按字形墨迹归一**。
     //
@@ -445,6 +446,7 @@ fun MeloXSymbolIcon(
                 color = color,
                 iconSize = iconSize,
                 contentDescription = contentDescription,
+                inkInset = inkInset,
             )
             return
         }
@@ -946,9 +948,16 @@ private object SfGlyphPaths {
  * 只支持本数据出现的 M / L / Q / Z（全绝对坐标；无隐式重复、无相对指令）。
  * 坐标从 100×100 归一化盒缩放到目标 [w]×[h]。
  */
-private fun buildSfGlyphPath(data: String, w: Float, h: Float): Path {
-    val sx = w / 100f
-    val sy = h / 100f
+private fun buildSfGlyphPath(data: String, w: Float, h: Float, inset: Float = 0f): Path {
+    // 光学内缩（2026-12-17，用户「最左边的随机键右边还是被裁切」）：
+    // 把 0..100 归一化坐标系向中心缩 `inset`（比例 0..1），字形四边各留
+    // inset×边长 的边距 ⇒ 箭头尖端不再顶到字形自身包围盒最右缘。
+    // 默认 0 = 原行为，所有既有调用点零影响。
+    val span = 1f - 2f * inset
+    val sx = w * span / 100f
+    val sy = h * span / 100f
+    val ox = w * inset
+    val oy = h * inset
     var i = 0
     var cmd = ' '
     val n = data.length
@@ -981,19 +990,19 @@ private fun buildSfGlyphPath(data: String, w: Float, h: Float): Path {
             'M' -> {
                 val x = nextFloat()
                 val y = nextFloat()
-                path.moveTo(x * sx, y * sy)
+                path.moveTo(ox + x * sx, oy + y * sy)
             }
             'L' -> {
                 val x = nextFloat()
                 val y = nextFloat()
-                path.lineTo(x * sx, y * sy)
+                path.lineTo(ox + x * sx, oy + y * sy)
             }
             'Q' -> {
                 val cx = nextFloat()
                 val cy = nextFloat()
                 val x = nextFloat()
                 val y = nextFloat()
-                path.quadraticTo(cx * sx, cy * sy, x * sx, y * sy)
+                path.quadraticTo(ox + cx * sx, oy + cy * sy, ox + x * sx, oy + y * sy)
             }
         }
     }
@@ -1017,6 +1026,7 @@ fun MeloXPlaybackModeGlyph(
     size: Dp,
     modifier: Modifier = Modifier,
     color: Color,
+    inkInset: Float = 0f,
 ) {
     val kind = when (symbol) {
         MeloXSymbol.Shuffle -> SfGlyphPaths.SHUFFLE
@@ -1026,9 +1036,14 @@ fun MeloXPlaybackModeGlyph(
         else -> SfGlyphPaths.REPEAT
     }
     val density = LocalDensity.current
-    val glyphPath = remember(kind, size, density.density, density.fontScale) {
+    val glyphPath = remember(kind, size, density.density, density.fontScale, inkInset) {
         val px = with(density) { size.toPx() }
-        buildSfGlyphPath(SfGlyphPaths.paths(kind).joinToString(separator = ""), px, px)
+        buildSfGlyphPath(
+            SfGlyphPaths.paths(kind).joinToString(separator = ""),
+            px,
+            px,
+            inkInset,
+        )
     }
     Canvas(modifier = modifier.size(size)) {
         drawPath(glyphPath, color)
@@ -1060,6 +1075,7 @@ private fun PlaybackModeVectorIcon(
     color: Color,
     iconSize: TextUnit,
     contentDescription: String?,
+    inkInset: Float = 0f,
 ) {
     val density = LocalDensity.current
     val inkEm = MeloXPlaybackModeInkEm[symbol] ?: 1f
@@ -1084,6 +1100,7 @@ private fun PlaybackModeVectorIcon(
             symbol = symbol,
             size = renderSize,
             color = color.copy(alpha = 1f),
+            inkInset = inkInset,
         )
     }
 }
@@ -1163,6 +1180,86 @@ internal object MeloSfTypefaceCache {
         synchronized(lock) { cache.putIfAbsent(key, typeface) }
         return typeface
     }
+
+    /**
+     * 供 **Glasmio 底栏** 用的合成字体：品牌字形优先、SF Pro 兜底。
+     *
+     * 🔴🔴 为什么必须这么干（2026-11-11 用户报「home 和 setting 都不是我设定的矢量」）：
+     *   Glasmio 的 `SfIcon` 渲染顺序是「**字体有该码位字形 ⇒ 画字形**；否则才回落到
+     *   `GlasmioIconResolver`」。而 `sf_pro_vf.ttf` 里 `house(0x10039E)` 与
+     *   `gear(0x10035F)` **都存在**（实测 cmap 命中）⇒ 无论怎么注字体，画的都是
+     *   Apple 原版的「带烟囱空心房子 / 通用齿轮」，永远轮不到 MeloX 的品牌矢量。
+     *   于是这里做一份**同码位的品牌字形字体**（`melox_brand_glyphs.ttf`，
+     *   由 `drawable/melox_home_tab.xml` 与 `ic_melox_brand_gear.xml` 离线烘焙，
+     *   3.9KB），并用 `Typeface.CustomFallbackBuilder` 把它放在 `sf_pro_vf` **前面**：
+     *     · 0x10039E / 0x10035F  ⇒ 命中品牌字形（= MeloX 原版矢量）
+     *     · 其余所有码位          ⇒ 回落 sf_pro_vf（与改动前逐像素一致）
+     *
+     * ⚠ `CustomFallbackBuilder` 需要 API 29+；低版本直接返回 sf_pro_vf
+     *   （即改动前行为，图标退回 Apple 字形，不崩、不劣化）。
+     */
+    fun obtainBrandMerged(context: android.content.Context, weight: Int = 400): android.graphics.Typeface? {
+        val key = BRAND_MERGED_KEY or weight
+        synchronized(lock) { cache[key]?.let { return it } }
+        val merged = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            runCatching {
+                val res = context.resources
+                // 品牌字形字体（只含 0x10039E / 0x10035F 两个字形）作为 primary，
+                // sf_pro_vf 作为 fallback ⇒ 其它码位逐像素不变。
+                // 🔴🔴 2026-11-11 第十三轮（用户：「还是小」）—— 改用**墨迹面积**对齐。
+                //
+                // 关键前提：Glasmio 底栏的 `SfIcon` 默认 `fontFeatureSettings = "'ss16' 1"`
+                //   （GlassBottomBar.kt:1184 显式传入），而 sf_pro_vf 的 ss16 是
+                //   `gid -> .large 变体` ⇒ **所有 SF 字形墨迹等比 ×1.27**（fontTools 实测：
+                //   safari 0.996→1.272、house 1.166×1.025→1.472×1.308、
+                //   gear 1.100×1.084→1.412×1.391、music.note.list→1.268×1.247，宽高同比）。
+                //   品牌字形字体**没有 GSUB/ss16** ⇒ 一个字节都没被放大。
+                //   第十二轮只补了 ×1.13 / ×1.10，等于只补了「Apple 对实心图标的光学补偿」，
+                //   完全漏掉了 ss16 的 ×1.27 ⇒ 用户仍报「还是小」。
+                //
+                // 现在的口径 = **墨迹高度**与 ss16 后的 SF 字形相等（不是 bbox 面积）：
+                //   · house(ss16) 266×235 px｜gear(ss16) 254×251 px（PIL 实测，180px 渲染 = 18sp×10）
+                //   · 品牌原始 home 0.949×1.001 em ⇒ 实测高 180.5px；gear 1.002×1.000 ⇒ 180px
+                //   ⇒ home **×1.302**（→1.236×1.303 em）、gear **×1.394**（→1.397×1.394 em）
+                //   ⇒ 复测 home 223×235、gear 251×252 —— 与 house / gear **逐像素等高**。
+                //
+                // ⚠ 为什么**不能**用 bbox 面积对齐（第十三轮第一版就踩了）：
+                //   Apple 的 `house` 是**空心轮廓**（墨迹只占 bbox 的 27%，实测 19329 px²），
+                //   而品牌 home 是**实心填充**（37725 px²）⇒ 按面积相等反解会把实心房子
+                //   撑到 257px 高（比 house 高 9%），齿轮同理。高度才是图标行的对齐口径。
+                //   （`gear` 两者恰好都是实心盘，所以面积解和高度解几乎重合，1.400 ≈ 1.394 ——
+                //    这也是第一版没被立刻看出来的原因。）
+                //   烘焙脚本：`.workbuddy/tmp/rebuild_brand_glyphs.py`（绕各自墨迹中心缩放，
+                //   光学中心不动）。⚠ 改系数后必须同步更新 `melox_brand_glyphs_scaled.ttf` 并复核本注释。
+                val brandFamily = android.graphics.fonts.FontFamily.Builder(
+                    android.graphics.fonts.Font.Builder(res, R.font.melox_brand_glyphs_scaled).build(),
+                ).build()
+                // 🔴 `addCustomFallback` 只接受 `FontFamily`，不接受 `Typeface`：
+                //   所以 base 必须从资源建成 FontFamily，而不是 `obtain()` 返回的
+                //   Typeface。sf_pro_vf 是变量字体，`setWeight` 选中对应 wght 实例，
+                //   与 `Typeface.create(font, weight)` 逐像素等价（chrome 只用到 400）。
+                val baseFamily = android.graphics.fonts.FontFamily.Builder(
+                    android.graphics.fonts.Font.Builder(res, R.font.sf_pro_vf)
+                        .setWeight(weight)
+                        .build(),
+                ).build()
+                android.graphics.Typeface.CustomFallbackBuilder(brandFamily)
+                    .addCustomFallback(baseFamily)
+                    .build()
+            }.getOrNull()
+        } else {
+            null
+        }
+        // 低版本（< API 29）无 CustomFallbackBuilder ⇒ 退回裸 sf_pro_vf（改动前行为：
+        // 图标会变回 Apple 原版字形，但绝不崩、也不劣化）。
+        val result = merged ?: obtain(context, weight)
+        if (result != null) {
+            synchronized(lock) { cache[key] = result }
+        }
+        return result
+    }
+
+    private const val BRAND_MERGED_KEY = 0x20000
 }
 
 /**

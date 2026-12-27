@@ -1,15 +1,13 @@
 package com.lladlam.melox.core.provider.bilibili
 
 import android.content.Context
-import com.lladlam.melox.core.music.model.AudioQualityTier
+import com.lladlam.melox.core.music.model.MusicAccountSummary
 import com.lladlam.melox.core.music.model.MusicPage
 import com.lladlam.melox.core.music.model.MusicPlaylistDetail
 import com.lladlam.melox.core.music.model.MusicPlaylistSummary
 import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.MusicTrack
-import com.lladlam.melox.core.music.model.ProviderTrackMetadata
-import com.lladlam.melox.core.music.model.TrackAvailability
 import com.lladlam.melox.core.music.provider.MeloXMusicProviders
 import com.lladlam.melox.core.music.provider.MusicCapability
 import com.lladlam.melox.core.plugin.PluginAccountVault
@@ -26,10 +24,10 @@ internal object LegacyBilibiliSearch {
         "7eee5ca254a2cac8901b61640a9cb000a0d1a09b8fee71efb16db53bf0c66c05",
         "281274c59561fae18794844e90b5b7e22fb8c4decefa7490a6abdc1fd353b1b1",
         FOLDER_RELEASE, DETAIL_RELEASE,
-    )
-    private val resourcePattern = Regex("BV[A-Za-z0-9]{10}:[1-9][0-9]{0,15}")
+    ) + com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.approved(MusicSource.Bilibili)
+    private val resourcePattern = BilibiliLegacyCatalogTrack.identity
     val binding = LegacyPluginPlayback.Binding(
-        MusicSource.Bilibili, "org.melox.bilibili", resourcePattern, trustedDigests,
+        MusicSource.Bilibili, "org.melox.bilibili", resourcePattern, trustedDigests + com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.catalogReads(MusicSource.Bilibili),
         preferenceSuffix = "legacy_guest_search",
     )
     val playback = LegacyPluginPlayback.Binding(
@@ -38,18 +36,43 @@ internal object LegacyBilibiliSearch {
 
     val library = LegacyPluginPlayback.Binding(
         MusicSource.Bilibili, "org.melox.bilibili", Regex("(?:season:[1-9][0-9]{0,15}:)?[1-9][0-9]{0,15}"),
-        setOf(FOLDER_RELEASE, DETAIL_RELEASE), preferenceSuffix = "legacy_library",
+        setOf(FOLDER_RELEASE, DETAIL_RELEASE) + com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.approved(MusicSource.Bilibili), preferenceSuffix = "legacy_library",
     )
+
+    data class LibrarySelection(val plugin: PluginMusicProvider, val stamp: String)
+
+    fun librarySelection(context: Context, detail: Boolean): LibrarySelection? {
+        library.initialize(context)
+        if (!library.enabled.value) return null
+        val plugin = MeloXMusicProviders.pluginsOnly[library.source] as? PluginMusicProvider ?: return null
+        if (!library.approved(plugin.archiveDigest) || !plugin.supports(MusicCapability.Library)) return null
+        if (detail && (!plugin.supports(MusicCapability.Playlists) || (plugin.archiveDigest != DETAIL_RELEASE &&
+            plugin.archiveDigest !in com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.approved(MusicSource.Bilibili)))) return null
+        return try {
+            val stamp = PluginAccountVault(context, plugin.sourceId).sessionStamp() ?: return null
+            if (stamp.substringBefore('\n').isEmpty()) null else LibrarySelection(plugin, stamp)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun account(context: Context, userId: String, current: () -> Boolean): MusicAccountSummary? =
+        libraryCall(context, userId, MusicCapability.Library, current) { _, _, account ->
+            account.copy(sourceId = com.lladlam.melox.core.music.model.SourceId.fromBuiltIn(MusicSource.Bilibili))
+        }
 
     suspend fun folders(
         context: Context,
         userId: String,
         page: Int,
         pageSize: Int,
+        expected: LibrarySelection,
         legacyIsCurrent: () -> Boolean,
     ): MusicPage<MusicPlaylistSummary>? {
         if (page <= 0 || pageSize !in 1..100) return null
-        return libraryCall(context, userId, MusicCapability.Library, legacyIsCurrent) { plugin, stillCurrent ->
+        return libraryCall(context, userId, MusicCapability.Library, legacyIsCurrent, expected) { plugin, stillCurrent, _ ->
             legacyFolders(plugin.userPlaylists(page, pageSize, stillCurrent))
         }
     }
@@ -60,12 +83,12 @@ internal object LegacyBilibiliSearch {
         playlist: MusicPlaylistSummary,
         page: Int,
         pageSize: Int,
+        expected: LibrarySelection,
         legacyIsCurrent: () -> Boolean,
     ): MusicPlaylistDetail? {
         if (playlist.id.sourceId.builtIn != library.legacy || !library.accepts(playlist.id.value)) return null
         val target = playlist.copy(id = MusicResourceId(library.source, playlist.id.value))
-        return libraryCall(context, userId, MusicCapability.Playlists, legacyIsCurrent) { plugin, stillCurrent ->
-            if (plugin.archiveDigest != DETAIL_RELEASE) return@libraryCall null
+        return libraryCall(context, userId, MusicCapability.Playlists, legacyIsCurrent, expected) { plugin, stillCurrent, _ ->
             loadFolderDetail(playlist, page, pageSize) { index ->
                 plugin.playlistDetail(target, index, 100, stillCurrent)
             }
@@ -86,9 +109,14 @@ internal object LegacyBilibiliSearch {
         val tracks = mutableListOf<MusicTrack>()
         var summary = playlist.copy(isEditable = false)
         var hasMore = false
+        var videoCount: Int? = null
         for (index in (last - chunks + 1)..last) {
             val detail = fetch(index)
             require(detail.summary.id == MusicResourceId(library.source, playlist.id.value))
+            detail.summary.trackCount?.let { count ->
+                check(videoCount == null || videoCount == count) { "CONFLICT" }
+                videoCount = count
+            }
             summary = summary.copy(
                 title = detail.summary.title,
                 artworkUrl = summary.artworkUrl ?: detail.summary.artworkUrl,
@@ -100,7 +128,9 @@ internal object LegacyBilibiliSearch {
             hasMore = detail.hasMore == true
             if (!hasMore) break
         }
-        return MusicPlaylistDetail(summary, tracks, summary.trackCount?.toLong(), hasMore)
+        if (hasMore && tracks.isEmpty()) return null
+        // The count in the upstream summary counts videos, not expanded audio parts.
+        return MusicPlaylistDetail(summary, tracks, total = null, hasMore = hasMore, preservesRepeatedTracks = true)
     }
 
     private suspend fun <T> libraryCall(
@@ -108,24 +138,26 @@ internal object LegacyBilibiliSearch {
         userId: String,
         capability: MusicCapability,
         legacyIsCurrent: () -> Boolean,
-        fetch: suspend (PluginMusicProvider, () -> Boolean) -> T,
+        expected: LibrarySelection? = null,
+        fetch: suspend (PluginMusicProvider, () -> Boolean, MusicAccountSummary) -> T,
     ): T? = withContext(Dispatchers.IO) {
-        library.initialize(context)
-        if (!library.enabled.value || !legacyIsCurrent()) return@withContext null
-        val registry = MeloXMusicProviders.create(context)
-        val plugin = registry[library.source] as? PluginMusicProvider ?: return@withContext null
-        if (!library.approved(plugin.archiveDigest) || !plugin.supports(capability) || !plugin.supports(MusicCapability.Library)) return@withContext null
+        if (!legacyIsCurrent()) return@withContext null
+        val detail = capability == MusicCapability.Playlists
+        val selection = librarySelection(context, detail) ?: return@withContext null
+        if (expected != null && expected != selection) return@withContext null
+        val plugin = selection.plugin
         val vault = PluginAccountVault(context, plugin.sourceId)
+        val registry = MeloXMusicProviders.pluginsOnly
         try {
-            val stamp = vault.sessionStamp()
-            if (stamp?.substringBefore('\n').isNullOrEmpty()) return@withContext null
-            fun stillCurrent() = legacyIsCurrent() && vault.sessionStamp() == stamp &&
+            fun stillCurrent() = legacyIsCurrent() && vault.sessionStamp() == selection.stamp &&
                 registry[library.source] === plugin && library.approved(plugin.archiveDigest)
-            if (plugin.accountSummary()?.id != userId || !stillCurrent()) return@withContext null
-            fetch(plugin, ::stillCurrent).takeIf { stillCurrent() }
+            val account = plugin.accountSummary(::stillCurrent) ?: return@withContext null
+            if (account.id != userId || !stillCurrent()) return@withContext null
+            fetch(plugin, ::stillCurrent, account).takeIf { stillCurrent() }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            if (com.lladlam.melox.core.plugin.PluginErrors.code(failure) == "RATE_LIMITED") throw failure
             null
         }
     }
@@ -158,7 +190,7 @@ internal object LegacyBilibiliSearch {
     ): T? = withContext(Dispatchers.IO) {
         route.initialize(context)
         if (!route.enabled.value || !legacyIsGuest()) return@withContext null
-        val registry = MeloXMusicProviders.create(context)
+        val registry = MeloXMusicProviders.pluginsOnly
         val plugin = registry[route.source] as? PluginMusicProvider ?: return@withContext null
         if (!route.approved(plugin.archiveDigest) || !plugin.supports(capability)) return@withContext null
         val vault = PluginAccountVault(context, plugin.sourceId)
@@ -204,15 +236,5 @@ internal object LegacyBilibiliSearch {
         return MusicPage(tracks, page, pageSize, hasMore = hasMore)
     }
 
-    private fun legacyTrack(track: MusicTrack): MusicTrack {
-        require(track.id.sourceId == binding.source && binding.accepts(track.id.value))
-        val (bvid, cid) = requireNotNull(BilibiliProvider.parseIdentity(track.id.value))
-        return track.copy(
-            id = MusicResourceId(binding.legacy, track.id.value),
-            availability = TrackAvailability.Playable,
-            providerMetadata = ProviderTrackMetadata.Bilibili(bvid, cid),
-            bestQuality = AudioQualityTier.High,
-            bestBitrate = 192_000,
-        )
-    }
+    private fun legacyTrack(track: MusicTrack): MusicTrack = BilibiliLegacyCatalogTrack.project(track, binding.source)
 }

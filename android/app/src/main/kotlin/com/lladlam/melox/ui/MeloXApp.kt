@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.util.Log
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
@@ -13,27 +14,25 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
-import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.SeekableTransitionState
-import androidx.compose.animation.core.tween
-
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.spring
+import kotlin.math.PI
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +53,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -65,13 +65,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -85,13 +88,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
@@ -117,6 +127,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.lerp
 // ★ 底栏亮度采样源（2026-10-19）：录制层 + 换取采样源用的 provider。
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -126,13 +139,31 @@ import com.lladlam.melox.ui.glass.LocalBottomBarLuminanceLayer
 import com.lladlam.melox.ui.glass.LocalBottomBarTone
 import com.lladlam.melox.ui.glass.bottomBarTone
 import com.lladlam.melox.ui.glass.darkness
+import com.lladlam.melox.ui.glass.meloXGlassSurface
+import com.lladlam.melox.ui.glass.glasmio.LocalGlasmioBackdrop
+import com.lladlam.melox.ui.glass.glasmio.rememberGlasmioScrollHint
+import com.lladlam.melox.ui.glass.recordLuminanceSource
+import com.lladlam.melox.ui.glass.glasmio.MeloXChromeHorizontalMargin
+import com.lladlam.melox.ui.glass.glasmio.MeloXGlasmioGlassPanel
+import com.lladlam.melox.ui.glass.glasmio.MeloXGlasmioOfficialChrome
+import com.lladlam.melox.ui.glass.glasmio.MeloXTopTabBar
+import com.lladlam.melox.ui.glass.glasmio.MeloXNavCompactHeight
+import com.lladlam.melox.ui.glass.glasmio.MeloXNavExpandedHeight
+import com.lladlam.melox.ui.glass.glasmio.glasmioNavigationScrollHint
+import com.lladlam.melox.ui.glass.glasmio.meloXGlasmioNavSpring
+import com.lladlam.melox.ui.glass.glasmio.toGlasmioAppearance
 import com.lladlam.melox.ui.glass.rememberBottomBarToneState
+import com.lladlam.melox.ui.glass.LocalMeloXChromeFrosted
+import com.lladlam.melox.ui.glass.meloXChromeFrosted
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.ui.zIndex
 import com.lladlam.melox.core.account.rememberNeteaseSessionStore
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.BuildConfig
+import com.lladlam.melox.core.MeloXVersion
 import com.lladlam.melox.R
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.provider.MusicProviderSelectionStore
@@ -141,6 +172,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.shapes.Capsule
 import com.lladlam.melox.ui.library.LibraryScreen
+import com.lladlam.melox.ui.library.MeloXOfflineDownloadsScreen
 import com.lladlam.melox.core.provider.kugou.KugouLiteDailyCheckIn
 import com.lladlam.melox.ui.legal.MELOX_LEGAL_VERSION
 import com.lladlam.melox.core.remoteconfig.MeloXRemoteConfigConsent
@@ -155,6 +187,7 @@ import com.lladlam.melox.ui.cloud.MeloXCloudMusicScreen
 import com.lladlam.melox.ui.discovery.MeloXExploreScreen
 import com.lladlam.melox.ui.discovery.MeloXHomeScreen
 import com.lladlam.melox.ui.glass.LocalMeloXBackdrop
+import com.lladlam.melox.ui.glass.MeloXNestedPageBus
 import com.lladlam.melox.ui.glass.MeloXGlassPipelinePrewarm
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSymbolIcon
@@ -164,8 +197,6 @@ import com.lladlam.melox.ui.glass.MeloXAlertDialog
 import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
 import com.lladlam.melox.ui.theme.isMeloXDarkTheme
-import com.lladlam.melox.ui.animation.BottomBarCollapseSpec
-import com.lladlam.melox.ui.animation.BottomBarExpandSpec
 import com.lladlam.melox.ui.animation.MeloXSprings
 import com.lladlam.melox.ui.animation.NavExpandLeftShare
 import com.lladlam.melox.ui.animation.meloXContentEnter
@@ -198,9 +229,17 @@ import androidx.compose.animation.animateContentSize
 import com.lladlam.melox.ui.layout.meloXUsesListDetail
 import androidx.compose.ui.platform.LocalWindowInfo
 import com.lladlam.melox.ui.player.MeloXImmersivePlaybackEffect
+import com.lladlam.melox.ui.player.MiniPlayerInlineVerticalTravel
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.lladlam.melox.ui.player.MeloXIOSMiniPlayer
+import com.lladlam.melox.ui.player.sheet.PlayerClosingInput
+import com.lladlam.melox.ui.player.sheet.passesClosingInput
+import com.lladlam.melox.ui.player.sheet.PlayerBackgroundPageOvershootScale
+import com.lladlam.melox.ui.player.sheet.rememberMiniPlayerChromeMotion
+import com.lladlam.melox.ui.player.sheet.sheetGestures
+import com.lladlam.melox.ui.player.sheet.syncPlaybackVisibility
+
 import com.lladlam.melox.ui.player.MeloXProviderLyricsLoader
 import com.lladlam.melox.ui.player.MeloXIOSNowPlayingSharedHost
 import com.lladlam.melox.ui.player.MeloXFlowingLightBackdropPrewarm
@@ -217,6 +256,7 @@ import com.lladlam.melox.ui.player.rememberMeloXPlaybackUiState
 import com.lladlam.melox.ui.player.MeloXAudioOutputDialog
 import com.lladlam.melox.ui.player.MeloXChromeOcclusionGate
 import com.lladlam.melox.ui.player.meloXChromeRecedeLayer
+import com.lladlam.melox.ui.player.meloXRecedeFractionOf
 import com.lladlam.melox.ui.player.meloXRecedeScaleX
 import com.lladlam.melox.ui.player.meloXRecedeScaleY
 import com.lladlam.melox.ui.player.meloXRecedeSinkPx
@@ -224,8 +264,8 @@ import com.lladlam.melox.ui.player.MeloXShellGeom
 import com.lladlam.melox.ui.provider.ProviderExploreScreen
 import com.lladlam.melox.ui.provider.ProviderHomeScreen
 import com.lladlam.melox.ui.provider.ProviderLibraryScreen
-import com.lladlam.melox.ui.provider.ProviderSearchScreen
 import com.lladlam.melox.ui.provider.ProviderSettingsHub
+import com.lladlam.melox.ui.provider.ProviderSearchScreen
 import com.lladlam.melox.ui.recognition.MeloXRecognitionOverlay
 import com.lladlam.melox.ui.provider.MeloXProviderServicesActivity
 import com.lladlam.melox.ui.search.SearchScreen
@@ -233,6 +273,8 @@ import com.lladlam.melox.ui.search.MeloXSearchLaunchBus
 import com.lladlam.melox.ui.settings.MeloXSettingsDetailActivity
 import com.lladlam.melox.ui.settings.MeloXSettingsPreferences
 import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
+import com.lladlam.melox.ui.settings.MeloXBottomBarMaterial
+import com.lladlam.melox.ui.settings.material
 import com.lladlam.melox.core.network.MeloXSearchKind
 import com.lladlam.melox.core.network.NeteaseClipboardLink
 import com.lladlam.melox.core.network.NeteaseClipboardTarget
@@ -241,6 +283,8 @@ import com.lladlam.melox.core.update.MeloXForcedUpdate
 import com.lladlam.melox.core.update.MeloXRelease
 import com.lladlam.melox.core.update.MeloXUpdateClient
 import com.lladlam.melox.playback.PlaybackCommands
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -250,6 +294,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 enum class AppTab(@StringRes val titleRes: Int) {
@@ -263,10 +308,28 @@ enum class AppTab(@StringRes val titleRes: Int) {
     Search(R.string.tab_search),
 }
 
+/**
+ * port/glasmio 实验开关：true ⇒ 底部 chrome 整体改走 Glasmio 官方底栏
+ * （见 MeloXBottomChrome 开头的分支）。置 false 可一键回到旧的 MeloX 液态三层底栏实现做对照。
+ * ⚠ 用 val 而非 const val：const 会被内联，编译器会对 return 之后的旧实现报
+ *   unreachable code，刷一屏警告。
+ *
+ * 🔴 2026-11-11 修正：**「设置 → 外观 → 底栏与迷你栏材质」不再切换实现**。
+ *   三档只改 Glasmio 的材质开关（折射 / 背板采样），见
+ *   `MeloXBottomBarMaterial.toGlasmioAppearance()`。原因：融球、水珠、按压放大、
+ *   上滑收缩都挂在 Glasmio 组件树上，换实现等于丢掉用户要的「其他全要 glas 的效果」。
+ */
+private val MeloXUseGlasmioOfficialChrome = true
+
+// Some providers and user configurations have no Home tab. Back must reach
+// a visible root instead of repeatedly switching to a hidden tab.
+internal fun rootBackTab(visibleTabs: List<AppTab>): AppTab =
+    if (AppTab.Home in visibleTabs) AppTab.Home else visibleTabs.firstOrNull() ?: AppTab.Settings
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun MeloXApp(
+    touchHost: com.lladlam.melox.MainActivity? = null,
     openNowPlayingRequest: Int = 0,
     openRecognitionRequest: Int = 0,
     clipboardLinkRequest: String? = null,
@@ -295,6 +358,16 @@ fun MeloXApp(
     //   推导见 `meloXUsesListDetail(Configuration)` 的 kdoc。
     val windowConfiguration = LocalConfiguration.current
     val listDetailMode = meloXUsesListDetail(windowConfiguration, MeloXSettingsRuntime.splitScreenEnabled)
+    // 🔴🔴 2026-12-13（用户：「横屏关掉上滑收缩机制」）：
+    //   横屏（含横屏分屏双栏）**一律不触发滚动收缩**。横屏的底栏是 dock（顶/底）或侧栏结构，
+    //   收缩态会把胶囊 morph 成圆球、并把迷你栏顶着走 —— 这套动画在双栏里没有落点，
+    //   反而是本轮「侧栏 / 顶栏 / 迷你栏落位」一串 bug 的共同源头
+    //   （收缩进度既拖着 sheet 的迷你栏下沉，又把胶囊的容器高度算错）。
+    //   ⇒ 与「关闭自动收缩」共用同一个闸门：命中即强制展开、滚动不再累积 progress。
+    //   ⚠ 判据与 `meloXUsesListDetail` 同源（Configuration），转屏当帧即生效。
+    val landscapeNow = windowConfiguration.screenWidthDp > windowConfiguration.screenHeightDp
+    val tabBarCollapseDisabled =
+        MeloXSettingsRuntime.disableAutomaticTabBarShrink || landscapeNow
     var selectedSource by remember {
         mutableStateOf(MusicProviderSelectionStore.selectedSource(context))
     }
@@ -318,21 +391,91 @@ fun MeloXApp(
         detailPaneState.openLogin(hostContext) { selectedTab = returnTab }
     }
     var tabBarMinimized by rememberSaveable { mutableStateOf(false) }
+    // 🔴 2026-12-14（用户：「进入搜索页不隐藏，一定是要点击搜索框才隐藏，点击搜索框的 x 后，
+    //   回到一级界面，然后又出现」）：横屏顶部 tab 栏的可见性判据 = **搜索框输入态**。
+    //   ⛔ 不是 `selectedTab == AppTab.Search`：点顶部搜索图标只是进搜索页的一级界面
+    //      （大标题 + 热门推荐），tab 必须留着；点框进入输入态才隐藏；点 × 回一级再淡回来。
+    //   由 `SearchScreen.onSearchFieldActiveChange` 上报（值就是它的 `searchActive`）。
+    var searchFieldActive by remember { mutableStateOf(false) }
+    // ★ 2026-11-11（port/glasmio #4）：Glasmio 连续收缩进度（0→1 跟随滚动距离），
+    //   取代 MeloX 原版 ±18px 二值翻转。hint 直接喂给底栏 morph 做"滑多少缩多少"。
+    //   ★ 用 `tabBarCompactProgressState` 暴露 State 本身（而非 `by` 解包），以便把**连续**
+    //     进度当作 State<Float> 透传给底栏 morph（滑多少缩多少），而不是布尔弹簧。
+    val tabBarCompactProgressState = remember { mutableFloatStateOf(0f) }
+    var tabBarCompactProgress by tabBarCompactProgressState
+    // ★★★ 2026-11-22（任务2：收缩/展开动画丝滑度对齐 meilox）——
+    //   meilox `MeiloXNavigationScrollState.compactAnimation` = animateFloatAsState(
+    //     target = compactTarget ? 1 : 0, spring(ζ=.8, response=.3, threshold=.0001))
+    //   底栏 morph 吃的是**这个弹簧目标值**，而不是裸的跟手 progress —— 有一条独立的目标弹簧
+    //   把滚动离散端点平滑成 morph，才是 meilox 那种"脆落位 + 微过冲"的丝滑观感。
+    //   MeloX 之前底栏直接吃裸 tabBarCompactProgressState（滚动增量直写、无弹簧）⇒ 卡顿生硬。
+    //   ⇒ 新增目标弹簧状态；底栏 L1716 改吃它（下方 [compactAnimationState]）。
+    val compactAnimationState = animateFloatAsState(
+        targetValue = if (tabBarMinimized) 1f else 0f,
+        animationSpec = spring<Float>(
+            dampingRatio = 0.8f,
+            stiffness = ((2.0 * PI / 0.3f) * (2.0 * PI / 0.3f)).toFloat(),
+            visibilityThreshold = 0.0001f,
+        ),
+        label = "MeloXNavigationCompact",
+    )
+    // ★ 手指是否还在屏幕上（meilox `MeiloXNavigationScrollState.isTracking` 同义）。
+    //   由 `tabBarMinimizeConnection` 的 onPreScroll 置 true、onPreFling/onPostFling 置 false，
+    //   只喂给下方滚动提示的弹簧档位，不在组合期被读。
+    val isTrackingScrollState = remember { mutableStateOf(false) }
+    // 滚动提示：source = 收缩弹簧目标值，tracking = 手指是否按住。
+    // 🔴🔴🔴 2026-12-09（用户：「轻微上拉时迷你栏/底栏的缩小动画不对，且两栏不同步」）：
+    //   本函数的返回值此前被丢弃 ⇒ 底栏 scrollHintProgress 传的是**裸** tabBarCompactProgressState
+    //   （逐帧跟手、无弹簧），而迷你栏又自己套了一层 animateFloatAsState 弹簧 ⇒ 两条不同曲线，
+    //   轻微上拉时缩小幅度/时序对不上。meilox 两栏吃同一个 `navigationScroll.scrollHintProgress`
+    //   （已弹簧）⇒ 天然同步。⇒ 这里接住共享 State，底栏与迷你栏都消费它（下方两处改动）。
+    // 🔴🔴🔴 2026-12-09 修正（用户：「上拉页面的轻微缩小消失了」回归）：
+    //   source 此前误传 compactAnimationState —— 那是 `if(tabBarMinimized) 1f else 0f` 的
+    //   **布尔目标弹簧**，静止时恒 0/1，`rememberGlasmioScrollHint` 内 `interior = v>0 && v<1`
+    //   几乎永不成立 ⇒ hint 恒 0 ⇒ 5% 缩小整段消失。
+    //   meilox `MeiloXNavigationScrollState.kt:270` 的 scrollHint source 是**连续滚动进度**
+    //   `state.progress`（跟手 0→1），compactAnimation 才吃布尔 compactTarget —— 两者是两条独立
+    //   时钟。⇒ 这里 source 改回裸连续进度 tabBarCompactProgressState，缩小恢复、两栏仍同源。
+    val sharedScrollHint = rememberGlasmioScrollHint(tabBarCompactProgressState, isTrackingScrollState)
     var scrollAccumulator by remember { mutableFloatStateOf(0f) }
+    // ★ 2026-11-22（对齐 meilox MeiloXNavigationScrollState.reverseDistancePx）：
+    //   底栏/迷你栏 compact 收缩后，**下滑必须累积够一段距离**才能展开；
+    //   防止"刚收缩、手指顺势下滑"就立刻展开（用户报的问题）。
+    //   meilox 原文：compactTarget 时 `reverseDistancePx = (reverseDistancePx - signedDelta).coerceAtLeast(0)`，
+    //   `>= activeDistancePx(64dp)` 才 setEndpoint(compact=false)。这里 signedDelta = -consumed.y，
+    //   故下滑(delta<0)时 reverseDistancePx 增长。
+    var compactReverseDistancePx by remember { mutableFloatStateOf(0f) }
     val haptics = LocalHapticFeedback.current
     // 底栏 tab / 搜索键 / 收缩态展开：选中类触感（轻 tick）。
     val tabHaptic = meloXHaptic()
+    // 🔴 2026-11-13（「点击搜索键后点击首页 tab 无响应」）：搜索页搜索框持有 IME，
+    //   切走时不先收起，键盘落下的 `adjustResize` 会再推一次布局、底栏瞬时下移，
+    //   第一下点击被那次重排吃掉。控制器只能在组合期取（onSelect 是非组合 lambda）。
+    val chromeKeyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    // 同一根因的第二道兜底：Compose 的软键盘控制器只发 hide()，焦点还留在搜索框上；
+    //   若系统 IME 动画没等 hide 完成就把底栏重排回来，第一击仍可能被吞。取根 view
+    //   在组合期引用，切 tab 时把窗口内焦点让给根（`clearFocus` 由 `focusable` 窗外的
+    //   系统行为补位，两处都做、互不依赖）。
+    val chromeRootView = LocalView.current
     LaunchedEffect(tabBarMinimized) {
         if (com.lladlam.melox.ui.settings.MeloXSettingsRuntime.hapticFeedbackEnabled)
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
-    LaunchedEffect(MeloXSettingsRuntime.disableAutomaticTabBarShrink) {
-        if (MeloXSettingsRuntime.disableAutomaticTabBarShrink) tabBarMinimized = false
+    LaunchedEffect(MeloXSettingsRuntime.disableAutomaticTabBarShrink, landscapeNow) {
+        if (tabBarCollapseDisabled) { tabBarMinimized = false; tabBarCompactProgress = 0f }
+    }
+    // ★ 2026-11-11（port/glasmio #4）：外部强制展开（点圆球 / 切 tab / 换路由）时，
+    //   把连续收缩进度一并清零，避免 bar 卡在半缩状态。
+    LaunchedEffect(tabBarMinimized) {
+        if (!tabBarMinimized) tabBarCompactProgress = 0f
     }
     var libraryModalVisible by remember { mutableStateOf(false) }
     var onboardingLoginRequested by rememberSaveable { mutableStateOf(false) }
     var onboardingPage by rememberSaveable {
-        mutableStateOf(if (MeloXSettingsPreferences.boolean(context, "onboarding_completed", false)) -1 else 0)
+        mutableStateOf(
+            if (MeloXSettingsPreferences.boolean(context, "onboarding_completed", false)
+            ) -1 else 0,
+        )
     }
     var appearancePickerVisible by rememberSaveable {
         mutableStateOf(
@@ -340,7 +483,6 @@ fun MeloXApp(
                 !MeloXSettingsPreferences.boolean(context, "appearance_picker_completed", false),
         )
     }
-    var availableUpdate by remember { mutableStateOf<MeloXRelease?>(null) }
     val forcedUpdate by MeloXForcedUpdate.release.collectAsState()
     val remoteConfigStatus by MeloXRemoteConfigRuntime.status.collectAsState()
     val forceSecurityUpdates = remoteConfigStatus.source == MeloXRemoteConfigSource.VerifiedRemote &&
@@ -381,29 +523,196 @@ fun MeloXApp(
         }
     }
     val playbackState = rememberMeloXPlaybackUiState(connectionEnabled = playbackConnectionEnabled)
-    val playerTransitionState = rememberSaveable(
-        saver = androidx.compose.runtime.saveable.Saver<SeekableTransitionState<Boolean>, Boolean>(
-            save = { it.targetState },
-            restore = { SeekableTransitionState(it) },
-        ),
-    ) { SeekableTransitionState(false) }
-    val playerTransition = rememberTransition(
-        transitionState = playerTransitionState,
-        label = "melox-player-transition",
+    // 🔬 重组探针：MeloXApp **根 scope** 每次重组打一条。若转场期每帧都打 ⇒ 根在逐帧重组
+    //   （读了某个逐帧进度）⇒ 整棵 App 树（含 content 槽→SharedHost）被拖着重跑 = 卡顿根源。
+    //   若根不打而 content-lambda/shared-host 打 ⇒ 驱动源在 sheet 层。见 recordRecomp。
+    androidx.compose.runtime.SideEffect {
+    }
+    // 🔴🔴🔴 2026-11-25 15:4x（用户：「底层保留 melox，把 meilox 的迷你栏+播放页整个搬过来」）
+    //   meilox 的**单一 sheet 状态源** —— 官方真值 MainActivity.kt:826：
+    //     rememberGlasmioBottomSheetState(dismissedBound=0.dp, collapsedBound=mini, expandedBound=max)
+    //   progress / anchor / drag / fling 全在这一个对象里，取代 fork 自研的
+    //   SeekableTransitionState + 几十层补丁。这是本次「整体搬 meilox」的地基。
+    //   ⚠ initialAnchor 必须显式 collapsedAnchor（meilox 默认 dismissed = 无播放内容态）。
+    // 🔴 折叠屏 / 车机 / 分屏：`LocalConfiguration.screenHeightDp` 在配置尚未刷新的一帧里
+    //   可能是旧值（转屏、窗口模式切换首帧），拿它当 `expandedBound` 会让展开态高度短一截。
+    //   优先读窗口真实高度；拿不到（containerSize 为 0，首帧常见）再退回 Configuration。
+    val sheetDensity = androidx.compose.ui.platform.LocalDensity.current
+    val sheetWindowHeightPx = LocalWindowInfo.current.containerSize.height
+    val sheetScreenHeight: Dp = if (sheetWindowHeightPx > 0) {
+        with(sheetDensity) { sheetWindowHeightPx.toDp() }
+    } else {
+        Dp(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.toFloat())
+    }
+    // 🔴🔴🔴 2026-11-25（真机截图 `verify/new_home.png` 实证：迷你栏被甩到屏幕最底部、
+    //   被底栏压住且被裁切）：
+    //   `collapsedBound` **必须包含底栏预留高度**，不能只给迷你栏高度。
+    //   依据（meilox `MainActivity.kt:806-813`）：
+    //     collapsedBound = collapsedBottomReservation + miniPlayerHeight
+    //   `PlayerSheetRenderer` 里收起态的落位公式是
+    //     offset.y = expandedBound − miniAnchor(≈collapsedBound)
+    //   ⇒ collapsedBound 同时是「迷你栏底边距屏幕底的距离」。
+    //   只给 48dp 就等于把迷你栏贴到屏幕最底（被底栏盖住）。
+    // 🔴🔴🔴 2026-12-10（换机破根因 · 对齐 meilox `MainActivity.kt:774/850-857`）：
+    //   meilox 的 `collapsedBottomReservation = 真实系统底部inset + NavigationBarHeight − margin`，
+    //   吃设备 inset ⇒ 换机不破。fork 此前把这里写死 `96.dp`（= 恰好某台机的 inset 凑数），
+    //   其它机型（inset 不同）就偏 —— 这是「收缩态又偏上/换机露馅」的根。
+    //   ⚠ 但"照抄 meilox 公式"这一步 2026-12-10 17:5x 实测翻车（见下），说明 fork 的 dock
+    //     与 mini 锚点之间还差着 fork 独有的项（chrome 内 8dp padding + 收缩上抬 7dp 等），
+    //     公式必须把这部分一起吸收，不能只搬 inset 项。
+    // 🔴🔴🔴 2026-12-10 17:5x（用户：「两台机子上都极度偏下」）：
+    //   上一版 `reservation = inset + MeloXNavExpandedHeight − MeloXNavBarBottomMargin`
+    //   = `inset + 54` **实测翻车**，先把实测值记在这里（dumpsys window 量的）：
+    //     · iQOO V2505A：navigationBars frame [0,3096][1440,3168] = **72px**，density 640 ⇒ **18dp**
+    //     · Redmi K20 Pro：**没有 navigationBars InsetsSource**（MIUI 手势导航不注入 nav inset）⇒ **0dp**
+    //   ⇒ 实际算成 iQOO 72dp / Redmi 54dp，比原 96dp 分别下移 24dp / 42dp = 「极度偏下」。
+    //   ⇒ 先回 96dp 基线止血（iQOO 已由用户判定对齐的那版）。
+    //   ⚠ 96dp 同样是"某台机凑出来的数"；设备无关的解不是换公式，而是**量 dock 真实顶边**
+    //     （`onNavBounds` 已上报 navRect）。本版先只打诊断日志，不参与布局。
+    val sheetInsetView = androidx.compose.ui.platform.LocalView.current
+    var sheetNavBottomPx by remember(sheetInsetView) {
+        androidx.compose.runtime.mutableIntStateOf(meloXStableNavigationBottomPx(sheetInsetView))
+    }
+    LaunchedEffect(sheetInsetView) {
+        while (true) {
+            val raw = meloXNavigationBarsBottomPx(sheetInsetView)
+            val px = if (raw > 0) raw else meloXStableNavigationBottomPx(sheetInsetView)
+            if (px > 0 && px != sheetNavBottomPx) sheetNavBottomPx = px
+            kotlinx.coroutines.delay(if (raw > 0) 500L else 80L)
+        }
+    }
+    // 🔴🔴 2026-12-13（用户：「其他模式还会出现，如选择右上」）：顶部档迷你栏贴顶用。
+    //   顶部档（mini=TopLeft/TopRight）迷你栏应贴在**屏幕顶部**，而 sheet 的
+    //   collapsedContent 宿主是按底部模型（`expandedBound - miniAnchor`）算 y 的，
+    //   直接用会把它画到屏幕中下部（用户看到"抬高/悬空"）。
+    //   ⇒ 取真实状态栏高度（忽略可见性，与 `stableStatusBarsInsets` 同源但
+    //     **不注册 listener**，避免与它互踩），换算成顶部贴顶基线。
+    var sheetStatusBarTopPx by remember(sheetInsetView) {
+        androidx.compose.runtime.mutableIntStateOf(
+            androidx.core.view.ViewCompat.getRootWindowInsets(sheetInsetView)
+                ?.getInsetsIgnoringVisibility(
+                    androidx.core.view.WindowInsetsCompat.Type.statusBars(),
+                )?.top ?: 0,
+        )
+    }
+    LaunchedEffect(sheetInsetView) {
+        while (true) {
+            val raw = androidx.core.view.ViewCompat.getRootWindowInsets(sheetInsetView)
+                ?.getInsetsIgnoringVisibility(
+                    androidx.core.view.WindowInsetsCompat.Type.statusBars(),
+                )?.top ?: 0
+            if (raw > 0 && raw != sheetStatusBarTopPx) sheetStatusBarTopPx = raw
+            kotlinx.coroutines.delay(if (raw > 0) 500L else 80L)
+        }
+    }
+    // 🔴🔴🔴 2026-12-10 18:0x（**用探针实测矩形反推**，不是试数字）：
+    //   两台机 `MeloxMiniProbe` 实测（reservation=96 时）：
+    //     iQOO  : inset 72px/4.0=18dp → navTop(距屏幕底)=88.00dp, mini底距底=100dp ⇒ gap 12.0dp
+    //     Redmi : inset raw=0→兜底 44px/2.75=16dp → navTop=86.18dp, mini底距底=100dp ⇒ gap 13.8dp
+    //   ⇒ 唯一随设备变的量就是 **dock 用的那个 inset**（与 `stableNavigationBarsPadding()`
+    //     同源），mini 相对它的 gap 应恒为 12dp。展开态：
+    //       navTop = inset + chromeBottomPadding(8) + MeloXNavExpandedHeight(62)
+    //       mini底  = reservation + 4（mini 内部净偏移，两台实测都是 4dp）
+    //     ⇒ reservation = navTop + 12 − 4 = inset + 78
+    //        = inset + MeloXNavBarBottomMargin(8) + MeloXNavExpandedHeight(62) + 8.dp
+    //   代入验证：iQOO 18+78 = **96**（= 用户判定对齐的现值，零变化）；
+    //            Redmi 16+78 = **94**（比 96 下移 2dp，正好补掉那 1.8dp 偏上）。
+    //   ⚠ 之前写成 `inset + 54`（把 8 当成"减"而不是"加"）⇒ 全局少 24dp = 极度偏下。
+    // 🔴🔴 2026-12-13（用户：「关闭分屏模式的底栏，样式参考 meilox」+「间距没算好」）：
+    //   **横屏 + 关闭分屏**时底部没有 tab 胶囊（tab 在顶部），迷你栏是 meilox 那条
+    //   64dp 胶囊 ⇒ 收起态锚点不该再按「迷你栏 + 底栏」叠放模型留 78dp。
+    //   真机标定（K20，2340×1080，实测像素）：
+    //     · 保留 78dp 占位 ⇒ 内容底边距屏底 53dp（悬空）
+    //     · 靠 `collapsedDragOffset` 补 40~45dp ⇒ 在 39dp / 4dp 之间**跳变**（锚点吸附，
+    //       不是连续量，不可用）
+    //   ⇒ 正确做法是直接改 `collapsedBound`（连续量）：reservation 从 94dp 收到 31dp
+    //     （31 = 贴底间距 8dp + 盒子 110dp 与内容 64dp 的居中差 23dp）。
+    //   ⚠ 判据用 `LocalWindowInfo`（与 `windowSizePx` 同源），⛔ 不用 Configuration
+    //     —— 转屏期 Configuration 会晚 1~2 帧，那一帧会把锚点算错。
+    val sheetLandscapeNoSplit = !MeloXSettingsRuntime.splitScreenEnabled &&
+        androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.let {
+            it.width > it.height
+        }
+    val sheetBottomReservation = with(sheetDensity) { sheetNavBottomPx.toDp() } +
+        if (sheetLandscapeNoSplit) {
+            // 真机标定（K20 横屏，像素实测）：附加 +5dp ⇒ 玻璃底边距屏底 **21dp**；
+            //   目标 meilox 贴底间距 8dp ⇒ 附加量 = 5 − (21−8) = **−8dp**
+            //   （= 在系统手势条 inset 之上再收 8dp，玻璃正好落在 inset 外沿上方 8dp）。
+            (-8).dp
+        } else {
+            com.lladlam.melox.ui.glass.glasmio.MeloXNavExpandedHeight +
+                com.lladlam.melox.ui.glass.glasmio.MeloXNavBarBottomMargin +
+                8.dp
+        }
+    // 🔴🔴 2026-12-13（用户：「其他模式还会出现，如选择右上」）：顶部档迷你栏贴顶基线
+    //   = 状态栏高度 + chrome 内边距（与顶部导航胶囊同基线）。
+    val sheetTopReservation: androidx.compose.ui.unit.Dp =
+        with(sheetDensity) { sheetStatusBarTopPx.toDp() } +
+            com.lladlam.melox.ui.glass.glasmio.MeloXNavBarBottomMargin
+    // 🔴🔴🔴 2026-12-09（用户：「第一次安装没有音乐播放，迷你栏应隐藏，点歌才出来，对齐 meilox」）：
+    //   meilox `MainActivity.kt:870` 不传 initialAnchor ⇒ 默认 dismissedAnchor（无播放内容态），
+    //   再靠 `syncPlaybackVisibility(player.currentMediaItem != null)` 在有歌时 collapseSoft 弹出。
+    //   fork 此前写死 collapsedAnchor ⇒ 冷启动即使无歌，sheet 也停在收起态、迷你栏直接挂载显示。
+    //   ⇒ 改回 dismissedAnchor（与 meilox 同源）；下面 LaunchedEffect(hasMedia) 接上
+    //     syncPlaybackVisibility 负责有歌时弹出，恢复队列也会被它带出来（跟随 meilox）。
+    val playerSheetState = com.lladlam.melox.ui.player.sheet.rememberGlasmioBottomSheetState(
+        dismissedBound = 0.dp,
+        collapsedBound = com.lladlam.melox.ui.player.MeloXMiniPlayerHeight + sheetBottomReservation,
+        expandedBound = sheetScreenHeight,
+        initialAnchor = com.lladlam.melox.ui.player.sheet.dismissedAnchor,
     )
-    // ── 后方页面下沉的主时间线（Apple Music 口径，2026-09-28）────────────────
-    //   与全屏播放器的外壳 morph / 内容层**同源**（同一个 SeekableTransitionState、
-    //   同一条 `tween(D, MeloXPlayerAppleEasing)`）⇒ 三者全为**单层**缓动、
-    //   逐帧严格相等；手势 seekTo 拖拽时页面缩放与外壳 morph 也严格同拍。
-    //   只喂 graphicsLayer（draw 期），缩放不触发重排。
-    //   ⚠⚠ 2026-10-04 两次教训（详见 `MeloXPlayerTransitionSpec.kt` 文件头
-    //   「三条时间线的同源铁律」）：本 spec 与 master / 几何 spec **必须同族**。
-    //   中间试过把三处一起换成 ζ=1 弹簧（想「统一」）⇒ 反而让**全链双层**、
-    //   95% 提前到 101ms、尾段空转 139ms，用户报「效果更差」，已整条回退到线性 tween。
-    val playerRootFraction by playerTransition.animateFloat(
-        transitionSpec = { meloXPlayerRecedeSpec(initialState, targetState) },
-        label = "melox-player-root-recede",
-    ) { open -> if (open) 1f else 0f }
+    // 🔴🔴🔴 2026-12-09（用户：「恢复队列的迷你栏弹出动画还是没修好」，对齐 meilox）：
+    //   meilox MainActivity:1063 用 Player.Listener 在 EVENT_MEDIA_ITEM_TRANSITION / 绑定首帧
+    //   直接调 state.syncPlaybackVisibility(player.currentMediaItem != null)，绕过重组链。
+    //   fork 此前只有 LaunchedEffect(hasMedia)（UI 快照重组，冷启动慢 1.4s 撞卡顿 ⇒ 跳变）。
+    //   ⇒ 在 state 的 onEvents 里挂直驱回调；syncPlaybackVisibility 内部判 targetAnchor，
+    //     不打断展开态/手势，与 hasMedia 那条 LaunchedEffect 并存不冲突（幂等）。
+    DisposableEffect(playbackState, playerSheetState) {
+        playbackState.onPlaybackVisibilityChanged = { hasItem ->
+            playerSheetState.syncPlaybackVisibility(hasItem)
+        }
+        onDispose { playbackState.onPlaybackVisibilityChanged = null }
+    }
+    // meilox `PlayerSheetLayers`：sheet 的四块 GraphicsLayer（miniHost / mini /
+    // miniTrailing / full）+ 逐帧 motionFrame。BottomSheet 三槽的绘制核心。
+    val playerSheetLayers = com.lladlam.melox.ui.player.sheet.rememberPlayerSheetLayers(playerSheetState)
+    // 🔴🔴🔴 2026-11-27 **重构：单一状态源**
+    //   meilox 只有 `GlasmioBottomSheetState` 一个开合状态源（研究已确认：
+    //   源码里**没有** SeekableTransitionState 参与播放页开合）。
+    //   本文件此前并存 `playerTransitionState`（SeekableTransitionState）+ `playerSheetState`，
+    //   只在 4 个显式回调点双写 ⇒ 上滑手势只驱动 sheet、transition 不跟
+    //   ⇒ 内容透明 / 后方页不缩放 / 展开完才出画面（真机多次实证）。
+    //   ⇒ 现在所有"开合进度"统一由 `playerOpenProgress` 提供（= sheet progress，0=收起 1=展开）。
+    //     用 derivedStateOf 包装：绘制期读、不触发重组。
+    // 迷你栏是否该显示（有内容 + sheet 未完全收起）。绘制期读、不触发重组。
+    val miniBarVisibleState: State<Boolean> = remember(playbackState, playerSheetState) {
+        derivedStateOf { playbackState.hasMedia && !playerSheetState.isDismissed }
+    }
+    val playerOpenProgressState = remember(playerSheetState) {
+        derivedStateOf { playerSheetState.progress.coerceIn(0f, 1f) }
+    }
+    // ⛔ 2026-12-04 实测**否决**「改成 lambda」方案（A/B 各 3 轮，均 AOT）：
+    //   改 lambda 后 `drawWithContent` 每帧读 State ⇒ 每帧失效 ⇒ **全屏 1080×2340 重绘**，
+    //   RenderThread `Drawing` 每帧 40ms（稳态），>33ms 帧数 4→8~10。虽然 animation 峰值
+    //   46.8→40.2ms，但代价是稳态更差，净亏。恢复 `by`（值捕获，draw 只在必要时重绘）。
+    val playerRootFraction by playerOpenProgressState
+
+    // ★★ 上游 0.7.5：「播放页完全覆盖时，整页停止绘制」（省底页 replay）。判据下沉到
+    //   `AnimatedContent` 的 draw lambda 里在**绘制期**读 `playerRootFraction`（见该处）。
+    //
+    //   🔴🔴 2026-11-23 根因修复（.fork release 冷启动上滑打开播放页后整屏黑屏冻结）：
+    //   上游原实现用 `derivedStateOf { playerRootFraction >= 1f }` 的布尔去**增删**
+    //   `Modifier.drawWithContent{}` 节点：命中一次后节点被插入、吞掉 AnimatedContent
+    //   子树绘制，`playerRootFraction` 回落时节点移除但子树不再恢复绘制 —— 与本地 11-13
+    //   定案删掉的是同一个坑。冷启动时 service 重连让 `hasMedia` 抖动触发 `snapTo(false)`
+    //   正好踩中该时序 ⇒ 屏幕只剩脱离 AnimatedContent 的迷你栏缩略图 + 底栏，全黑。
+    //
+    //   ✅ 修法：**modifier 节点恒定**，把「是否跳过绘制」下沉到 draw lambda 内、绘制期
+    //   直接读 `playerRootFraction`（每帧重绘、不重组，本项目既有绘制期读值模式）。
+    //   节点不再增删 ⇒ 根除冻结；进度一回落下一帧底页自动恢复；「铺满不画底页」的
+    //   省 replay 意图原样保留（不是砍功能、不是补缝）。
+    //   ⚠ 判据不能用 `targetState`：收起刚启动时 target 已翻 false 但外壳还铺满，
+    //     用 target 会提前把底页画出来（虽然被盖住看不见，但白付一整页 replay）。
 
     // Prewarm the flowing-light backdrop while the player is closed. A track can
     // be selected without ever opening the shell; computing palette + first mesh
@@ -421,24 +730,12 @@ fun MeloXApp(
         )
     }
 
-    // ★★ 2026-11-06（无真机轮 · 第 3 轮）：播放页是否**已经铺满整屏**（底页 100% 被盖住）。
-    //   用途见 `AnimatedContent` 的 modifier：为 true 时底页整棵停止绘制。
-    //   ⚠ 必须包 `derivedStateOf` —— `playerRootFraction` 在整段 morph 里逐帧变化，
-    //     直接 `>= 1f` 会把整个 `MeloXApp` 拖成每帧重组（本项目屡次踩过的坑）。
-    //   ⚠ 判据不能用 `targetState`：收起刚启动时 target 已翻 false 但外壳还铺满，
-    //     用 target 会提前把底页画出来（虽然被盖住看不见，但白付一整页 replay）。
-    val playerFullyCoversPage by remember {
-        derivedStateOf { playerRootFraction >= 1f }
-    }
-
-    // ★ 播放器下沉弹簧 —— **双拍节奏**（2026-10-06，与底栏 tab 同款表现形式）：
-    //   拍 1（按下/松手瞬间，`Confirm` 中等）："啪"——确认已激活下沉；
-    //   拍 2（弹簧落定，`LongPress` 最重）："咚"——重重落定。
-    //   ⚠ 只改表现形式，不改强度；两条下沉路径（系统返回 / 下拉手势收起）共用。
-    //   master spec 是 `playerSettleMasterSpec()`（spring ζ=1，stiffness 由设置时长反解），
-    //   ζ=1 = 临界阻尼 ⇒ 无过冲，fraction 单调趋近 target；落定 ≈ 设置时长，故延迟该时长后拍 2。
-    val playerSpringThumpEngage = rememberSpringThump(HapticFeedbackType.Confirm)
-    val playerSpringThumpLand = rememberSpringThump(HapticFeedbackType.LongPress)
+    // ⛔ 2026-11-18 21:2x：**播放器下沉双拍触感已整体删除**（下沉视觉撤销，触感是同源残留）。
+    //   原来这里有 `playerSpringThumpEngage`（Confirm，松手瞬间「啪」）与
+    //   `playerSpringThumpLand`（LongPress，弹簧落定「咚」）两个 val，被
+    //   `closePlayer()` 与 `onSettleCollapse()` 的两条下沉路径共用。
+    //   用户口径：「下沉可以去掉」→「还有代码残留，松手时会抽搐」⇒ 两处调用 + 本定义一并删除。
+    //   ⚠ 恢复下沉时，此处与那两处调用点都要加回来（`rememberSpringThump` 本身仍保留，底栏在用）。
     // ★ 打开播放页的触感 = **连续双拍**（2026-10-15 第二轮定案）。
     //
     // 原版的「双拍」真身：**`MeloXIOSLyricsPanel` 首次挂载**时，列表边沿观察者
@@ -464,15 +761,37 @@ fun MeloXApp(
     //   14% 停住、而外壳还在动 ⇒ 用户报障「没有跟动画同步」。线性 + [ScaleStart]=0 /
     //   [ScaleEnd]=1 时 f ≡ playerRootFraction，与外壳 morph 是**同一条** master 曲线。
     //   ⚠ 关闭方向的过冲回弹现在由同一条 master spec（iOS 回弹曲线）直接给出，f 会略为负。
+    // ⛔ 2026-11-28 13:3x **背景页「橡皮筋外扩」已撤销**（回到 meilox 口径）。
+    //   它唯一的数据源是 `playerSheetState.overdragPx`，而 meilox 的 state 从不越界
+    //   （`sheetDragValue` clamp + ζ=1 弹簧 + `lowerBound = collapsedBound`）⇒ 该值恒 0。
+    //   保留一个恒 0 的外扩增益只会掩盖几何真相，所以删掉整条链路。
     val recedeMasterFraction: () -> Float = {
         if (MeloXSettingsRuntime.reduceMotion) {
             0f
         } else {
+            // ★★★ 2026-11-18 23:5x（用户：「跟背景页下沉没有联动好」）：
+            //   **手势接管时改读真实几何**（`MeloXShellGeom.visualFraction`）。
+            //   原因：下拉拖拽是「全屏尺寸恒定 + 整体平移」——形态进度锁在 1，只有位置在动，
+            //   而旧写法读的是 `SeekableTransitionState` 的分数 ⇒ 把页面拖下半屏，背景**纹丝不动**；
+            //   松手收敛同理（位置/形态是两条独立 Animatable，与 transition 不同源）。
+            //   ⚠ 程序路径（点击开/关）下 `visualFraction` **恒等于** `playerRootFraction`
+            //     （外面就是 `lerp(mini, host, p)` 的 `top`）⇒ 缓动曲线一个字没变，这点已核对。
+            //   ⚠ NaN = 无宿主 ⇒ 退回旧口径。⛔ 不能用 `>=0`：关闭 release 的微过冲
+            //     会给出合法的小负值（真机实测 -0.0001），旧判据把它当无宿主后回退
+            //     到 playerRootFraction≈0.78 ⇒ 背景瞬间缩小一档（用户复现多次）。
+            val visual = MeloXShellGeom.visualFraction
+            val base = if (visual.isNaN()) playerRootFraction else visual
             val span = (MeloXPlayerRecede.ScaleEnd - MeloXPlayerRecede.ScaleStart)
                 .takeIf { it > 0f } ?: 1f
                     // ⚠ 只裁上界（1）：关闭过冲时 f<0（页面缩放 >1、被屏裁掉）必须放行，正是回弹来源。
-                    ((playerRootFraction - MeloXPlayerRecede.ScaleStart) / span).coerceAtMost(1f)
-        }
+            // 🔴 2026-11-27 定案：**过冲不进 f**。
+            //   试过把 `overdragShare` 从 f 里减掉（f<0 ⇒ sx>1 ⇒ 页面外扩），但它同时驱动
+            //   底部 chrome（`meloXChromeRecedeLayer(recedeFraction)`）与下沉位移 ⇒ 底栏会一起
+            //   被放大，观感是「整块 UI 弹了一下」而不是「背景页往外扩」。
+            //   ⇒ f 只负责正常的下沉/缩放；橡皮筋的「往外扩」在下面背景页自己的
+            //     graphicsLayer 里用独立增益叠加（chrome 不受影响）。
+            ((base - MeloXPlayerRecede.ScaleStart) / span).coerceAtMost(1f)
+    }
     }
     var playerArtworkPageUsesScale by remember { mutableStateOf(false) }
     // ── 系统屏幕圆角（Apple Music 口径，2026-09-28 十次定档）────────────────
@@ -490,7 +809,9 @@ fun MeloXApp(
     //   ⚠ 判据是**几何**的（外壳真实 bounds vs chrome 玻璃面），不是进度阈值：
     //     外壳起点随底栏设置变（竖屏 / 横屏 / 双栏 / 侧栏 / 内联迷你栏），写死阈值必然在
     //     某种配置下早判 ⇒ 玻璃先关掉、外壳还没盖上去 ⇒ 露馅。
-    val chromeOcclusion = remember { MeloXChromeOcclusionGate() }
+    val chromeOcclusion = remember {
+        MeloXChromeOcclusionGate()
+    }
     // ★★ 2026-10-26 第二次实测修正：**判据的驱动点必须是 bounds 每帧求值处**。
     //   原来挂在「画黑底那个 Box」的 `drawBehind` 上（靠它每帧读 `recedeFraction()` 失效），
     //   真机实测**整段转场只跑了 2 次**（mxdiag 里 `chromeOcclProbe` 只有 2 行）⇒ 闸门
@@ -513,38 +834,24 @@ fun MeloXApp(
         chromeOcclusion.peakCornerPx = displayCornerPx
     }
     val playerScope = rememberCoroutineScope()
-    var playerTransitionJob by remember { mutableStateOf<Job?>(null) }
+    // 🔴 2026-11-25：自研 `MeloXPlayerSheetMotionState`（1200 行补丁层）已删除。
+    //   播放页开合/拖拽/松手全部改由 meilox 单一状态源 `playerSheetState` +
+    //   `PlayerSheetLayers`（ui/player/sheet/）驱动，与 meilox 逐字同源。
     // ★ 2026-10-15 配套「转场可打断」：**关闭落定那记「咚」的待发任务**。
-    //   关闭若被「点按抢回播放页」（或任何新的主状态变更）打断，这条延迟任务**必须撤销** ——
+    //   关闭若被新的主状态变更打断，这条延迟任务**必须撤销** ——
     //   否则它会带着旧计时在**打开途中**炸出一记无主的「咚」（听感上就是打开时莫名多了一下）。
     var playerSettleThumpJob by remember { mutableStateOf<Job?>(null) }
-    // ⚠⚠⚠ 2026-10-04 修「下沉回弹偶尔消失」：`BoundsTransform` 生成 spec 时会**实时读取**
-    //   方向判据（`targetState == PostExit`），而读的那一刻与动画起跑的那个合成帧之间并没有
-    //   顺序保证 ⇒ 偶尔读到未翻转的值 ⇒ 那一轮 keyframes 被退化成普通 tween ⇒ **回弹丢失**。
-    //   ⇒ 这里在**动画启动之前**同步写下一个方向 intent（「本次主状态推进是关闭方向吗」），
-    //     保证任何一次 bounds spec 求值都能读到确定的方向 —— 不依赖 targetState 的翻转时机。
-    //   ⚠ 必须在**每个**主状态变更点都写（openPlayer / closePlayer / intent 打开 /
+    // ⚠⚠⚠ 2026-10-04 修「下沉回弹偶尔消失」的历史注释：此前用 `playerClosingIntent`
+    //   标记「本次主状态推进方向」（早于动画启动写、供 BoundsTransform 方向判据）。
+    //   🔴🔴🔴 2026-11-27 **重构：单一状态源** —— 上述 `playerTransitionJob` /
+    //   `playerClosingIntent` / `playerTransitionTargetOpen` 全部删除（它们只服务于
+    //   `SeekableTransitionState` 那个已废弃的第二状态源）。方向不再需要提前镜像：
+    //   开合全由 `playerSheetState.targetAnchor`（sheet 单一状态源）表达，
+    //   任何一起转场都能在任意帧从 sheet 读到确定方向。
+    // ⚠ 必须在**每个**主状态变更点都写（openPlayer / closePlayer / intent 打开 /
     //     手势 seek 收起 / 手势释放 settle），漏一处就会留一条漏回弹的路径。
-    var playerClosingIntent by remember { mutableStateOf(false) }
-    // ★ 2026-10-15 修「打断动画期间点底栏误触抢回」：mini 播放器在 window 中的命中矩形，
-    //   由 `MeloXIOSMiniPlayer` 实时上报、供 `MeloXIOSNowPlayingSharedHost` 限定 reopen 触发范围。
-    val miniPlayerHitRect = remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    // ⚠⚠⚠ 2026-10-06：`expansionProgress`（内容层进度）的**动画目标值**镜像 ——
-    //   「本次推进的**目标方向**是打开吗」。**必须在 `animateTo / seekTo` 之前同步写**。
-    //   为什么不能直接用 `playerTransitionState.targetState`：它的更新晚于动画启动
-    //   （实测 settle 后内容层仍朝关闭侧跑了约 **77ms**：p 0.804 → 0.661 → 回升，
-    //     而同期 bounds 的 f 已从 0 正常爬回 1）⇒ 那记反向就是用户看到的「下沉」。
-    //   为什么不能直接用 `closingIntent`：拖拽期间它恒为 false（不变化）⇒ 动画被判
-    //   「已完成」⇒ **不参与 `SeekableTransitionState` 的 seek** ⇒ 拖拽完全不跟手
-    //   （v1 实测 p 恒 1.000）。所以拖拽时这里必须是 **false**（相对上一稳态的 true
-    //   产生一次目标变化，动画才会保持活跃、才会被 seek 驱动）。
-    //   取值：
-    //   · 拖拽中   → false（朝关闭；同时提供那次"目标变化"以保住 seek 跟手）
-    //   · 回弹/打开 → true （目标恒 1f ⇒ 松手后不再朝 0 跑）
-    //   · 松手收起 → false（目标 0f）
-    var playerTransitionTargetOpen by remember { mutableStateOf(true) }
-    val clipboardTarget = remember(clipboardLinkRequest, selectedSource) {
-        if (selectedSource == MusicSource.Netease) {
+    val clipboardTarget = remember(clipboardLinkRequest, selectedSourceId) {
+        if (selectedSourceId.builtIn == MusicSource.Netease) {
             clipboardLinkRequest?.let(NeteaseClipboardLink::parse)
         } else {
             null
@@ -552,6 +859,8 @@ fun MeloXApp(
     }
     val openPlayer: () -> Unit = {
         if (playbackState.hasMedia) {
+            // 帧取证锚点：「点击这一刻」到 `shell-start`（转场真正起跑）的差
+            // = 用户感知的启动延迟。1600ms 后自动落盘（整段动画 ~700ms + 余量）。
             // ★ 打开触感 = **连续双拍**（复刻原版「歌词面板首次挂载时同帧连发两记 LongPress」）：
             //   两记都钉在**点击瞬间**、只隔约 60ms —— ⚠ 不是「拍 1 在点击、拍 2 在落定」。
             //   说明见上方 `playerOpenThump` 声明处。
@@ -561,54 +870,30 @@ fun MeloXApp(
                 kotlinx.coroutines.delay(60L)
                 playerOpenThump()                 // 双拍 ②（紧接，连续）
             }
-            playerClosingIntent = false
-            playerTransitionTargetOpen = true
             // ★ 转场可打断：本次是「打开」（含关闭途中被点按抢回）⇒ 撤销关闭那条尚未发出的
             //   落定「咚」，避免它在打开途中多震一记。
             playerSettleThumpJob?.cancel()
             playerSettleThumpJob = null
-            playerTransitionJob?.cancel()
-            playerTransitionJob = playerScope.launch {
-                playerTransitionState.animateTo(
-                    targetState = true,
-                    // ⚠ 2026-10-04 二次回退：与关闭**同一函数**（线性 tween master）⇒
-                    //   打开/关闭互为时间镜像，且全链只有**一层** `MeloXPlayerAppleEasing`。
-                    //   试过改成 ζ=1 弹簧（当时为修「打开太线性」）⇒ 几何/圆角/内容/背景页
-                    //   全部变成双层，95% 提前到 101ms、尾段空转 139ms ⇒ 用户报「效果更差」。
-                    animationSpec = playerOpenFractionSpec(),
-                )
-            }
+            // 🔴🔴 2026-12-14：**打开方向必须先撤销上一轮关闭留下的两条通道**。
+            //   `PlayerSheetRelease`（松手回弹，~650ms）的几何由它自己的弹簧决定、
+            //   不读 `state.progress`，且回弹落定后 `start` 仍非 null ⇒ `release.frame`
+            //   继续非 null。若不清掉，本次展开的几何/转场 alpha 仍被拽向迷你栏
+            //   ⇒ 「卡住一下，然后没有动画直接跳变到播放页」。
+            //   `PlayerSheetSink` 同理（下沉位移朝下，与展开相反）。
+            playerSheetLayers.expand()
         }
     }
     val closePlayer: () -> Unit = {
-        playerClosingIntent = true
-        playerTransitionTargetOpen = false
-        playerTransitionJob?.cancel()
-        // ★ 双拍下沉触感（与底栏同款）：拍 1 立即「啪」激活，拍 2 落定时「咚」。
-        //   单独开一条 coroutine 跑延迟的拍 2，不阻塞动画启动。
-        //   spring ζ=1，99% 落定 ≈ 设置时长。延迟设置时长后震落定拍。
-        playerSpringThumpEngage()                  // 拍 1：返回/关闭瞬间「啪」——激活下沉
+        // 🔴🔴 2026-11-18 21:2x（用户：「下沉可以去掉」+「还有代码残留，松手时会抽搐」）：
+        //   **双拍下沉触感整体删除**。它是「下沉回弹」的配套反馈
+        //   （拍 1 `Confirm` = 激活下沉、拍 2 `LongPress` = 弹簧落定，间隔一个设置时长），
+        //   下沉视觉撤销后这两记震动就是纯残留 —— 用户感受到的「松手抽搐」
+        //   正是这一对（啪 + 咚）。
+        //   ⚠ 只清残留 job、不再派发新拍。恢复下沉时把两行 `playerSpringThump*()` 加回来。
         playerSettleThumpJob?.cancel()
-        playerSettleThumpJob = playerScope.launch {
-            // 🔴🔴 2026-10-29 00:3x：曲线整文件换回 fork/0.7.0 版后，这两个符号已不存在
-            //   ⇒ `settleMs` 回到 0.7.0 原样 `meloXPlayerTweenDurationMillis()`（唯一时长出口）。
-            val settleMs = meloXPlayerTweenDurationMillis().toLong()
-            kotlinx.coroutines.delay(settleMs)
-            playerSpringThumpLand()                // 拍 2：弹簧落定「咚」——落定
-        }
-        playerTransitionJob = playerScope.launch {
-            playerTransitionState.animateTo(
-                targetState = false,
-                // ⚠⚠ 2026-10-06 **当前口径**：master = [playerSettleMasterSpec]
-                //   （spring ζ=1，stiffness 由**设置时长**反解）—— 四条路径同源，
-                //   理由与历史两次回退的辨析见 [playerOpenFractionSpec] 的 KDoc。
-                //   ⚠ **别写死 stiffness**：`spring` 不读设置时长 ⇒ 时长设置会**完全失效**
-                //     （用户报障「播放页打开动画设置…调节没反应」）。
-                //   ⚠ 关闭尾段的下沉窗口长度仍由 `MeloXPlayerSinkWindowStart` 决定
-                //     （纯常量），**不要**再拿 master 曲线去补偿。
-                animationSpec = playerCloseFractionSpec(),
-            )
-        }
+        playerSettleThumpJob = null
+        // ✅ 单一状态源：只驱动 sheet（meilox 口径，`PlayerSheetRenderer.kt:128-130`）
+        playerSheetLayers.collapse()
     }
     // ★ 帧率：播放页转场（morph）**全程锁定高刷**（2026-10-16 修「120-60-120」）。
     //   症状：点开 / 收起播放页，帧率 120→60→120，中段掉到 60Hz。
@@ -636,6 +921,21 @@ fun MeloXApp(
     // its own controls and HWUI never enters a recursive RenderNode graph.
     val pageBackdrop = rememberLayerBackdrop()
     val bottomChromeBackdrop = rememberLayerBackdrop()
+    // ══ 亮度采样源图层（2026-10-19，换掉 PixelCopy）══════════════════════════
+    //   由 glasmio 录制节点（recede 外层 Box 的 drawWithContent）在绘制时**顺手**录一份
+    //   等比缩到 96px 宽的内容，采样循环再 `toImageBitmap()` 读回算均值。
+    //   ⚠ 声明提前到 backdrop 区：录制节点（MeloXApp 的 recede Box）在
+    //   `LocalBottomBarLuminanceLayer` 的 CompositionLocalProvider 之外，直接闭包引用。
+    //   （旧引擎是导航胶囊 onDrawBackdrop 里录；glasmio 路径改由录制节点统一录，
+    //   内容同样「不含玻璃自己」⇒ 采样口径一致。）
+    val bottomBarLuminanceLayer = rememberGraphicsLayer()
+    // 🔴 2026-11-15（上滑收缩卡顿修复）：亮度录制的节流时钟。绘制期写普通字段
+    //   （非 snapshot state），避免写 state 触发重组。100ms 节流 ≈ 采样周期 120ms。
+    val lastLuminanceRecordMs = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    // port/glasmio：Glasmio 自己的录制。⛔ 不能用 kyant0 的 Backdrop 适配，
+    // 否则 Glasmio 拿不到 BackdropEffectScopeImpl、静默退回灰色降级材质。
+    val glasmioChromeBackdrop =
+        io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop()
     // ⚠ 全屏播放器「封面背景」背板（2026-09-30）：声明在 MeloXApp 层，由
     //   MeloXIOSNowPlayingSharedHost 录制（其内 .layerBackdrop 节点）、供迷你栏采样。
     //   关闭播放页时迷你栏玻璃按 expansionProgress 在「封面背板 ↔ 主页背板」间交叉淡入，
@@ -653,18 +953,25 @@ fun MeloXApp(
         val client = MeloXUpdateClient(context)
         runCatching { client.latestStableRelease() }.getOrNull()?.let { release ->
             MeloXSettingsPreferences.setString(context, "update_last_check_ms", now.toString())
-            if (client.isNewer(release.version, BuildConfig.VERSION_NAME)) {
-                if (forceSecurityUpdates && release.securityCritical) {
-                    availableUpdate = null
-                    MeloXForcedUpdate.require(release)
-                } else {
-                    availableUpdate = release
-                }
+            // 🔴 2026-12-13（用户：「去除更新弹窗」）：**不再弹普通版本更新提示**。
+            //   此前查到新版本就 `availableUpdate = release`，首页一开就被「发现 MeloX x.y.z」
+            //   弹窗打断（真机每次冷启动都出现）。现在只保留**安全强制更新**这一条通道
+            //   （由远端配置 `securityUpdate.enabled` + `release.securityCritical` 双闸门控制，
+            //   默认关闭 ⇒ 常规使用完全不打扰）。
+            // 比较时带上本机 BUILD_REV，同一版本线的重发包不会误判。
+            //   ⛔ 仍然不设 `availableUpdate`（fork 明令不弹普通更新）。
+            if (client.isNewerThanInstalled(release.version) &&
+                forceSecurityUpdates && release.securityCritical
+            ) {
+                MeloXForcedUpdate.require(release)
             }
         }
     }
 
     val currentListDetailMode by rememberUpdatedState(listDetailMode)
+    // 🔴 2026-12-13：滚动连接对象是 `remember` 出来的（捕获值会陈旧）⇒ 横屏闸门
+    //   必须走 `rememberUpdatedState`，转屏后**同一个连接实例**也能立刻读到新值。
+    val currentLandscapeNoCollapse by rememberUpdatedState(landscapeNow)
     val chromeConfiguration = "$listDetailMode:${MeloXSettingsRuntime.splitNavigationPosition.name}:" +
         "${MeloXSettingsRuntime.splitMiniPlayerPosition.name}:${MeloXSettingsRuntime.disableAutomaticTabBarShrink}"
     var previousChromeConfiguration by rememberSaveable { mutableStateOf(chromeConfiguration) }
@@ -675,66 +982,172 @@ fun MeloXApp(
         }
         previousChromeConfiguration = chromeConfiguration
     }
-    val tabBarMinimizeConnection = remember {
+    // ★ 2026-11-11（port/glasmio #4）：Glasmio 连续收缩驱动。
+    //   取代 MeloX 原版 ±18px 二值翻转：向下滚累积 progress（滑满 64dp 即全缩），
+    //   向上滚回展；先走 96dp 最小滚动区间做激活门槛，避免顶部抖动。
+    //   progress 直接作为 hint 喂给底栏 morph ⇒ "滑多少缩多少、快滑快缩、慢滑慢缩"。
+    val tabBarMinimizeConnection = remember(density) {
         object : NestedScrollConnection {
-            override fun onPreScroll(
-                available: Offset,
-                source: NestedScrollSource,
-            ): Offset {
+            val activeDistancePx = with(density) { 64.dp.toPx() }
+            val minimumRangePx = activeDistancePx * 1.5f
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // 手指/惯性开始推力 ⇒ 标记「正在滚动」，滚动提示切到跟手档位。
+                isTrackingScrollState.value = true
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
-                if (MeloXSettingsRuntime.disableAutomaticTabBarShrink || !meloXChromeScrollCoupled(
+                if (MeloXSettingsRuntime.disableAutomaticTabBarShrink || currentLandscapeNoCollapse ||
+                    !meloXChromeScrollCoupled(
                         currentListDetailMode, MeloXSettingsRuntime.splitNavigationPosition, MeloXSettingsRuntime.splitMiniPlayerPosition,
                     )) {
                     tabBarMinimized = false
+                    tabBarCompactProgress = 0f
                     scrollAccumulator = 0f
                     return Offset.Zero
                 }
+                return Offset.Zero
+            }
 
-                if (available.y < 0f) {
-                    if (scrollAccumulator > 0f) scrollAccumulator = 0f
-                    scrollAccumulator += available.y
-                    if (scrollAccumulator <= -18f) {
-                        tabBarMinimized = true
-                        scrollAccumulator = 0f
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                if (MeloXSettingsRuntime.disableAutomaticTabBarShrink || currentLandscapeNoCollapse ||
+                    !meloXChromeScrollCoupled(
+                        currentListDetailMode, MeloXSettingsRuntime.splitNavigationPosition, MeloXSettingsRuntime.splitMiniPlayerPosition,
+                    )) {
+                    tabBarMinimized = false
+                    tabBarCompactProgress = 0f
+                    scrollAccumulator = 0f
+                    return Offset.Zero
+                }
+                // 🔴🔴 2026-11-11 第十二轮（用户：「上滑缩小的感觉还是跟 glasmio 不一样」）
+                //   1:1 复刻 `GlasmioNavigationScrollState.advance()` 的语义：
+                //   · **双向连续**：progress += signedDelta / 64dp（正缩负展），不是先攒
+                //     96dp 门槛再动 —— 那个门槛让前 96dp 完全没有反馈，手感发死。
+                //   · **达 1 即锁死**（Glasmio: `progress == 1 ⇒ isCompact = true; phase = Inactive`），
+                //     锁定后继续滚不再变化；反向则直接回 0 展开（`setEndpoint(compact=false)`）。
+                //   · 连续值只喂「5% 跟手缩放」，胶囊→圆球的 morph 由布尔端点走 .3s 弹簧
+                //     —— 两条时钟分开，才是 Gla 那种"跟手微缩 + 到点脆落位"的观感。
+                val delta = -consumed.y
+                if (delta > 0f) {
+                    if (!tabBarMinimized) {
+                        tabBarCompactProgress =
+                            (tabBarCompactProgress + delta / activeDistancePx).coerceIn(0f, 1f)
+                        if (tabBarCompactProgress >= 1f) {
+                            tabBarMinimized = true
+                            compactReverseDistancePx = 0f  // 刚收缩：反向累积从 0 起
+                        }
                     }
-                } else if (available.y > 0f) {
-                    if (scrollAccumulator < 0f) scrollAccumulator = 0f
-                    scrollAccumulator += available.y
-                    if (scrollAccumulator >= 18f) {
-                        tabBarMinimized = false
-                        scrollAccumulator = 0f
+                    // 上滑（继续收）会抵消已累积的反向距离（meilox `reverseDistancePx - signedDelta`）
+                    compactReverseDistancePx = (compactReverseDistancePx - delta).coerceAtLeast(0f)
+                } else if (delta < 0f) {
+                    if (tabBarMinimized) {
+                        // 🔴🔴 2026-11-22（对齐 meilox：刚收缩不能马上展开）——
+                        //   旧代码：`if(tabBarMinimized){展开}` —— 收缩后任意下滑立刻展开。
+                        //   meilox 原文（MeiloXNavigationScrollState.advance L187-195）：
+                        //   compactTarget 时累积 `reverseDistancePx`，**≥ activeDistancePx(64dp)**
+                        //   才 `setEndpoint(compact=false)` 展开。
+                        //   ⇒ 下滑累积够 64dp 才展开；期间 tabBarCompactProgress 不动（保持全缩）。
+                        compactReverseDistancePx = (compactReverseDistancePx - delta).coerceAtLeast(0f)
+                        if (compactReverseDistancePx >= activeDistancePx) {
+                            tabBarMinimized = false
+                            tabBarCompactProgress = 0f
+                            compactReverseDistancePx = 0f
+                        }
+                    } else {
+                        tabBarCompactProgress =
+                            (tabBarCompactProgress + delta / activeDistancePx).coerceIn(0f, 1f)
                     }
                 }
                 return Offset.Zero
             }
+
+            // 🔴🔴 2026-11-21 02:0x（底栏缩小松手不恢复 —— 对齐 meilox
+            //   `MeiloXNavigationScrollState.onPreFling/onPostFling` + `finishGesture`）：
+            //   原来只有 onPreScroll/onPostScroll，**缺 fling 收敛** ⇒ 向上滚一点松手后
+            //   `tabBarCompactProgress` 卡在 (0,1) 的中间值、底栏保持缩小不回弹。
+            //   meilox 语义：松手（fling 起/止）时按端点收敛——progress 到 1 才锁缩小，
+            //   否则回 0 展开（`setEndpoint(floor(progress) == 1f)`）。
+            //   · onPreFling：无惯性（available.y==0，纯松手）立即收敛；有惯性交给 onPostFling。
+            //   · onPostFling：惯性滚动结束后收敛。
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                // 松手：不再跟手（提示回到落位档）。
+                isTrackingScrollState.value = false
+                if (available.y == 0f) settleCompactEndpoint()
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                isTrackingScrollState.value = false
+                settleCompactEndpoint()
+                return Velocity.Zero
+            }
+
+            private fun settleCompactEndpoint() {
+                // 已锁死（tabBarMinimized，progress 曾到 1）⇒ 保持缩小；否则回 0 展开。
+                // 与 meilox `finishGesture()` 的 `setEndpoint(floor(progress) == 1f)` 同语义。
+                if (!tabBarMinimized && tabBarCompactProgress > 0f) {
+                    tabBarCompactProgress = 0f
+                }
+            }
         }
     }
 
+    // 🔴 收缩进度的兜底清零：`tabBarMinimized` 没翻转、但 progress 卡在 (0,1) 中间值时
+    //   （快速滑动被 fling 打断 / 外部重置），没有任何回调会来收尾 ⇒ 底栏永久半缩。
+    //   snapshotFlow 盯「是否在滚动 + 是否已收缩 + 进度」，停手 150ms 后仍卡着就清零。
+    LaunchedEffect(Unit) {
+        snapshotFlow {
+            Triple(isTrackingScrollState.value, tabBarMinimized, tabBarCompactProgress)
+        }.collectLatest { (tracking, minimized, progress) ->
+            if (!tracking && !minimized && progress > 0f) {
+                delay(150L)
+                tabBarCompactProgress = 0f
+            }
+        }
+    }
     LaunchedEffect(openNowPlayingRequest, playbackState.hasMedia) {
         if (openNowPlayingRequest > 0 && playbackState.hasMedia) {
-            playerClosingIntent = false
-            playerTransitionTargetOpen = true
             // ★ 转场可打断：同 `openPlayer` —— 撤销关闭那条待发的落定「咚」。
             playerSettleThumpJob?.cancel()
             playerSettleThumpJob = null
-            playerTransitionState.animateTo(
-                targetState = true,
-                animationSpec = playerOpenFractionSpec(),
-            )
+            // 🔴 2026-12-14：与 `openPlayer` 同一条口径 —— 展开前无条件撤销上一轮
+            //   关闭遗留的回弹（`PlayerSheetRelease`）与下沉（`PlayerSheetSink`）。
+            playerSheetLayers.expand()
         }
     }
 
-    LaunchedEffect(clipboardLinkRequest, clipboardTarget, selectedSource) {
+    LaunchedEffect(clipboardLinkRequest, clipboardTarget, selectedSourceId) {
         if (clipboardLinkRequest != null && clipboardTarget == null) onClipboardLinkConsumed()
     }
 
     var hasConnectedMedia by remember { mutableStateOf(false) }
+    // 🔴 2026-11-23 根因修复（.fork release 冷启动上滑打开播放页后灰壳冻结）：
+    //   service 重连的「空 UI 快照」会让 hasMedia 抖动 false；旧逻辑在此无条件
+    //   `snapTo(false)`，正好踩中它自己注释警告的场景——把用户正在打开/已展开的
+    //   播放页强行拉回收起态。
+    //   🔴🔴🔴 2026-11-27 **重构：单一状态源** —— 判据改为读 sheet：
+    //   `isContentVisible`（= isExpanded || isTransitioning，meilox MainActivity
+    //   同款判据）。空快照只有在用户**并未**在打开/已展开播放页时才收 sheet
+    //   （`.collapse`，与 meilox L1062 同一语义）。sheet 单源，不存在"两条进度脱钩"。
+    val playerOpenIntentLatest = rememberUpdatedState {
+        playerSheetState.isContentVisible
+    }
     LaunchedEffect(playbackState.hasMedia) {
-        if (playbackState.hasMedia) hasConnectedMedia = true
-        // Initial service reconnection has an empty UI snapshot. It must not
-        // close a restored player before the real queue/metadata arrives.
-        if (!playbackState.hasMedia && hasConnectedMedia) {
-            playerTransitionState.snapTo(false)
+        if (playbackState.hasMedia) {
+            hasConnectedMedia = true
+            // 🔴 2026-12-09 对齐 meilox `syncPlaybackVisibility`：有歌且 sheet 处于 dismissed
+            //   （冷启动恢复队列 / 首次点歌）⇒ collapseSoft 把迷你栏弹出来。函数内部会判
+            //   targetAnchor，不打断展开态与用户手势。
+            playerSheetState.syncPlaybackVisibility(true)
+        } else if (hasConnectedMedia && !playerOpenIntentLatest.value()) {
+            // Initial service reconnection has an empty UI snapshot. It must not
+            // close a restored player before the real queue/metadata arrives.
+            // 🔴 2026-12-09：这里**必须保持 collapseSoft，不能改 dismiss**。
+            //   hasMedia 是 UI 快照，冷启动恢复队列会 false→true→(空快照)false→true 抖动；
+            //   若在抖动 false 时 dismiss，会把刚 collapseSoft 弹出的动画打断、value 拉回
+            //   屏幕外 ⇒ 迷你栏「跳变」而非滑入（用户实测回归）。
+            //   保护：弹出动画期 isTransitioning=true ⇒ playerOpenIntentLatest.value()=true
+            //   ⇒ 不进此分支，动画不被打断；首次冷启动 hasConnectedMedia=false 同样不进。
+            //   首次无歌隐藏由 initialAnchor=dismissedAnchor 保证（无需在此 dismiss）。
+            playerSheetState.collapseSoft()
         }
     }
 
@@ -748,35 +1161,42 @@ fun MeloXApp(
         }
     }
 
-    LaunchedEffect(neteaseSession.cookie, playbackConnectionEnabled) {
-        if (playbackConnectionEnabled && neteaseSession.isLoggedIn) {
+    LaunchedEffect(neteaseSession.cookie, playbackConnectionEnabled, selectedSourceId) {
+        if (selectedSourceId.builtIn == MusicSource.Netease && playbackConnectionEnabled && neteaseSession.isLoggedIn) {
             neteaseSession.refreshProfile()
         }
     }
 
     LaunchedEffect(
-        selectedSource,
+        selectedSourceId,
         neteaseSession.cookie,
         onboardingPage,
         MeloXSettingsRuntime.startsHeartModeOnLaunch,
         playbackState.hasMedia,
+        playbackState.controllerReady,
         playbackConnectionEnabled,
     ) {
-        if (!playbackConnectionEnabled || selectedSource != MusicSource.Netease || heartModeLaunchAttempted ||
+        // 等控制器同步完恢复的曲目，再决定是否自动开启心动模式。
+        if (!playbackConnectionEnabled || !playbackState.controllerReady ||
+            selectedSourceId.builtIn != MusicSource.Netease || heartModeLaunchAttempted ||
             onboardingPage >= 0 || playbackState.hasMedia ||
             !MeloXSettingsRuntime.startsHeartModeOnLaunch || !neteaseSession.isLoggedIn
         ) return@LaunchedEffect
         heartModeLaunchAttempted = true
         if (neteaseSession.profile == null) neteaseSession.refreshProfile(force = true)
         val userId = neteaseSession.profile?.userId ?: return@LaunchedEffect
-        val client = NeteaseLibraryClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
+        val client = NeteaseLibraryClient(cookieProvider = { NeteaseSessionStore.readCookie(context) }, context = context.applicationContext)
         val songs = runCatching {
             val snapshot = client.snapshot(userId)
             val seed = snapshot.likedSongs.randomOrNull() ?: error("收藏歌曲为空")
-            val playlist = snapshot.playlists.firstOrNull() ?: error("没有可用歌单")
-            client.intelligenceModeSongs(seed.id, playlist.id)
+            val playlistId = snapshot.likedPlaylistId ?: error("没有找到“我喜欢的音乐”歌单")
+            client.intelligenceModeSongs(seed.id, playlistId)
         }.getOrNull().orEmpty()
-        PlaybackCommands.playAll(context, songs, heartMode = true)
+        // 等待推荐结果期间，用户可能已经开始播放，避免覆盖刚建立的队列。
+        if (MusicProviderSelectionStore.selectedSourceId(context).builtIn == MusicSource.Netease &&
+            playbackState.controllerReady && !playbackState.hasMedia && songs.isNotEmpty()) {
+            PlaybackCommands.playAll(context, songs, heartMode = true)
+        }
     }
 
     var previousSelectedTab by rememberSaveable { mutableStateOf(selectedTab) }
@@ -792,7 +1212,7 @@ fun MeloXApp(
         }
     }
 
-    val visibleRootTabs = (if (selectedSource == MusicSource.Bilibili) {
+    val visibleRootTabs = (if (selectedSourceId.builtIn == MusicSource.Bilibili) {
         listOf(AppTab.Library, AppTab.Settings)
     } else MeloXSettingsRuntime.tabOrder.mapNotNull { runCatching { AppTab.valueOf(it) }.getOrNull() })
         .filter {
@@ -800,13 +1220,14 @@ fun MeloXApp(
                 AppTab.Home -> MeloXSettingsRuntime.homeTabEnabled
                 AppTab.Explore -> MeloXSettingsRuntime.exploreTabEnabled
                 AppTab.Library -> MeloXSettingsRuntime.libraryTabEnabled
-                AppTab.Podcasts -> MeloXSettingsRuntime.podcastsEnabled && MeloXSettingsRuntime.podcastsTabPlacement
+                AppTab.Podcasts -> selectedSourceId.builtIn != null && MeloXSettingsRuntime.podcastsEnabled && MeloXSettingsRuntime.podcastsTabPlacement
                 AppTab.Downloads -> MeloXSettingsRuntime.downloadsEnabled && MeloXSettingsRuntime.downloadsTabPlacement
-                AppTab.Cloud -> MeloXSettingsRuntime.cloudMusicEnabled && MeloXSettingsRuntime.cloudTabPlacement
+                AppTab.Cloud -> selectedSourceId.builtIn != null && MeloXSettingsRuntime.cloudMusicEnabled && MeloXSettingsRuntime.cloudTabPlacement
                 AppTab.Settings -> true
                 AppTab.Search -> false
             }
         }.let { if (AppTab.Settings in it) it else it + AppTab.Settings }
+    val backTab = rootBackTab(visibleRootTabs)
     LaunchedEffect(visibleRootTabs, selectedTab) {
         if (selectedTab !in visibleRootTabs && selectedTab != AppTab.Search) {
             selectedTab = visibleRootTabs.first()
@@ -820,6 +1241,15 @@ fun MeloXApp(
         }
     }
 
+    val activity = touchHost ?: androidx.activity.compose.LocalActivity.current as? com.lladlam.melox.MainActivity
+    DisposableEffect(activity, playerSheetLayers, sheetInsetView) {
+        val handler = com.lladlam.melox.ui.player.sheet.OpeningTouch(playerSheetLayers, sheetInsetView)
+        activity?.openingTouch = handler
+        onDispose {
+            if (activity?.openingTouch === handler) activity.openingTouch = null
+            handler.cancel()
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -842,7 +1272,16 @@ fun MeloXApp(
               .background(MaterialTheme.colorScheme.background)
               .layerBackdrop(pageBackdrop),
       )
-      CompositionLocalProvider(LocalMeloXBackdrop provides pageBackdrop, com.lladlam.melox.ui.player.LocalMeloXPlaybackState provides playbackState) {
+      CompositionLocalProvider(
+        *buildList {
+          add(LocalMeloXBackdrop provides pageBackdrop)
+          // port/glasmio：整棵 App 内容树（页面内容 + 底部 chrome）共用同一份 Glasmio
+          //   录制背板 ⇒ 资料库分段条这类「页面内控件」也能直接拿到，不必各自重建录制节点。
+          add(LocalGlasmioBackdrop provides glasmioChromeBackdrop)
+          // 上游 b6ecc874：播放状态下发给整棵页面树（迷你栏 / 卡片高亮读它）。
+          add(com.lladlam.melox.ui.player.LocalMeloXPlaybackState provides playbackState)
+        }.toTypedArray(),
+      ) {
         CompositionLocalProvider(LocalMeloXBackdrop provides playerControlBackdrop) {
             MeloXAudioOutputDialog(
                 visible = playbackState.showOutputPicker,
@@ -852,8 +1291,114 @@ fun MeloXApp(
         }
         SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
             val sharedScope = this
-            val fullPlayerVisible = playbackState.hasMedia &&
-                (playerTransitionState.currentState || playerTransitionState.targetState)
+            // 🔴🔴🔴 2026-11-27 **重构：单一状态源** —— `fullPlayerVisible` 改由 sheet 派生
+            //   （此前 = `playerTransitionState.currentState || targetState`，第二状态源的
+            //   离散布尔）。sheet 是唯一开合状态源，这里与 meilox `MainActivity.kt:910`
+            //   `derivedStateOf { isContentVisible }` 同口径。
+            // 🔴🔴 2026-12-06 R26：`isContentVisible` 内部读**逐帧** `Animatable value`
+            //   （`isExpanded`/`isTransitioning` 都是裸 getter）。在组合期裸读它，Compose 的
+            //   失效判据是「这个 scope 读过这个 state」，**不是「结果值变了」** ⇒ 开合动画
+            //   每帧 `value` 变 ⇒ 本 scope（= SharedTransitionLayout 内容 lambda，1144→2240+
+            //   包住整个应用 UI）逐帧失效 ⇒ 里面所有调用点每帧重新求值 ⇒ `content` 槽的
+            //   lambda 每次都是新实例（参数不稳定）⇒ SharedHost（3096 行）不跳过、逐帧重组。
+            //   这就是 `anim` 7~11ms vs meilox 1.1ms 的主成本来源。
+            //   meilox `MainActivity.kt:954` 同位置本来就是
+            //     `derivedStateOf { playerBottomSheetState.isContentVisible }`
+            //   （上面注释一直写着"同口径"，但实现漏了这层）。derived 只在**布尔翻转**时
+            //   向下游通知：开合期间 `isContentVisible` 恒 true ⇒ 结果不翻转 ⇒ 0 次重组。
+            val closingInput = remember(playerSheetLayers) { PlayerClosingInput() }
+            val passPlayerInput by remember(playerSheetLayers) {
+                derivedStateOf {
+                    closingInput.active(playerSheetState.passesClosingInput(playerSheetLayers.isTransitioningStrict))
+                }
+            }
+            val fullPlayerVisible by remember(playerSheetState, playbackState) {
+                derivedStateOf {
+                    playbackState.hasMedia && playerSheetState.isContentVisible
+                }
+            }
+            // 🔴 2026-12-06 R26：`isCollapsed` 同样是裸 getter（`relocating || value == collapsedBound
+            //   && !isDragging && targetAnchor == collapsedAnchor`）⇒ 组合期读它会订阅逐帧 `value`。
+            //   下面 `onHorizontalSwipe` 的 `if (isCollapsed) null else {…}` 就在参数列表里求值，
+            //   属于本 scope ⇒ 又是一条逐帧失效链。包 derived 后只在「收起 ⇄ 非收起」翻转时通知；
+            //   手势 lambda 一并 remember，保证翻转时下游参数也是稳定实例。
+            val sheetCollapsedForSwipe by remember(playerSheetState) {
+                derivedStateOf { playerSheetState.isCollapsed }
+            }
+            val stableHorizontalSwipe:
+                (com.lladlam.melox.ui.player.sheet.HorizontalSwipeDirection) -> Unit =
+                remember(playbackState) {
+                    { dir ->
+                        when (dir) {
+                            com.lladlam.melox.ui.player.sheet.HorizontalSwipeDirection.Left ->
+                                playbackState.next()
+                            com.lladlam.melox.ui.player.sheet.HorizontalSwipeDirection.Right ->
+                                playbackState.previous()
+                        }
+                    }
+                }
+            // 🔴🔴 2026-11-21（迷你栏收缩曲线对标 meilox）：三通道 chromeMotion **上提到
+            //   SharedTransitionLayout 层**创建（原插在下方 miniPlayer slot 内，chrome 层拿不到）。
+            //   · 目的：`MeloXGlasmioOfficialChrome` 迷你栏落位（`-miniLift`）要改吃
+            //     `verticalProgress`（两段弹簧：中间 ζ=.72/.36 → 50ms 延迟 → 终态 ζ=.76/.42），
+            //     替代原来的底栏同源单弹簧 `continuousCompact`（ζ=.8/response=.3）。
+            //     落位曲线与底栏脱钩 = meilox 手感的根源差异（详见 chrome 层 L693 处注释）。
+            //   · 依赖（`tabBarMinimized`/`sheetHostMounted`）都在本作用域，key 不变；
+            //     miniPlayer lambda 与 `MeloXBottomChrome` 参数共用这一份实例。
+            //   · 口径对应 meilox MainActivity L835-839：
+            //     compact = navigationScroll.compactTarget（fork = tabBarMinimized），
+            //     playerVisible = sheet.isContentVisible（fork = sheetHostMounted），
+            //     centerTravel = MiniPlayerInlineVerticalTravel = 62dp/2 + 8dp + 48dp/2 = **63dp**
+            //     （Glasmio NavigationBarSurfaceHeight=62 / CompactBottomControlSize=48 实测）。
+            //     （centerTravel 决定短行程特判阈值 `|Δv| × travel ≤ 15px`：写小会让该走
+            //     两段弹簧的情况误走单弹簧 ⇒ 收缩一下子到位、没有 meilox 的错落感。）
+            // 🔴 2026-11-25：改用 meilox 同源的 `MiniPlayerChromeMotion`
+            //   （fork 版 `MeloXMiniPlayerChromeMotion` 是它的逐字拷贝，现已删除）。
+            // 🔴🔴🔴 2026-11-26 23:0x（**打开动画对齐 meilox**：改回 sheet 重载）
+            //   之前这里用的是 `playerVisible = sheetHostMounted` 那个重载，两者语义**不同**：
+            //     · meilox `MainActivity.kt:854-858`
+            //         `rememberMiniPlayerChromeMotion(compact = shouldCompactMiniPlayer,
+            //                                         sheet = playerBottomSheetState, …)`
+            //       内部 `playerVisible = sheet.isContentVisible`
+            //       而 `isContentVisible = isExpanded || isTransitioning`
+            //       ⇒ **转场第一帧就为 true**，于是 `update()` 立即走
+            //         `snapTo(target)` 分支（三通道瞬到目标，迷你栏当场交位）。
+            //     · 本项目 `sheetHostMounted` 是 `DisposableEffect` 的 mount/unmount
+            //       ⇒ 转场**早期仍是 false**，`update()` 走**动画分支**，
+            //         迷你栏在打开过程中还在慢慢变形 ⇒ 打开动画不对。
+            //   ⇒ 改回传 `sheet`，与 meilox 同源、同语义。
+            val miniChromeMotion = rememberMiniPlayerChromeMotion(
+                compact = tabBarMinimized,
+                sheet = playerSheetState,
+                centerTravel = 63.dp,
+            )
+            // 🔴🔴🔴 2026-11-27（移植 meilox 动画细节：**5% 跟手缩放提示**）
+            //   meilox `MainActivity.kt:874-887` 给迷你栏提供 `MiniPlayerChromeHint`，
+            //   而 `MiniPlayer.kt:128-134` 把它接到 `glasmioNavigationScrollHint`：
+            //     `scale = 1f − 0.05f × progress`
+            //   ⚠ 关键细节（我此前理解错）：这 5% **不是持续缩放**，而是**拖拽中间态**的提示。
+            //     底栏的同一套逻辑在 `MeloXGlasmioOfficialChrome.kt:624-631`：
+            //       `interior = target > .001f && target < .999f`
+            //       `hintProgress = animateFloatAsState(if (interior) target else 0f, spring)`
+            //     ⇒ 落定（target 到 0 或 1）后 hint 弹簧回 0、缩放回 1.0。
+            //     所以静止的收缩态迷你栏**是原尺寸**，只有滑动过程中才缩 5%。
+            // 🔴🔴🔴 2026-12-09（对齐 meilox）：进度源改为**与底栏同一个** `sharedScrollHint`
+            //   （= rememberGlasmioScrollHint(compactAnimationState, isTrackingScrollState) 的返回值，
+    //   已含 ζ=.8 / response 三档 .1/.3/.5 的弹簧）。此前这里另套 animateFloatAsState
+            //   （只有两档 .1/.3、且 source 是裸 tabBarCompactProgressState）⇒ 两栏曲线不同步。
+            //   meilox 两栏都吃 navigationScroll.scrollHintProgress，形态完全同源。
+            // pivot 取迷你栏自身中心（高 48dp ⇒ 24dp）。meilox 的 `pivotFromTop` 表达式
+            // 最终也是把 transform origin 落在迷你栏垂直中心，故等价。
+            val miniPlayerChromeHint = remember(sharedScrollHint) {
+                com.lladlam.melox.ui.player.sheet.MiniPlayerChromeHint(
+                    sharedScrollHint,
+                ) { 24.dp }
+            }
+            // 🔴 2026-11-25 阶段2b/2c：meilox 视觉层的**数据适配器**。
+            //   meilox 的 `PlayerConnection` 深绑它自己的 MusicService（不可搬），
+            //   这里用 melox 的 `MeloXPlaybackUiState` 实现 meilox UI 只需要的成员。
+            val meiloxPlayerConnection =
+                com.lladlam.melox.ui.player.meilox.rememberMeiloxPlayerConnection(playbackState)
             // ★ 2026-10-26 功耗：把「播放页/输出面板是否可见」写回 state，只用于给系统音量
             //   轮询选周期（60ms / 500ms）。这里是**唯一**写者。
             //   · 用 `LaunchedEffect` 而不是 `SideEffect`：两个 key 都是**离散布尔**，
@@ -874,32 +1419,32 @@ fun MeloXApp(
             LaunchedEffect(fullPlayerVisible) {
                 if (!fullPlayerVisible) {
                     chromeOcclusion.reset()
-                    // ★ 2026-12-13：Activity 被重建（后台超过 5 秒、系统回收后恢复）时，
-                    //   `SeekableTransitionState` 只恢复 targetState，fraction 可能停在中间值，
-                    //   于是「外壳已经没了，页面仍按半关状态绘制」⇒ 黑屏。外壳不可见的瞬间
-                    //   硬对齐到关闭态，纯兜底，正常开合路径不会走到这里。
-                    if (playerTransitionState.currentState || playerTransitionState.targetState) {
-                        runCatching { playerTransitionState.snapTo(false) }
+                    // ★ 2026-12-13（适配上游 0.8.0）：外壳已不可见但 sheet 仍停在展开锚点 ⇒
+                    //   value 有残值，页面会按「半开」绘制。硬对齐到 dismissed。
+                    //   ⚠ 上游这里调 `playerTransitionState.snapTo(false)`（SeekableTransitionState），
+                    //     fork 的 `GlasmioBottomSheetState.snapTo()` 收 Dp，且有过「无条件 snap
+                    //     把正在打开的播放页拉回收起」的事故（2026-11-23）⇒ 必须带状态判据。
+                    if (playerSheetState.targetAnchor == com.lladlam.melox.ui.player.sheet.expandedAnchor &&
+                        !playerSheetState.isDragging
+                    ) {
+                        runCatching { playerSheetState.snapTo(playerSheetState.dismissedBound) }
                     }
                     return@LaunchedEffect
                 }
-                // ★ 2026-12-13 看门狗：状态机说「播放页可见」，但转场进度 1.5 秒内一直贴着 0
-                //   ⇒ 外壳实际是空的、后面页面却已完全退让，屏幕上只剩底栏 + mini 播放器。
-                //   真机复现路径：播放页 → 后台 5 秒以上 → 返回（Activity 重建）→ 退出播放页。
-                //   这种情况下直接 snap 回关闭态自愈，用户至少能看到页面内容。
-                val startedAt = System.currentTimeMillis()
+                // ★ 看门狗（语义同上游）：状态说「播放页可见」，但 1.5s 内 progress 一直贴 0
+                //   ⇒ 外壳实际是空的、后面页面却已退让 ⇒ 只剩底栏 + mini 播放器。
+                //   ⚠ 加 `isDragging` 跳过：用户手在屏幕上时绝不动手（上游没有这层保护）。
+                val startedAt = android.os.SystemClock.uptimeMillis()
                 while (true) {
                     kotlinx.coroutines.delay(250)
-                    if (!playerTransitionState.currentState || !playerTransitionState.targetState) {
-                        return@LaunchedEffect
-                    }
-                    if (playerTransitionState.fraction > 0.02f) return@LaunchedEffect
-                    if (System.currentTimeMillis() - startedAt >= 1_500L) {
+                    if (!fullPlayerVisible || playerSheetState.isDismissed) return@LaunchedEffect
+                    if (playerSheetState.isDragging || playerSheetState.progress > 0.02f) return@LaunchedEffect
+                    if (android.os.SystemClock.uptimeMillis() - startedAt >= 1_500L) {
                         android.util.Log.w(
                             "MeloXPlayer",
-                            "player shell visible but fraction stuck at 0; snapping closed (restore after background)",
+                            "player shell visible but progress stuck at 0; snapping closed",
                         )
-                        runCatching { playerTransitionState.snapTo(false) }
+                        runCatching { playerSheetState.snapTo(playerSheetState.dismissedBound) }
                         return@LaunchedEffect
                     }
                 }
@@ -913,21 +1458,32 @@ fun MeloXApp(
             //   单独弹簧（那会让外壳与背景在关闭方向不同步）。
             //   ⚠ 这里**不能 coerce 到 [0,1]**：关闭过冲时 f 略小于 0（见
             //     `recedeMasterFraction`），裁掉即可，正是「页面往边缘扩的过冲回弹」。
+            // 🔬 2026-12-08 R107/R111：背景页「缩小 + 下沉」总开关。
+            //   **默认关**，用户可在设置页「转场时背景缩小下沉」打开（`recedeEnabled`，
+            //   读 Compose state ⇒ 切换后立即重组生效，不需要重启）。
+            //   ⚠ 关掉必须把整条链一起停，只把 f 恒置 0 是「看不见但成本照付」：
+            //     ① 页面 `graphicsLayer`（每帧缩放/位移/圆角/clip + shape 缓存）——整块不挂；
+            //     ② 底部 chrome 的 `meloXChromeRecedeLayer`（每帧让整棵 chrome 子树重绘）——不挂；
+            //     ③ 背板录制节点的 `playerOpenProgressState` 读取（每帧整屏重录，18.25MB/帧）——不读；
+            //     ④ 下沉压暗 scrim（每帧整屏混合）——不挂；
+            //     ⑤ 外层黑色舞台（每帧整屏填充）——改为只铺一次主题背景色。
+            val recedeDisabled = !MeloXSettingsRuntime.recedeEnabled
             val recedeFraction: () -> Float = {
-                if (MeloXSettingsRuntime.reduceMotion) {
+                // ⚠ 与 rebuild 逐字一致：reduceMotion ? 0 : recedeMasterFraction()
+                if (recedeDisabled || MeloXSettingsRuntime.reduceMotion) {
                     0f
-                } else if (!playerTransitionState.currentState && !playerTransitionState.targetState) {
-                    // ★ 2026-12-13 兜底（真机复现：播放页 → 后台 5 秒以上 → 回来 → 退出播放页
-                    //   ⇒ 只剩底栏 + mini 播放器，内容整片黑）。
-                    //   外壳已经完全关闭（current / target 都是 false）时，页面的下沉量必须
-                    //   是 0；这里若还读到残留的 fraction，页面就会停在「缩小 + 变暗」的中间态。
-                    //   该分支只在转场彻底结束后生效，不影响开合动画的任何一帧。
+                } else if (playerSheetState.isDismissed) {
+                    // ★ 2026-12-13（适配上游 0.8.0）：外壳已经彻底关闭（value 贴底 且
+                    //   目标锚点也是 dismissed）时，页面的下沉量必须是 0。
+                    //   否则一旦 `visualFraction` 还留着关闭末端的残值，页面就停在
+                    //   「缩小 + 变暗」的中间态 —— 真机上就是「只剩底栏 + mini 播放器，
+                    //   内容整片黑」。该分支只在转场彻底结束后生效，不影响开合动画的任何一帧。
+                    //   ⚠ 与 `recedeDisabled` 分开判：那个是用户开关，这个是状态兜底。
                     0f
                 } else {
                     recedeMasterFraction()
                 }
             }
-
             // ⚠ 退让层的圆角**必须走实例缓存**，不能每帧 `MeloSmoothCornerShape(...)`：
             //   `graphicsLayer` 的 lambda **每帧执行**，而该 Shape 没实现 `equals`
             //   ⇒ 每帧喂进去的都是"新"形状 ⇒ `RenderNode.setOutline` 按引用判等必然标脏
@@ -966,6 +1522,12 @@ fun MeloXApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawBehind {
+                        if (recedeDisabled) {
+                            // 无下沉 ⇒ 页面恒满屏、外圈永远不可见。只铺一次主题背景色
+                            // （防切 tab 的淡入淡出透黑），不读任何进度 ⇒ 转场期本节点不失效。
+                            drawRect(recedeBackdropColor)
+                            return@drawBehind
+                        }
                         val t = recedeFraction()
                         // ⚠ **页面外侧全程纯黑**（用户报障：「背景页最靠近屏幕时，边缘会变白，
                         //   正确应该是背景页外面全程是黑的」）。
@@ -1070,47 +1632,161 @@ fun MeloXApp(
                     //       由上面兄弟 Box 的 `drawBehind` 里每帧驱动的 `evaluate()` 保证
                     //       —— 那里读 `recedeFraction()`，转场期每帧都跑。
                     .drawBehind {
-                        if (!chromeOcclusion.occluded.value) recedeFraction()
+                        if (recedeDisabled) {
+                            // 无下沉 ⇒ 背板内容在转场期恒定，**不再逐帧重录**（原 18.25MB/帧）。
+                            // 只留 `occluded` 这个离散 State 作为「盖住 / 揭开」的失效源。
+                            @Suppress("UNUSED_EXPRESSION")
+                            chromeOcclusion.occluded.value
+                            return@drawBehind
+                        }
+                        // 🔴 2026-12-08 R95：给背板录制**两个确定性刷新源**（旧实现读
+                        //   `recedeFraction()` 的普通 Float，一次时序错位就会把缩小 1% 的
+                        //   画面冻结进纹理）。
+                        //   ① 绘制期读 State ⇒ f 每帧变都失效；落定 f=0 那一次必然重录。
+                        //   ② `settleTick`（到达终点矩形时 +1，稳态不增）⇒ 兜底必再录一帧。
+                        @Suppress("UNUSED_EXPRESSION")
+                        MeloXShellGeom.settleTick
+                        if (!chromeOcclusion.occluded.value) {
+                            meloXRecedeFractionOf(playerOpenProgressState.value)
+                        }
+                    }
+                    // ══ glasmio 路径的亮度采样录制（2026-11-15 恢复变色）══════════════
+                    //   旧引擎在导航胶囊的 `onDrawBackdrop` 里录亮度层；glasmio 材质不经过
+                    //   那条路径 ⇒ 换 glasmio 后 `luminanceLayer` 恒空、变色永不触发。
+                    //   这里在**录制节点（recede 外层）**补一份：画完本节点内容后，把
+                    //   drawContent 的结果**顺手**录进 96px 缩略层（复用 recordLuminanceSource，
+                    //   CPU 只多一条 record 指令、GPU 多一个 96px 小 layer —— 与旧引擎同量级）。
+                    //   ⚠ 内容与 glasmioChromeBackdrop 同源（都是本节点背后内容）、不含玻璃自己。
+                    .drawWithContent {
+                        drawContent()
+                        // 🔴🔴 2026-11-15 卡顿修复：原实现每帧把**整页**再画一遍录进缩略层
+                        //   （上滑收缩动画期每帧双画整屏 ⇒ 用户实测卡顿）。
+                        //   ⇒ ① 只录**底栏区域窄带**（clip 掉上部，光栅化只处理带内像素）；
+                        //     ② **节流**：距上次录制 < 100ms 就跳过（与采样周期 120ms 对齐）。
+                        val nowMs = android.os.SystemClock.uptimeMillis()
+                        val lastMs = lastLuminanceRecordMs.get()
+                        if (nowMs - lastMs >= 100L && lastLuminanceRecordMs.compareAndSet(lastMs, nowMs)) {
+                            val contentScope = this
+                            bottomBarLuminanceLayer.recordLuminanceSource(
+                                contentScope, layoutDirection, size,
+                            ) {
+                                // 缩略层坐标：底栏区域 ≈ 底部 40%（底栏 48dp + 上缘余量）
+                                val bandTop = this.size.height * 0.55f
+                                clipRect(top = bandTop, bottom = this.size.height) {
+                                    contentScope.drawContent()
+                                }
+                            }
+                        }
                     }
                     .layerBackdrop(bottomChromeBackdrop)
-                    .graphicsLayer {
-                        val f = recedeFraction()
-                        // ★ 2026-10-26：缩放的**唯一实现**搬到了 `MeloXChromeRecede.kt`
-                        //   （`meloXRecedeScaleX/Y`），因为底部 chrome 现在也要跟着缩
-                        //   （用户口径「底栏跟着背景页一起下沉缩小、相对位置不变」）。
-                        //   两处必须逐字同参，否则底栏会相对背景页漂移 ⇒ 公式只能有一个出处。
-                        val sx = meloXRecedeScaleX(f)
-                        // 纵向比例默认由横向内缩反推：只有**可见内缩在 x/y 上相等**，
-                        // 与屏幕同心/相切的圆弧才能同时贴住上下左右四条边、黑边才等宽。
-                        // ⚠ 这里的「等宽」只管**缩放**：上下等宽随后被 PageSinkDp 的**平移**
-                        //    刻意打破（AM 下沉口径，见 MeloXMotion 文档）——平移不改圆弧贴合，
-                        //    两者不矛盾，别看到上下不等宽就回来"修"这里。
-                        // ⚠ `PageScaleYOverride > 0` 时改用它：加大纵向内缩 ⇒ 底边额外上移
-                        //    （用户报障「背景下沉的底部几乎不上移」），且 `PageSinkDp` 一行未动。
-                        val sy = meloXRecedeScaleY(f, size.width, size.height)
-                        scaleX = sx
-                        scaleY = sy
-                        // 向下沉降（AM 口径）：与缩放读**同一个** f ⇒ 与卡片推进严格同拍。
-                        // ★ 2026-10-27：位移从固定 30dp 改为**按纵向可缩余量的比例**
-                        //   （`meloXRecedeSinkPx`）—— 横屏时屏幕高只有一半，固定 30dp 会把
-                        //   卡片底边推出屏幕 26px（用户报「下半页面在动画里被截断」）。
-                        //   竖屏结果仍是 120.1px，与旧值逐像素等同。推导见该函数 kdoc。
-                        translationY = meloXRecedeSinkPx(f, size.height, sy)
-                        // 🔬 2026-10-27 取证对照：与底部 chrome 那层同款落盘（tag 不同）。
-                        //   两条 `size` 相等 ⇒ 两层缩放中心都在屏幕中心 ⇒ 底栏与背景页
-                        //   的相对位置恒定。（当时用诊断包逐帧核对；诊断器已于 2026-10-30 移除。）
-                        // 圆角 = **系统屏幕圆角**（全程恒定、不收），且用**平滑圆角**
-                        // （Lamé 超椭圆、连续曲率）而不是正圆弧 —— 后者曲率在直边处跳变，
-                        // 肉眼就是「圆弧生硬」。分轴补偿保证可见半径在 x/y 上都是 displayCornerPx。
-                        // ⚠ 缩放先吸附到 1/64 步长（= ±1.6px @184px，肉眼不可辨）再进缓存：
-                        //   否则 sx/sy 每帧都是新值，缓存永远 miss，等于没加。
-                        shape = recedeShapeCache.ofXY(
-                            displayCornerPx,
-                            meloXQuantizedScale(sx),
-                            meloXQuantizedScale(sy),
-                        )
-                        clip = f > 0.0005f
-                    },
+                    // port/glasmio：同一节点再给 Glasmio 录一份。
+                    //   trackBackdropPosition 是官方 GlasmioNavigationScaffold 的配套项，
+                    //   把录制节点的窗口坐标同步给背板，采样时才能取到正确的内容区域。
+                    // ✅ 2026-12-08 R88：R87 曾把这两行移到 `.graphicsLayer{recede}` 之后
+                    //   （meilox `MainActivity.kt:1300-1302` 同序），真机实测**无效**——
+                    //   按压过迷你栏之后，玻璃内白带相对玻璃外仍偏 -16px（改前改后同值）。
+                    //   ⇒ 已撤回原样。根因不在录制层级，而在 glasmio 的采样缓存：
+                    //     `DrawBackdropModifier.sourceSignature()` 只描述几何，不含
+                    //     `graphicsLayer` 的按压缩放 ⇒ 缩放变化不会让采样来源失效。
+                    .then(
+                        Modifier
+                            .glasmioLayerBackdrop(glasmioChromeBackdrop)
+                            .glasmioTrackBackdropPosition(glasmioChromeBackdrop)
+                    )
+                    .then(
+                        // 🔬 2026-12-08 R107：关掉下沉时整块不挂载 —— 不留 RenderNode、
+                        //   不留每帧 lambda、不留 shape/clip 的逐帧重算。
+                        if (recedeDisabled) {
+                            Modifier
+                        } else {
+                            Modifier.graphicsLayer {
+                                // 🔴 2026-12-08 R90：**先订阅一个真正的 Compose 状态**。
+                                //   原因：`recedeFraction()` 里读的 `MeloXShellGeom.visualFraction`
+                                //   是普通变量（不是 `mutableStateOf`）⇒ 读它**不会订阅**，
+                                //   于是 `f` 变化不会让本层失效。页面静止时这个 lambda 就再也
+                                //   不执行 ⇒ 上面那个「写回恒等」也永远跑不到。
+                                //   外壳落定时 `occluded` 必然翻转一次（盖住 → 揭开），
+                                //   用它当触发器，保证本层在 `f` 归零后**至少再执行一次**。
+                                @Suppress("UNUSED_EXPRESSION")
+                                chromeOcclusion.occluded.value
+                                // 🔴 2026-12-08 R95：**绘制期读 State**（不是 `recedeFraction()` 里
+                                //   那个组合期捕获的普通 Float）—— 只有读 State 才会建立订阅，
+                                //   f 归零才必然让本图层再更新一次、把恒等写回跑出去。
+                                val f = meloXRecedeFractionOf(playerOpenProgressState.value)
+                                // 🔴🔴 2026-12-08 R90（用户：「还是会内缩，还是缓存了缩小的背景图」）：
+                                //   **本层缺 `f == 0` 的恒等写回**，这是内缩的真正来源。
+                                //   证据（同帧对照，真机读数）：
+                                //     · 冷启动稳态：`src=1080x2340 con=1014x121 m0=1.0`   ← 正确
+                                //     · 按压→开播放页→收起后：同一节点 `m0=0.9690` 且永不恢复
+                                //     · 同一时刻 `GlasmioPress: p=0.0 sx=1.0 sy=1.0`（按压层干净）
+                                //       `MeloXRecede: f=0.0 scale=1.0`（chrome 层已写回）
+                                //   机制：`graphicsLayer` 的 lambda **只在重绘时执行**。转场末尾本层
+                                //   最后执行时 `f≈0.18`（`1−0.17×0.18 = 0.969`）；落定后页面静止
+                                //   （`drawBehind` 的 occlusion 闸门还刻意不读 `f`）⇒ 不再重绘
+                                //   ⇒ RenderNode 上永久留着 0.969 的缩放。
+                                //   玻璃按这个缩放采样、按布局尺寸绘制 ⇒ 玻璃内背景被压小 3%
+                                //   （≈ 实测白带内外差 8~16px）；再走一次转场页面重绘才写回 1
+                                //   ⇒ 正是用户说的「上拉→收缩→再展开，此时才正常」。
+                                //   修法：与 `meloXChromeRecedeLayer` 逐字同款 —— **显式写回恒等**，
+                                //   不依赖「lambda 还会再跑」这个并不成立的前提。
+                                // 🔴🔴 2026-12-17（用户：「用力下拉，玻璃下拉延伸时，背景有过冲」
+                                //   +「是背景页过冲放大」+ 方案①「过冲跟设置开关走」）：
+                                //   松手回弹期间让背景页额外放大一点点（`PlayerSheetRelease.bgPulse`）。
+                                //   · **独立通道**：不读写 `f` ⇒ chrome / scrim / 外壳几何全部不受影响，
+                                //     结构上不可能重现 11-28「整块 UI 弹一下」那个坑。
+                                //   · **天然跟开关走**：本层只挂在 `recedeDisabled == false` 的分支里，
+                                //     开关关时整块不挂载 ⇒ 过冲为零，与改前逐像素一致。
+                                //   · 门控 `isRunning`（在 `backgroundOvershoot` getter 里）⇒ 打断即归零。
+                                val overshoot = playerSheetLayers.backgroundPageOvershoot
+                                if (f == 0f && overshoot == 0f) {
+                                    scaleX = 1f
+                                    scaleY = 1f
+                                    translationY = 0f
+                                    return@graphicsLayer
+                                }
+                                // ★ 2026-10-26：缩放的**唯一实现**搬到了 `MeloXChromeRecede.kt`
+                                //   （`meloXRecedeScaleX/Y`），因为底部 chrome 现在也要跟着缩
+                                //   （用户口径「底栏跟着背景页一起下沉缩小、相对位置不变」）。
+                                //   两处必须逐字同参，否则底栏会相对背景页漂移 ⇒ 公式只能有一个出处。
+                                // ⚠ 过冲**只乘在本层**（背景页），不加进 `meloXRecedeScaleX` ——
+                                //   那个函数还被 chrome 层共用，加进去底栏会跟着放大。
+                                val boost = 1f + overshoot * PlayerBackgroundPageOvershootScale
+                                val sx = meloXRecedeScaleX(f) * boost
+                                // 纵向比例默认由横向内缩反推：只有**可见内缩在 x/y 上相等**，
+                                // 与屏幕同心/相切的圆弧才能同时贴住上下左右四条边、黑边才等宽。
+                                // ⚠ 这里的「等宽」只管**缩放**：上下等宽随后被 PageSinkDp 的**平移**
+                                //    刻意打破（AM 下沉口径，见 MeloXMotion 文档）——平移不改圆弧贴合，
+                                //    两者不矛盾，别看到上下不等宽就回来"修"这里。
+                                // ⚠ `PageScaleYOverride > 0` 时改用它：加大纵向内缩 ⇒ 底边额外上移
+                                //    （用户报障「背景下沉的底部几乎不上移」），且 `PageSinkDp` 一行未动。
+                                val sy = meloXRecedeScaleY(f, size.width, size.height) * boost
+                                // ⛔ 2026-11-28 13:3x 背景页「橡皮筋外扩」已删除（那是叠在 f 里的
+                                //   全宽外扩，会连带 chrome）。现在的过冲走上面独立的 `boost`，
+                                //   只作用于本层、只在松手回弹的 ~480ms 内非零。
+                                scaleX = sx
+                                scaleY = sy
+                                // 向下沉降（AM 口径）：与缩放读**同一个** f ⇒ 与卡片推进严格同拍。
+                                translationY = meloXRecedeSinkPx(f, size.height, sy)
+                                // 🔬 2026-10-27 取证对照：与底部 chrome 那层同款落盘（tag 不同）。
+                                //   两条 `size` 相等 ⇒ 两层缩放中心都在屏幕中心 ⇒ 底栏与背景页
+                                //   的相对位置全程恒定。
+                                // 圆角 = **系统屏幕圆角**（全程恒定、不收），且用**平滑圆角**
+                                // （Lamé 超椭圆、连续曲率）而不是正圆弧 —— 后者曲率在直边处跳变，
+                                // 肉眼就是「圆弧生硬」。分轴补偿保证可见半径在 x/y 上都是 displayCornerPx。
+                                // ⚠ 缩放先吸附到 1/64 步长（= ±1.6px @184px，肉眼不可辨）再进缓存：
+                                //   否则 sx/sy 每帧都是新值，缓存永远 miss，等于没加。
+                                shape = recedeShapeCache.ofXY(
+                                    displayCornerPx,
+                                    //   ⚠ 圆角按当前 scale 分轴补偿 ⇒ 这里必须与上面的 scaleX/scaleY 同参。
+                                    meloXQuantizedScale(sx),
+                                    meloXQuantizedScale(sy),
+                                )
+                                clip = f > 0.0005f
+                            }
+                        },
+                    )
+                    // ✅ 2026-12-08 R88：R87 在这里重复挂过一次 glasmio 背板（想让它录「未缩放」
+                    //   的内容），实测无效 ⇒ 已删除，恢复原数量（每个 backdrop 只有一个录制点）。
             ) {
             // ⚠⚠ 2026-09-29：**不再消费 status bar inset**，让每屏内容真正铺到 y=0
             //   （状态栏下直接透出页面内容，而不是那 46dp 的纯背景「白条」）。
@@ -1163,6 +1839,7 @@ fun MeloXApp(
                             heartModeLaunchAttempted = false
                         },
                     ) {
+                    // fork: 搜索页返回态（上游 18fa0d04 删了这套，fork SearchScreen 仍依赖）
                     val searchTabBackClear = remember { mutableStateOf(com.lladlam.melox.ui.search.SearchBackAction.SwitchToHome) }
                     var searchTabAction by remember { mutableStateOf(com.lladlam.melox.ui.search.SearchBackAction.SwitchToHome) }
                     // ⚠ 覆盖层优先于切 tab：覆盖层（听歌识曲 / 私信 / 云控同意 / 更新 / 剪贴板）
@@ -1170,11 +1847,22 @@ fun MeloXApp(
                     // 上的覆盖层第一次返回被「切回主页」吞掉、第二次才关 —— 用户感知即「退两次、
                     // 且直接跳了两级（tab + 覆盖层）」。改为先关覆盖层，再处理切 tab / 退出确认。
                     val anyOverlayVisible = recognitionVisible ||
-                        cloudControlChoicePending || availableUpdate != null || forcedUpdate != null ||
+                        cloudControlChoicePending || forcedUpdate != null ||
                         clipboardTarget != null
                     val exitConfirmThresholdMs = 2_000L
                     var pendingExitAtMs by remember { mutableStateOf(0L) }
-                    BackHandler {
+                    // 🔴 2026-12-04：播放页展开时，系统返回（侧滑 / 金刚键）应先**收起播放页**，
+                    //   而不是弹「再按一次退出」并退出应用。此前实测：展开播放页按 1 次返回纹丝不动，
+                    //   连按 2 次直接退到桌面 —— 根因就是这个外层退出 handler 抢在 BottomSheet 内
+                    //   `layers::collapse` 之前处理了返回事件。
+                    //   ⇒ 播放页非收起稳态时禁用本 handler，把返回让给播放页自己的预测返回处理。
+                    //   主页 / 其它 tab 行为完全不变（`playerSheetState` 在收起锚点时为 collapsed）。
+                    val playerSheetOccludesBack by remember {
+                        derivedStateOf {
+                            !playerSheetState.isCollapsed || playerSheetState.isTransitioning
+                        }
+                    }
+                    BackHandler(enabled = !playerSheetOccludesBack) {
                         // A critical security update cannot be dismissed with Back.
                         if (forcedUpdate != null) return@BackHandler
                         if (anyOverlayVisible) {
@@ -1182,23 +1870,20 @@ fun MeloXApp(
                             when {
                                 recognitionVisible -> recognitionVisible = false
                                 cloudControlChoicePending -> cloudControlChoicePending = false
-                                availableUpdate != null -> availableUpdate = null
                                 clipboardTarget != null -> onClipboardLinkConsumed()
                             }
                             return@BackHandler
                         }
-                        if (selectedTab != AppTab.Home) {
-                            if (selectedTab == AppTab.Search) {
-                                if (searchTabAction != com.lladlam.melox.ui.search.SearchBackAction.SwitchToHome) {
-                                    searchTabBackClear.value = searchTabAction
-                                    return@BackHandler
-                                }
+                        if (selectedTab != backTab) {
+                            // fork: 搜索页返回先清输入态，再按一次才切根 tab。
+                            if (selectedTab == AppTab.Search &&
+                                searchTabAction != com.lladlam.melox.ui.search.SearchBackAction.SwitchToHome
+                            ) {
+                                searchTabBackClear.value = searchTabAction
+                                return@BackHandler
                             }
-                            // Any non-home root page returns to the default launch
-                            // page first. System back from the search page or any
-                            // other tab no longer exits the app directly.
                             tabBarMinimized = false
-                            selectedTab = AppTab.Home
+                            selectedTab = backTab
                             return@BackHandler
                         }
                         val now = System.currentTimeMillis()
@@ -1211,52 +1896,58 @@ fun MeloXApp(
                     }
                     AnimatedContent(
                         targetState = selectedTab,
-                        transitionSpec = { meloXContentEnter() togetherWith meloXContentExit() },
+                        transitionSpec = {
+                            // 🔴🔴 2026-12-11 二次修正（用户：「还是搜索圆消失，然后搜索框出现」）：
+                            //   上一版把搜索页改成**硬入**（EnterTransition.None）是想让框别跟着淡，
+                            //   但那是框还在页面里时的解法。框搬到宿主最外层之后，硬入反而制造了
+                            //   新的断裂：页面一帧变黑 ⇒ 坞的玻璃采样到的背景从「首页内容」瞬间变成
+                            //   「纯黑」⇒ 同一个玻璃**颜色跳变**，看上去仍是「圆没了、另一个框冒出来」。
+                            //   正解是回到淡入：背景是渐变的，玻璃折射的颜色也就平滑过渡；
+                            //   而坞不在 AnimatedContent 里，几何拉伸完全不受这层 alpha 影响。
+                            meloXContentEnter() togetherWith meloXContentExit()
+                        },
                         modifier = Modifier
                             .fillMaxSize()
-                            // ★★ 2026-11-06（无真机轮 · 第 3 轮）：**播放页完全覆盖时，整页停止绘制**。
-                            //
-                            //   动机（结构实测，不是猜）：播放页是同一个 composition 里 zIndex=20 的
-                            //   全屏覆盖层，而 HWUI **没有遮挡剔除** —— 底下那一页即使一个像素都看不见，
-                            //   仍然被逐帧 replay。模拟器 atrace 实证（`tmp/ab0`、`tmp/ab_setting`、
-                            //   `tmp/t_app2`，都是「播放页已展开、无任何操作」的稳定态）：
-                            //   每帧仍有 `alpha caused saveLayer 66x66` ×1，且每 ~500ms 再补一组
-                            //   `904x335 / 904x448 / 904x521 / 904x222`（合计 ≈6.3 Mpx/次）
-                            //   —— 这些尺寸**在本页任何播放页节点上都量不到**（真机实测：
-                            //   `controls 904x767` / `artwork 904x2077` / `progress 904x143` /
-                            //   `volume 904x116` / `pageSel 904x137`），换成「设置」tab 打开播放页
-                            //   尺寸族照样出现且高度不同 ⇒ 来源就是**底下那一页**。
-                            //   真机 1440×3168 上这相当于每帧多 replay 一整页（含若干满宽离屏）。
-                            //
-                            //   做法：`playerRootFraction ≥ 1`（外壳已铺满整屏、底页 100% 被盖住）时
-                            //   用一个空 `drawWithContent` 掐掉 `drawContent()` —— 子树**一笔都不画**，
-                            //   不建图层、不依赖 HWUI 的 alpha==0 短路。
-                            //   ⚠ 判据必须是 `≥ 1f`：底页在展开/收起 morph 期间**是给人看的**
-                            //     （recede 下沉就是这一层），提前隐藏会直接改变观感。
-                            //   ⚠ 用 `derivedStateOf` 包一层：`playerRootFraction` 在整段动画里每帧都变，
-                            //     直接 `>= 1f` 读会让本函数每帧重组；包一层只在**布尔翻转**时重组。
-                            .then(
-                                if (playerFullyCoversPage) {
-                                    Modifier.drawWithContent { /* 播放页已铺满：底页零绘制 */ }
-                                } else {
-                                    Modifier
-                                },
-                            ),
+                            // ★★ 上游 0.7.5：「播放页完全覆盖时，整页停止绘制」（省底页 replay）。
+                            //   🔴 2026-11-23 根因修复：节点恒定（不再用布尔增删 drawWithContent），
+                            //   绘制期读 `playerRootFraction` 决定是否画。理由见该文件
+                            //   `playerRootFraction` 定义处的注释。每帧只重绘、不重组。
+                            .drawWithContent {
+                                if (playerRootFraction < 1f) drawContent()
+                            },
                         label = "melox-page-transition",
                     ) { tab ->
                     rootPageState.SaveableStateProvider(tab.name) { when (tab) {
-                         AppTab.Search -> if (selectedSourceId.builtIn == null) SearchScreen(pluginSourceId = selectedSourceId.value)
+                         AppTab.Search -> if (selectedSourceId.builtIn == null) androidx.compose.runtime.key(selectedSourceId) {
+                             SearchScreen(
+                                 source = selectedSource,
+                                 pluginSourceId = selectedSourceId.value,
+                                 backClearSignal = searchTabBackClear,
+                                 onSearchBackState = { searchTabAction = it },
+                                 onSearchExit = {
+                                     detailPaneState.clearPages()
+                                     tabBarMinimized = false
+                                     selectedTab = backTab
+                                 },
+                                 onSearchFieldActiveChange = { active ->
+                                     if (selectedTab == AppTab.Search) searchFieldActive = active
+                                 },
+                             )
+                         }
                          else if (selectedSource == MusicSource.Netease) SearchScreen(
                              backClearSignal = searchTabBackClear,
                              onSearchBackState = { searchTabAction = it },
                               onSearchExit = {
                                   detailPaneState.clearPages()
                                  tabBarMinimized = false
-                                 selectedTab = AppTab.Home
+                                 selectedTab = backTab
                              },
                              onOpenRecognition = { recognitionVisible = true },
+                             onSearchFieldActiveChange = { active ->
+                                 if (selectedTab == AppTab.Search) searchFieldActive = active
+                             },
                          ) else ProviderSearchScreen(selectedSource)
-                         AppTab.Home -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, "home") else MeloXHomeScreen(
+                         AppTab.Home -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, com.lladlam.melox.core.music.provider.PluginCatalogSurface.Home) else MeloXHomeScreen(
                             source = selectedSource,
                             onOpenTool = { route ->
                                 when (route) {
@@ -1272,8 +1963,8 @@ fun MeloXApp(
                             },
                             onOpenSettings = { selectedTab = AppTab.Settings },
                         )
-                         AppTab.Explore -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, "rankings") else if (selectedSource == MusicSource.Netease) MeloXExploreScreen() else ProviderExploreScreen(selectedSource)
-                         AppTab.Library -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, "library") else if (selectedSource == MusicSource.Netease) {
+                         AppTab.Explore -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, com.lladlam.melox.core.music.provider.PluginCatalogSurface.Explore) else if (selectedSource == MusicSource.Netease) MeloXExploreScreen() else ProviderExploreScreen(selectedSource)
+                         AppTab.Library -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, com.lladlam.melox.core.music.provider.PluginCatalogSurface.Library) else if (selectedSource == MusicSource.Netease) {
                             LibraryScreen(
                                 session = neteaseSession,
                                 playlistBackEnabled = !fullPlayerVisible && !libraryModalVisible,
@@ -1286,11 +1977,7 @@ fun MeloXApp(
                             ProviderLibraryScreen(selectedSource)
                         }
                         AppTab.Podcasts -> MeloXPodcastScreen(applyStatusBarPadding = true)
-                        AppTab.Downloads -> LibraryScreen(
-                            session = neteaseSession,
-                            onLogin = { launchNeteaseLogin(AppTab.Downloads) },
-                            forcedPageName = "Downloads",
-                        )
+                        AppTab.Downloads -> MeloXOfflineDownloadsScreen()
                         AppTab.Cloud -> MeloXCloudMusicScreen()
                          AppTab.Settings -> ProviderSettingsHub(
                              currentSource = selectedSource,
@@ -1324,15 +2011,20 @@ fun MeloXApp(
             }
                 // 下沉时的压暗层：只罩住被缩小的页面本身，底部 chrome 与播放器不受影响。
                 // 与缩放窗口同源（同一条 recedeFraction），保证「缩多少 = 暗多少」。
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .drawBehind {
-                            val t = recedeFraction()
-                            if (t <= 0.001f) return@drawBehind
-                            drawRect(Color.Black.copy(alpha = MeloXPlayerRecede.PageScrimAlpha * t))
-                        },
-                )
+                // 🔬 2026-12-08 R107：关掉下沉时整层不挂载 —— 否则仍是每帧一次整屏混合。
+                if (!recedeDisabled) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .drawBehind {
+                                if (MeloXSettingsRuntime.reduceMotion) return@drawBehind
+                                val t = playerOpenProgressState.value
+                                if (t <= 0f) return@drawBehind
+                                val alpha = MeloXPlayerRecede.PageScrimAlpha * t
+                                drawRect(Color.Black.copy(alpha = alpha))
+                            },
+                    )
+                }
             }
 
             // ══ 底部 chrome 明暗切换状态（2026-09-25）════════════════════════════
@@ -1349,17 +2041,10 @@ fun MeloXApp(
             }
             val bottomBarTone = toneState.darkness(systemDark)
 
-            // ══ 亮度采样源图层（2026-10-19，换掉 PixelCopy）══════════════════════════
-            //   导航胶囊在 `onDrawBackdrop` 里把**背板内容**顺手录进这一层（等比缩到 96px 宽），
-            //   采样循环再 `toImageBitmap()` 读回来算均值。
-            //   ⇒ ① 录到的内容天然不含我们自己的 vibrancy/涂层/高光（它们挂在 kyant0 那层的
-            //        `renderEffect` 与 `onDrawSurface` 上），所以「背景」口径是**结构上**成立的；
-            //     ② 不再有 `PixelCopy` 在 RenderThread 上同步等当前帧 GPU 完成的开销
-            //        （真机 trace 实测单次 3~16ms，任何动画都会被它顶掉一帧）。
-            //   ⚠ 只有导航胶囊传它，搜索键/水珠/迷你栏都不传 —— 多个面 record 会互相覆盖。
-            val bottomBarLuminanceLayer = rememberGraphicsLayer()
             // `SideEffect` 而不是在循环里读 CompositionLocal：采样循环活在协程里，
             // 拿不到 Composable 作用域；这里在每次成功组合后把最新层交过去。
+            // ⚠ `bottomBarLuminanceLayer` 本体声明在 backdrop 区（recede 录制节点闭包引用），
+            //   这里只负责把引用交给采样循环。
             SideEffect { toneState.luminanceLayer = bottomBarLuminanceLayer }
 
             // ★★ 2026-10-27（第三次修「竖转横底栏长变短」）：底栏的 split 判据改走
@@ -1376,9 +2061,26 @@ fun MeloXApp(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .meloXChromeRecedeLayer(recedeFraction),
+                    // ⛔ 2026-11-08：**没有**把「首页卡片展开的下沉进度」并进来（试过，已撤）。
+                    //   机理：`meloXChromeRecedeLayer` 的每一帧变化都会让 chrome 子树重绘，
+                    //   而底栏玻璃的背板录制节点（外层 Box 的 `layerBackdrop`）就在它外面 ——
+                    //   逐帧重录 = 每帧一次全屏离屏重绘 + 纹理上传（项目实测口径 18.25MB/帧，
+                    //   见上方「打开动画性能 B 方案」那段）。真机实测：并入后卡片展开的
+                    //   掉帧从「偶发 25ms」恶化到「p95 41ms、每段 10+ 帧超标」。
+                    //   代价只是左下 home 键会擦出沉下去的圆角页边 ~16px（1440 下），
+                    //   而底栏本来就是浮在内容之上的独立玻璃层 —— 这个取舍是划算的。
+                    .then(
+                        // 🔬 2026-12-08 R107：关掉下沉时不给 chrome 挂变换层 ——
+                        //   否则它每帧读进度、让整棵 chrome 子树重绘（底栏玻璃也在里面）。
+                        if (recedeDisabled) Modifier else Modifier.meloXChromeRecedeLayer(playerOpenProgressState),
+                    ),
             ) {
                 val chromeSplit = meloXUsesListDetail(constraints, MeloXSettingsRuntime.splitScreenEnabled)
+                // 🔴 2026-12-13：与 `chromeSplit` **同帧同源**的横屏真值（本次 measure 的约束）。
+                //   给 `MeloXBottomChrome` 判「横屏 + 关分屏」的连体模式用 —— 那里原来自己读
+                //   `LocalConfiguration`，转屏期间会与约束口径错帧 ⇒ 底栏玻璃消失（见参数 kdoc）。
+                val chromeLandscape = constraints.hasBoundedWidth && constraints.hasBoundedHeight &&
+                    constraints.maxWidth > constraints.maxHeight
                 // ⚠ 闸门也必须用**同一个** `chromeSplit`（不是 `listDetailMode`）：否则转屏那
                 //   几帧里底栏会被整体卸载再重挂，等于凭空闪一下。
                 val pageKeepsChrome = detailPaneState.pages.isNotEmpty() &&
@@ -1413,29 +2115,168 @@ fun MeloXApp(
                 //   ⚠ `isMeloXDarkTheme()` 也是读 `colorScheme.background.luminance()`，
                 //     所以 subtree 里的布尔判定同样会平滑地跟着翻。
                 BottomBarToneTheme(darkness = bottomBarTone) {
+                // port/glasmio：注入 Glasmio 的录制背板供 GlassSurface 采样。
+                // ★ 2026-11-11（两档材质真分引擎）：
+                //   Ios27 ⇒ Glasmio 引擎（`MeloXBottomChrome` 内部分流走 glasmio）；
+                //   Frosted（含旧存档 Liquid）⇒ 原 MeloX 引擎，靠这个局部覆盖强制毛玻璃，
+                //   **不改全局 `frostedGlassEnabled`**（那个只管其它玻璃面板）。
+                // 🔴 2026-12-10（回归 meilox 结构）：迷你栏回到 sheet 的 collapsedContent，
+                //   chrome 不再需要 `LocalPlayerSheet` / `LocalPlayerArtwork` / connection /
+                //   motion / hint 的额外 provide（sheet 内部自带同值 provide，meilox 亦然）。
+                //   这里只保留底栏材质引擎分流所需的原两项。
+                CompositionLocalProvider(
+                    LocalGlasmioBackdrop provides glasmioChromeBackdrop,
+                    LocalMeloXChromeFrosted provides
+                        (MeloXSettingsRuntime.bottomBarMaterial.material == MeloXBottomBarMaterial.Frosted),
+                ) {
                 // ★★ 2026-10-26（用户口径）：**底栏跟着背景页一起下沉 + 缩小，相对位置不变**。
                 //   外层 `BoxWithConstraints` 满屏 ⇒ `graphicsLayer` 绕**屏幕中心**缩放，
                 //   与背景页那层同一个中心（详见 `MeloXChromeRecede.kt`）。
+                // ★ tab 切换的统一入口：底部胶囊栏与横屏顶部 tab 栏**共用同一份语义**
+                //   （触感 + 先收键盘 + 当帧翻转主状态 + 清理副产品），
+                //   ⛔ 不允许两处各写一份，否则「横屏点 tab 没反应 / 键盘不收」这类分叉必然出现。
+                val onTabSelect: (AppTab) -> Unit = { tab ->
+                    // ★ tab 点击触感（2026-10-06）：原先是 `meloXSelectionHaptic`（SegmentTick，最轻），
+                    //   用户反馈太弱 → 先换 Confirm（中等）仍嫌弱 → 换 LongPress（最重可用类型），
+                    //   明确强感、与收起落定的落定拍同款力度。只在 tab 真正切换时响
+                    //   （维持展开态的重复点击不响、与 tabBarMinimized 变化的 LongPress 不叠加成双 buzz）。
+                    val switching = tab != selectedTab
+                    if (switching) tabHaptic(HapticFeedbackType.LongPress)
+                    if (switching) {
+                        // 🔴🔴 2026-11-13（用户复报：「点击搜索页 y 后，底栏首页点了没反应）：
+                        //   两害取其轻，最终顺序如下。
+                        //   ① `hide()` 必须**最先**：键盘弹着时点击坐标已被 IME 顶得错位，
+                        //      不先收起，切完后底栏重排、点仍旧无效；
+                        //   ② 主状态（selectedTab / minimized）紧跟 hide 同步翻转 ——
+                        //      不在 hide 后等任何协程/下一帧，页面与底栏**当帧**就动；
+                        //   ③ clearFocus / clearPages / recognitionVisible 是副产品清理，
+                        //      全部后置，绝不阻塞前两步的用户可见响应。
+                        chromeKeyboardController?.hide()
+                        tabBarMinimized = false
+                        selectedTab = tab
+                        // 切 tab 时输入态一律复位（离开搜索页后顶部 tab 栏必须能重新出现；
+                        // `SearchScreen` 卸载时也会补报 false，这里是双保险）。
+                        searchFieldActive = false
+                        if (tab != AppTab.Search) chromeRootView.clearFocus()
+                        detailPaneState.clearPages()
+                        recognitionVisible = false
+                    } else {
+                        // 重复点击同一 tab：维持展开态（原语义不变）。
+                        tabBarMinimized = false
+                    }
+                }
+                // 🔴🔴 2026-12-13（用户：「关闭分屏模式的底栏，样式参考 meilox」）：
+                //   meilox 横屏（`!isLandscape` 才画底部导航）⇒ tab 挪到**顶部**胶囊标签栏，
+                //   底部只剩 sheet 那条 64dp 迷你栏。
+                //   ⚠ 位置让状态栏（沉浸态忽略可见性，不会跳变）；宽度上限 560dp 居中。
+                if (chromeLandscape && !chromeSplit) {
+                    // 🔴 2026-12-14（用户：「底部 tab 再上移一点，且，在点击搜索框后，隐藏」
+                    //   —— 澄清后指**横屏顶部**这条 tab 胶囊）：
+                    //   ① 上移：顶部留白从 `MeloXNavBarBottomMargin`(8dp) 换成
+                    //      `MeloXTopTabBarTopGap`(2dp) —— 只动顶部，不连带底栏/迷你栏。
+                    //   ② 搜索**输入态**（点搜索框 ⇒ `searchFieldActive`）整条淡出：
+                    //      meilox 横屏搜索是独立全屏页，顶部不挂 tab 栏；留着会压住
+                    //      搜索页自己的输入框。用 AnimatedVisibility 淡出而非硬切，避免闪跳。
+                    //      ⛔ 判据不是 `selectedTab == Search`（2026-12-14 用户纠正：
+                    //      「进入搜索页不隐藏，一定是要点击搜索框才隐藏」）—— 进搜索页一级界面
+                    //      （大标题 + 推荐）时 tab 要留着；点框右侧 × 回一级后 tab 再淡回来。
+                    //   ③ 二级页（2026-12-14 用户：「进入歌单页和其他有返回按钮的界面，
+                    //      顶部 tab 也该隐藏」）：`detailPaneState.pages` 非空即「有返回键的
+                    //      子页」——歌单页 / 歌曲百科 / 设置详情 / 插件页全走这条通道
+                    //      （同一判据已被上面 `pageKeepsChrome` 用来决定底部 chrome 去留）。
+                    //      ⚠ 底部 chrome 在歌单页是**保留**的（迷你栏继续播），只有顶部 tab 收。
+                    //   ⚠ 卸载时必须清 `chromeOcclusion.searchRect`（与侧栏分支同口径）：
+                    //     残留矩形会让遮挡判定拿一个已经不存在的搜索键去比。
+                    //   ④ 页面内子页（歌单详情）：`MeloXNestedPageBus`（见其 KDoc）。
+                    //      歌单页是页面内组件，不进 `detailPaneState.pages`（日志实测 pages=0）。
+                    AnimatedVisibility(
+                        visible = !searchFieldActive &&
+                            detailPaneState.pages.isEmpty() &&
+                            !MeloXNestedPageBus.hasNestedPage,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .windowInsetsPadding(stableStatusBarsInsets())
+                            .padding(
+                                top = com.lladlam.melox.ui.glass.glasmio.MeloXTopTabBarTopGap,
+                                start = MeloXChromeHorizontalMargin,
+                                end = MeloXChromeHorizontalMargin,
+                            ),
+                    ) {
+                        DisposableEffect(Unit) {
+                            onDispose { chromeOcclusion.searchRect = null }
+                        }
+                        // 🔴🔴 2026-12-16（用户：「是你没有给分屏模式关的顶栏和迷你栏适配
+                        //   毛玻璃材质导致的」）：按底栏材质分流。
+                        //   这条顶部槽是 2026-12-13 按 meilox 横屏加的，当时**只有**液态档实现
+                        //   （`MeloXTopTabBar` 内部是库的 `GlasmioTabBar`，材质恒为折射液态）
+                        //   ⇒ 毛玻璃档下顶栏材质与底栏/迷你栏不是一套。现在：
+                        //     · Ios27  ⇒ 原 `MeloXTopTabBar`（逐像素不变）；
+                        //     · Frosted ⇒ `MeloXTopTabBarFrosted`（`meloXGlassSurface` 毛玻璃，
+                        //       尺寸/选中态/搜索键语义与液态版逐项对齐）。
+                        //   ⚠ 两个分支的 `searchRect` 上报必须一致，否则遮挡门控会拿旧矩形比。
+                        // 🔴 2026-12-16（用户：「我的意思是拖拽指示器滑动，跟液态玻璃模式
+                        //   那个差不多，只不过限定在 Android13 以下能用的设计」）：
+                        //   横滑切换（上一条试做）已撤 —— 手势交给 `MeloXTopTabBarFrosted`
+                        //   内部的**可拖拽指示器**处理（纯几何 + 触摸，不依赖 API 33+ 的
+                        //   lens/折射 ⇒ 低版本同样生效）。
+                        if (MeloXSettingsRuntime.bottomBarMaterial.material ==
+                            MeloXBottomBarMaterial.Ios27
+                        ) {
+                            MeloXTopTabBar(
+                                selectedTab = selectedTab,
+                                visibleRootTabs = visibleRootTabs,
+                                onSelect = onTabSelect,
+                                backdrop = glasmioChromeBackdrop,
+                                onSearchBoundsChanged = { chromeOcclusion.searchRect = it },
+                            )
+                        } else {
+                            MeloXTopTabBarFrosted(
+                                selectedTab = selectedTab,
+                                visibleRootTabs = visibleRootTabs,
+                                onSelect = onTabSelect,
+                                onSearchBoundsChanged = { chromeOcclusion.searchRect = it },
+                            )
+                        }
+                    }
+                }
                 MeloXBottomChrome(
                     selectedTab = selectedTab,
                     source = selectedSource,
-                    onSelect = { tab ->
-                        // ★ tab 点击触感（2026-10-06）：原先是 `meloXSelectionHaptic`（SegmentTick，最轻），
-                        //   用户反馈太弱 → 先换 Confirm（中等）仍嫌弱 → 换 LongPress（最重可用类型），
-                        //   明确强感、与收起落定的落定拍同款力度。只在 tab 真正切换时响
-                        //   （维持展开态的重复点击不响、与 tabBarMinimized 变化的 LongPress 不叠加成双 buzz）。
-                        if (tab != selectedTab) tabHaptic(HapticFeedbackType.LongPress)
-                        if (tab != selectedTab) {
-                            detailPaneState.clearPages()
-                            recognitionVisible = false
-                        }
-                        tabBarMinimized = false
-                        selectedTab = tab
-                    },
+                    onSelect = onTabSelect,
                     hasMedia = playbackState.hasMedia,
                     minimized = tabBarMinimized,
+                    // ★ 2026-11-22（任务2 丝滑度）：底栏 morph 改吃 [compactAnimationState]
+                    //   —— meilox 的 compactAnimation 目标弹簧（ζ=.8/response=.3/微过冲），
+                    //   替代裸的滚动增量值（直写无弹簧⇒卡顿）。tabBarCompactProgress 仅用于
+                    //   状态机内部（是否达端点、reverse 累积），不再直接驱动 morph。
+                    compactProgress = compactAnimationState,
+                    // 🔴🔴 2026-11-21（迷你栏落位曲线对标 meilox）：迷你栏落位专用进度 =
+                    //   chromeMotion 的 verticalProgress（两段弹簧：横向先缩 → 50ms 延迟 →
+                    //   纵向后缩）。底栏胶囊 morph 仍吃上一个参数 `compactProgress`（ζ=.8 /
+                    //   response=.3 单弹簧），迷你栏由此与底栏**脱钩** ⇒ meilox 手感。
+                    //   ⚠ 传的是 `State<Float>` 引用（`verticalProgress`），不在组合期求值；
+                    //   只有 chrome 层绘制期的读者会订阅它 ⇒ 不会给本层增加额外的逐帧重组。
+                    miniLiftProgress = miniChromeMotion.verticalProgress,
+                    // 🔴🔴 2026-11-21（迷你栏三通道对齐 meilox）：横向/高度切片与落位一样
+                    //   全部改吃 chromeMotion 三通道（horizontal 先缩、vertical 后缩 + lift），
+                    //   与迷你栏内容同拍。⚠ 都是 `State<Float>` 引用，不在组合期求值。
+                    miniHProgress = miniChromeMotion.horizontalProgress,
+                    miniVProgress = miniChromeMotion.verticalProgress,
+                    // ★★★ 2026-11-22（任务2 丝滑度最后一块：meilox 双时钟的"跟手提示"时钟）——
+                    //   MeloXGlasmioOfficialChrome 内部已有完整 hint 实现（L624-631：
+                    //   interior 时 response=.1 跟手、落定 response=.3 收回，映射成整体 5% 缩放），
+                    //   但 **scrollHintProgress 参数从未接线** ⇒ 一直 fallback 到 compactProgress
+                    //   （现在是弹簧目标值，interior 时几乎恒 0/1）⇒ 跟手反馈失效 = "卡顿发死"。
+                    // 🔴🔴🔴 2026-12-09（对齐 meilox、两栏同步）：此前这里传**裸**滚动值
+                    //   tabBarCompactProgressState（无弹簧），而迷你栏另套弹簧 ⇒ 两栏缩小不同步。
+                    //   改为传共享的 sharedScrollHint（已弹簧、同 tracking 三档），与迷你栏
+                    //   吃同一条曲线；上面 compactProgress 仍吃目标弹簧（脆落位），meilox 双时钟保留。
+                    scrollHintProgress = sharedScrollHint,
                     visibleRootTabs = visibleRootTabs,
                     split = chromeSplit,
+                    landscape = chromeLandscape,
                     // ⚠ 2026-10-19：这里**不再**用 `onGloballyPositioned` 把底栏矩形喂给采样器 ——
                     //   换源后采的是导航胶囊自己录下的背板图层，不需要知道窗口坐标
                     //   （原来那套「底栏上沿往上 8dp 的带子」就是为绕开 PixelCopy 抓到的
@@ -1445,68 +2286,83 @@ fun MeloXApp(
                         .then(if (chromeSplit) Modifier.fillMaxSize() else Modifier.fillMaxWidth()),
                     // ★ 2026-10-26（打开动画性能 B 方案）：见 `MeloXChromeOcclusion.kt`。
                     chromeOcclusion = chromeOcclusion,
+                    // 点收缩态圆球 ⇒ 展开胶囊，不改选中 tab（官方 onExpand 语义）。
+                    onExpand = { tabBarMinimized = false },
                     miniPlayer = { compactProgress ->
-                        playerTransition.AnimatedVisibility(
-                            // ⚠⚠ 2026-10-06 取证埋点：记录本 lambda 每帧收到的 `value`
-                            //   （= `SeekableTransitionState` 给 `Transition` 的哪一个状态）。
-                            //   「轻微下拉下沉」的候选机制之一就是它 —— 若回弹（target=打开）
-                            //   期间该值仍是"收起侧"，迷你栏就会被判为可见 ⇒ 它的外壳
-                            //   （共享元素 overlay，zIndex 100f，浮在播放页之上）会从
-                            //   full 一路收缩到 mini，而 `exit = None` 不淡出 ⇒ 看得见的"下沉"。
-                            //   `sample` 只在值变化时落一行，故不会刷爆文件。
-                            // ⚠⚠⚠ 2026-10-06 结论：这里的判定**必须继续用 lambda 的 `value`**，
-                            //   不能改成只读 `playerTransitionState.targetState`（试过 ⇒ 撤回）。
-                            //   原因：`AnimatedVisibility` 的 `currentlyVisible = visible(currentState)`。
-                            //   `SeekableTransitionState` 在拖拽/收起期间 `currentState` 仍是"打开侧"
-                            //   ⇒ 原写法让 `currentlyVisible = true` ⇒ **内容保持挂载**。
-                            //   若改成读 `targetState`，收起时两次求值都是 false ⇒ 被判定"当前不可见"
-                            //   ⇒ 收起过程中内容就被卸载（播放页提前消失）。
-                            //   `value` 仍照旧参与判定，并额外采样用于取证。
-                            visible = { value ->
-                                !value
-                            },
-                            enter = EnterTransition.None,
-                            exit = ExitTransition.None,
-                        ) {
-                            MeloXIOSMiniPlayer(
-                                state = playbackState,
-                                onExpand = openPlayer,
-                                compactProgress = compactProgress,
-                                vertical = chromeSplit && MeloXSettingsRuntime.splitMiniPlayerPosition.isSideRail,
-                                 dynamicGlassEnabled = true,
-                                 sharedTransitionScope = sharedScope,
-                                 animatedVisibilityScope = this,
-                                 applyPlayerArtworkScale = playerArtworkPageUsesScale,
-                                 // ⚠⚠ 2026-10-06：下沉回弹的方向判据，**必须**与 host 侧同源。
-                                 //   mini 侧原来硬编码 `{ true }` ⇒ 回弹/打开时也沉 87px
-                                 //   （「下沉抽搐一下再往上」「点击很难看」）。详见
-                                 //   `MeloXIOSMiniPlayer` 里 `sharedSinkBoundsTransform` 处的说明。
-                                 closingIntent = playerClosingIntent,
-                                miniPlayerHitRect = miniPlayerHitRect,
-                                // ★★ 2026-11-02：把**稳态那份背板**显式喂给迷你栏玻璃。
-                                //   转场期这一份会被渲进共享元素 overlay（独立 subcomposition，
-                                //   `LocalMeloXBackdrop` 退回外层的 pageBackdrop），而稳态节点
-                                //   采的是 `bottomChromeBackdrop` ⇒ 转场结束那一帧换源，
-                                //   底色从专辑橙一帧跳成主页深灰（用户：「闪一下」）。
-                                //   显式传同一个对象后，两个渲染位置逐帧采同一份内容 ⇒
-                                //   **换源事件在结构上不存在**，播放页一个像素都不用淡。
-                                //   ⚠ 仍保留遮挡门控：外壳把底栏整块盖住期间传 null ⇒
-                                //     材质走不透明回落，不白付整屏采样（收起方向该门控
-                                //     已被 MeloXChromeOcclusion 主动放行，恒为 false）。
-                                // ★★ 2026-11-02（第二次）：**恒定传同一个对象**，不再因遮挡变 null。
-                                //   原来 `occluded` 翻转会把采样源从 `bottomChromeBackdrop`
-                                //   换成 `meloXGlassBackdrop()`（或反之）⇒ 换源那一帧要重新采样、
-                                //   甚至重建材质节点，用户感受是「在动态背景和玻璃之间切换会顿一下」。
-                                //   现在玻璃可见性完全由 `miniSurfaceVisible`（p < 0.52）门控：
-                                //   p ≥ 0.52 时材质整块不挂，那时 `occluded` 早已为 true，本来也看不见
-                                //   ⇒ 这个额外的遮挡判定只会制造换源，不再有任何省电收益。
-                                glassBackdrop = bottomChromeBackdrop,
-                            )
-                        }
+                        // 🔴🔴🔴 2026-11-27 重构：原先这里是 `playerTransition.AnimatedVisibility`
+                        //   （visible={true} + Enter/Exit.None）纯空壳 —— 它挂的 `SeekableTransitionState`
+                        //   是已废弃的第二状态源。迷你栏已改为常驻（转场期由 sheet 的
+                        //   `miniChromeAlpha` 淡出），这里只需一个 Box（保留退场语义注释）。
+                        // 🔴🔴 2026-11-19（用户：「上拉时歌手和歌名应该是慢慢渐隐，不是直接消失；
+                            //   未完成往下回拉也要倒着显示」）：
+                            //   **整条 alpha=0 的硬门控已撤掉**。它让文字瞬间消失、返回时又要等 p→0
+                            //   才出现。现在的分工与 meilox 一致：
+                            //   · 迷你栏内容层由自己录进 `miniContentLayer`（转场期不在原位绘制）；
+                            //   · sheet 宿主在**玻璃之上**按 `1-easeOutCubic(p/0.8)` 回放 ⇒ 连续、
+                            //     可回拉反向；封面由 overlay 独占（迷你栏不画封面）。
+                            //   ⚠ 外层**不能**挂 alpha=0 的图形层：HWUI 对 alpha==0 会整棵跳过绘制，
+                            //     那样 `miniContentLayer.record` 就停更了（内容会冻结在首帧）。
+                            // 🔴🔴 2026-11-21（迷你栏收缩曲线对标 meilox）：三通道 motion **上提**到
+                            //   SharedTransitionLayout 层创建（见 L1090 后），chrome 层的迷你栏落位
+                            //   要吃它的 `verticalProgress` 两段弹簧。这里**复用同一份实例**：
+                            //   · `MeloXIOSMiniPlayer` 内三通道（内边距/控件/高度）继续用它；
+                            //   · chrome 层落位 `-miniLift` 也用它（同一根曲线，morph 期间手势
+                            //     打断、方向反转全部同源连续）——不再有"底栏弹簧 & 迷你栏弹簧"
+                            //     两套时钟打架。
+                            // 🔴🔴🔴 2026-12-10（迷你栏并入底栏 embed 槽 · 真根修第二步）：
+                            //   这个 `miniPlayer` lambda 原是**空壳 Box**（真实迷你栏在下方 sheet 的
+                            //   collapsedContent）。现在把真实 `MeiloxMiniPlayer` 搬进这里 —— 它经
+                            //   `MeloXGlasmioOfficialChrome` 的 embedMini 分支（`.align(BottomStart)`）
+                            //   与底栏 dock **同容器**布局，从根上消除「mini 与两圆不同容器 → 跨设备错位」。
+                            //   依赖三件套已就绪：① `LocalPlayerSheet`/`LocalMiniPlayerAppearance` 已提升到
+                            //     sheet+chrome 公共外层（本文件上方 provider）；② 所有闭包变量
+                            //     （backdrop/hitRect/openPlayer/miniChromeMotion/meiloxPlayerConnection）
+                            //     都声明在本 lambda 之前，可直接捕获；③ 转场录制链靠 `LocalPlayerSheet`
+                            //     在 embed 内继续 `recordPlayerContent`。
+                            //   ⚠ 本步只验材质：embed 落位语义（79↔8dp 抬升）与 sheet sink 不同，落位
+                            //     可能不对，**先不管**；sheet collapsedContent 那份已用 hideMiniBar 压掉，
+                            //     避免 embed/sheet 双份重叠干扰材质判读。
+                            // 🔴🔴 2026-12-10（回归 meilox 结构）：真实迷你栏**留在下方 sheet 的
+                            //   collapsedContent**（meilox `MainActivity.kt:2083` 注释亦写明
+                            //   "MiniPlayer is rendered by BottomSheetPlayer's collapsed content"）。
+                            //   本 lambda 只是 chrome 侧的占位空壳。之前把真实 MeiloxMiniPlayer 搬进
+                            //   chrome embed 是自研，破坏了 sheet 自身的玻璃 morph（上拉时玻璃不跟），
+                            //   已撤销。对齐改由 sheet 的 `collapsedDragOffset`（meilox 公式）负责。
+                            // 🔴🔴 2026-12-13（用户：「迷你栏的侧边没有补全」）：
+                            //   迷你栏位置选 **Left / Right**（`vertical == 0`，侧栏档）时，
+                            //   它不是横条而是**贴边的竖柱**（与导航侧栏同一套语义）。
+                            //   横条那一份在 sheet 的 collapsedContent 里只有横向形态 ⇒
+                            //   侧栏档一直被画成横跨半屏的横条、还压住导航竖柱底部。
+                            //   ⇒ 这里渲染竖排迷你栏：落位由 `MeloXPositionedChrome` 的
+                            //     rail 几何负责（约束成 72dp 宽、贴该侧边缘、垂直居中，
+                            //     同侧有导航竖柱时自动内缩一个 railWidth）。
+                            //   ⇒ 同时用 `hideMiniBar` 压掉 sheet 那份横条，避免两条并存。
+                            //   ⚠ 仅「导航也在侧栏」时启用：dock 档（nav 在顶/底）的 chrome
+                            //     是横向胶囊，没有承载竖柱的槽位，那里保持原有横条行为。
+                            val miniSideRailNow = MeloXSettingsRuntime.splitScreenEnabled &&
+                                windowSizePx.width > windowSizePx.height &&
+                                MeloXSettingsRuntime.splitNavigationPosition.isSideRail &&
+                                MeloXSettingsRuntime.splitMiniPlayerPosition.isSideRail
+                            if (miniSideRailNow && playbackState.hasMedia) {
+                                val meta = meiloxPlayerConnection.mediaMetadata.value
+                                MeloXSideMiniRail(
+                                    canOpen = !passPlayerInput,
+                                    artworkUrl = playbackState.artworkUrl,
+                                    title = meta?.title.orEmpty(),
+                                    artist = meta?.artists?.joinToString(" / ").orEmpty(),
+                                    isPlaying = meiloxPlayerConnection.isPlaying.value,
+                                    onClick = openPlayer,
+                                    onTogglePlay = { meiloxPlayerConnection.togglePlayPause() },
+                                    onNext = { meiloxPlayerConnection.seekToNext() },
+                                )
+                            } else {
+                                Box(Modifier) { }
+                            }
                     },
                 )
-                }
-                }
+                } // glasmio LocalGlasmioBackdrop
+                } // BottomBarToneTheme
+                } // LocalMeloXBackdrop
             }
 
             // 「听歌识曲」就地弹层：与私信同一层，但不切 tab —— 关闭即退回打开它的页面。
@@ -1532,153 +2388,668 @@ fun MeloXApp(
                 }
             }
 
-            playerTransition.AnimatedVisibility(
-                // ⚠⚠ 2026-10-06 取证埋点：与 mini 侧同一目的的对照采样（见那里说明）。
-                //   ⚠ 判定仍用 `value`（理由见 mini 侧：改读 targetState 会让内容在收起中提前卸载）。
-                visible = { value ->
-                    value
-                },
-                enter = EnterTransition.None,
-                exit = ExitTransition.None,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(20f),
-            ) {
-                val fullPlayerAnimatedVisibilityScope = this
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
-                        ),
+            // ✅✅✅ 2026-11-25 22:5x —— **meilox BottomSheet 三槽正式接线**（第二次，这次具备前置条件）。
+            //
+            //   21:15 曾整体回退，原因是缺 `PlayerTransitionGlass` + `PlayerSheetGlassMorphRenderer`
+            //   这一整层「录制画面重放」，导致：迷你栏玻璃被 48dp 盒子裁掉 / 松手瞬关 / 拖动黑屏。
+            //
+            //   22:25 已把 glasmio 升级到 v0.1.4 并重打 4 个本地 AAR（`melox-glasmio-upgrade-v014`），
+            //   22:45 已把两个渲染器移植进 `ui/player/sheet/`（two-rate 光学阶段降级为 null）。
+            //   现在 meilox 的自洽闭环完整了：
+            //     `recordPlayerContent(fullContent, warmWhileHidden=true)` 先把画面录进 layers，
+            //     content 的 alpha 归零后由 `PlayerTransitionGlass` 在 sheet 的 Canvas 里重放 ⇒
+            //     收起过程始终有画面，不再瞬关/黑屏。
+            // 🔴🔴🔴 2026-11-27（用户：「迷你栏封面到播放页封面一镜到底，必须按 meilox 方法」）
+            //
+            //   **必须在这里（sheet 三槽之外）统一 provide**，这与 meilox `Player.kt:253-264` 一致：
+            //     CompositionLocalProvider(
+            //         LocalPlayerSheet provides sheetLayers,
+            //         LocalPlayerArtwork provides artwork,      ← 三端共用同一个 painter
+            //         …
+            //     ) { Box(fillMaxSize){ 播放页; PlayerSheetArtworkOverlay(sheetLayers) } }
+            //
+            //   ⚠⚠ 此前 `LocalPlayerArtwork` 只 provide 在 `collapsedContent` lambda **内部**，
+            //   于是只有迷你栏自己读得到；`content`（播放页封面）与 `PlayerSheetArtworkOverlay`
+            //   读到的都是 null ⇒ overlay 第一行 `if (painter == null) return` 直接退出，
+            //   一镜到底**在任何配置下都不可能生效**。这是本次修复的关键前置。
+            //
+            //   pinned 口径：三端（迷你栏 / 播放页 / overlay）必须拿到**同一份**
+            //   `Pair<url, Painter>`，否则 `sharesArtwork` 的 `artworkSourceAvailable`
+            //   与 overlay 的实际绘制会分叉。
+            com.lladlam.melox.ui.player.meilox.ProvideMeiloxArtwork(playbackState.artworkUrl, playerSheetLayers) {
+                // meilox `Player.kt:265` 同构：Box 包住「sheet + overlay」，两者是兄弟。
+                androidx.compose.foundation.layout.Box(
+                    (if (passPlayerInput) closingInput.outer else Modifier)
+                        .fillMaxSize().zIndex(if (fullPlayerVisible) 20f else 0f),
                 ) {
-                    MeloXIOSNowPlayingSharedHost(
-                        state = playbackState,
-                        onDismiss = closePlayer,
-                        // ★ 转场可打断（2026-10-15）：关闭动画进行中，在播放面上点按一次
-                        //   = 抢回播放页。与点迷你栏**同一条链路**（`openPlayer`）
-                        //   ⇒ 动画从当前 fraction 连续回 1f，不跳变。
-                        onReopen = openPlayer,
-                        miniPlayerHitRect = miniPlayerHitRect,
-                        onNavigateSearch = { query, kind ->
-                            detailPaneState.clearPages()
-
-                            if (selectedSource == MusicSource.Netease) {
-                                MeloXSearchLaunchBus.post(query, kind)
+                // 🔴🔴 2026-12-12（用户：「选左，放在左半屏；选右，放在右半屏。底栏也这样修复」）：
+                //   横屏分屏时**可见的迷你栏其实是 sheet 的 collapsedContent 画的那一份**
+                //   （底栏 chrome 的 miniPlayer lambda 只是空壳，见下方 `Box(Modifier) { }`）。
+                //   它的宿主 Box 原来只有 height + TopCenter ⇒ 宽度被内容 fillMaxWidth
+                //   撑成整屏 ⇒ 底栏怎么收窄都带不动它（用户报「还是横跨一整条」）。
+                //   ⇒ 按「迷你栏位置设置」把它约束成**半个屏幕宽**并贴对应半屏：
+                //     选左 = 左半屏（右侧留半屏宽）、选右 = 右半屏（左侧留半屏宽）。
+                //   竖屏（非分屏）与侧栏档保持两边 0 ⇒ 逐像素不变。
+                val splitDockMiniWidth: androidx.compose.ui.unit.Dp
+                val splitDockMiniSideStart: androidx.compose.ui.unit.Dp
+                val splitDockMiniSideEnd: androidx.compose.ui.unit.Dp
+                // ⚠ 判据必须用**容器真实尺寸**（与底栏 `chromeSplit` 同源），不能用
+                //   `listDetailMode`（Configuration 口径）：转屏时 Configuration 可能晚 1~2 帧
+                //   才回填，那一帧会漏判 ⇒ 迷你栏仍是整屏宽居中（实测截图复现）。
+                // 🔴🔴 2026-12-13（用户：「补全侧边的实现」）：把判据拆成两层 ——
+                //   `splitChromeNow` = 只要横屏分屏就成立（**含侧栏档**），
+                //   `splitDockNow`  = 仅 dock 档（nav 不在侧边）。
+                //   侧栏档此前落在 `else` 分支（两边 padding 恒 0）⇒ 迷你栏横跨整屏、
+                //   压在 72dp 侧栏胶囊上（真机截图实证）。半屏收窄对两种档位同义：
+                //   选左 = 左半屏、选右 = 右半屏。
+                // 🔴🔴 2026-12-13（用户：「关闭分屏模式的底栏，样式参考 meilox」）：
+                //   **横屏 + 关闭分屏**（meilox 的横屏形态）：
+                //     · 底部没有 tab 导航胶囊（tab 挪到顶部 `GlasmioTabBar`）
+                //     · 迷你栏 = meilox `LandscapeMiniPlayer`（64dp 高、≤720dp、居中贴底）
+                //   ⚠ 判据与 `splitChromeNow` 同源（窗口真实尺寸 + 同一个设置开关），
+                //     转屏那一帧不会出现「分屏真值 + 非分屏真值」矛盾组合。
+                val landscapeUnifiedNow = !MeloXSettingsRuntime.splitScreenEnabled &&
+                    windowSizePx.width > windowSizePx.height
+                val splitChromeNow = MeloXSettingsRuntime.splitScreenEnabled &&
+                    windowSizePx.width > windowSizePx.height
+                val splitSideRailNow = splitChromeNow &&
+                    MeloXSettingsRuntime.splitNavigationPosition.isSideRail
+                val splitDockNow = splitChromeNow &&
+                    !MeloXSettingsRuntime.splitNavigationPosition.isSideRail
+                if (splitChromeNow) {
+                    splitDockMiniWidth = if (windowSizePx.width > 0) {
+                        with(density) { (windowSizePx.width / 2).toDp() }
+                    } else {
+                        windowConfiguration.screenWidthDp.dp / 2
+                    }
+                    // 贴左 = 右侧留半个屏宽；贴右 = 左侧留半个屏宽。
+                    // ⚠ 用 padding（改约束）而不是给宿主加 width —— 后者实测玻璃不画。
+                    if (MeloXSettingsRuntime.splitMiniPlayerPosition.right) {
+                        splitDockMiniSideStart = splitDockMiniWidth
+                        splitDockMiniSideEnd = 0.dp
+                    } else {
+                        splitDockMiniSideStart = 0.dp
+                        splitDockMiniSideEnd = splitDockMiniWidth
+                    }
+                } else {
+                    splitDockMiniWidth = androidx.compose.ui.unit.Dp.Unspecified
+                    splitDockMiniSideStart = 0.dp
+                    splitDockMiniSideEnd = 0.dp
+                }
+                // 🔴 2026-12-13（用户：「关闭分屏模式的底栏，样式参考 meilox」）：
+                //   横屏关分屏的迷你栏 = meilox `LandscapeMiniPlayer`：**限宽 720dp 居中**。
+                //   实现必须走 padding（左右各留 (屏宽/2 − 360dp)）：给宿主加 width 会改变
+                //   测量上下文 ⇒ `GlassSurface` 的玻璃采样整块跳过（本项目头号玻璃陷阱）。
+                val landscapeBarSidePad: androidx.compose.ui.unit.Dp = if (landscapeUnifiedNow) {
+                    val screenHalf = if (windowSizePx.width > 0) {
+                        with(density) { (windowSizePx.width / 2).toDp() }
+                    } else {
+                        windowConfiguration.screenWidthDp.dp / 2
+                    }
+                    (screenHalf -
+                        com.lladlam.melox.ui.player.meilox.MeloXLandscapeMiniBarMaxWidth / 2)
+                        .coerceAtLeast(0.dp)
+                } else {
+                    0.dp
+                }
+                // 🔴 2026-12-12（用户：「当一左一右时，迷你栏要跟底栏对齐」）：
+                //   横屏 dock 档 + 导航与迷你栏**不同边** ⇒ 两者各占半屏、并排落在屏幕底部，
+                //   此时迷你栏必须与底栏**同一条底线**（见 `collapsedDragOffset` 的满额下沉）。
+                //   同边（coupled）仍保持「叠在底栏上方」的旧行为，逐像素不变。
+                // 🔴🔴 2026-12-13（用户：「当在同一侧，但一个在上，一个在下时，不要触发收缩」）：
+                //   ⛔ 判据必须**按左右边（right）**区分，不能再用 `!=`（位置全等）。
+                //   位置全等会把「同一侧但一个在上一个在下」（如 nav=BottomLeft + mini=TopLeft）
+                //   误判成"不同边"，触发满额下沉 ⇒ 迷你栏被硬拉到底部与底栏对齐（= 收缩 bug）。
+                //   「一左一右对齐」只适用于**左右分列**（right 不同），故用 `right !=`。
+                val splitDockMiniOpposite = splitDockNow &&
+                    MeloXSettingsRuntime.splitNavigationPosition.vertical == 1 &&
+                    MeloXSettingsRuntime.splitNavigationPosition.right !=
+                    MeloXSettingsRuntime.splitMiniPlayerPosition.right
+                // 🔴🔴 2026-12-13（用户：「当在同一侧，但一个在上，一个在下时，不要触发收缩」）：
+                //   同一侧（right 相同）但一个在上一个在下（vertical 不同）：迷你栏与底栏
+                //   **物理分离**（一个贴顶、一个贴底），底栏收缩不该拖迷你栏下沉 ⇒
+                //   让 `collapsedDragOffset` 完全不触发收缩下沉（sinkFraction = 0f）。
+                val splitDockMiniSameSideSplit = splitDockNow &&
+                    MeloXSettingsRuntime.splitNavigationPosition.right ==
+                    MeloXSettingsRuntime.splitMiniPlayerPosition.right &&
+                    MeloXSettingsRuntime.splitNavigationPosition.vertical !=
+                    MeloXSettingsRuntime.splitMiniPlayerPosition.vertical
+                // 🔴🔴 2026-12-13（用户：「迷你栏的侧边没有补全」）：
+                //   迷你栏与导航**都在侧栏档**（Left / Right）⇒ 迷你栏由 chrome 层的
+                //   竖排迷你栏（`MeloXSideMiniRail`）独占渲染，sheet 里这份横条必须压掉，
+                //   否则同一屏出现两条迷你栏。判据与 `miniPlayer` lambda 里那个
+                //   `miniSideRailNow` 完全同源（窗口真实尺寸 + 两个位置设置）。
+                val miniSideRailNow = splitChromeNow &&
+                    MeloXSettingsRuntime.splitNavigationPosition.isSideRail &&
+                    MeloXSettingsRuntime.splitMiniPlayerPosition.isSideRail
+                // A separate hit target behind the player, above the whole outgoing page.
+                // Not clipped, scaled or translated with the moving glass. Also catches
+                // gaps between controls after the animation has handed off to live views.
+                if (passPlayerInput) {
+                    Box(Modifier.fillMaxSize().zIndex(22f).then(closingInput.shield))
+                } else if (fullPlayerVisible) {
+                    Box(Modifier.fillMaxSize().zIndex(19f).pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                event.changes.forEach { it.consume() }
                             }
-                            selectedTab = AppTab.Search
-                            closePlayer()
-                        },
-                        onOpenPlaybackSettings = {
-                            selectedTab = AppTab.Settings
-                            closePlayer()
-                            MeloXSettingsDetailActivity.launch(hostContext, "Playback", selectedSource)
-                        },
-                        onLocalMetadataChanged = { playbackState.refreshCurrentLocalMetadata() },
-                        onSeekCollapse = { fraction ->
-                            // ⚠⚠⚠ 2026-10-06（用户诊断 + 真机探针实证）：这里**不能**写 `true`。
-                            //   下沉（`meloXPlayerSinkFraction`）的语义是「**落定到迷你栏**的那一记
-                            //   落地回弹」——它属于「完全收起」这个动作的收尾。而拖拽 / seek 阶段
-                            //   **尚不知道**本次会不会走到完全收起：要等松手时
-                            //   `settleFromCurrent` 的 `shouldCollapse`（距离 ≥42% 或速度 ≥1200）
-                            //   才定得下来。
-                            //   原实现同步写 `true` ⇒ 手指一旦拖过 f=0.62 就提前把下沉施加出来，
-                            //   而松手**回弹**时 `onSettleCollapse(false)` 立刻把它撤掉 ⇒
-                            //   播放器先被压下去 22dp 又被瞬间提回 ⇒ 用户报障
-                            //   「下拉一点松手后，播放器会下沉抽搐一下再往上」、
-                            //   「半程取消还会下沉（因为完全收起就有下沉）」。
-                            //   ⇒ 拖拽阶段一律**不沉**（`false`）。只有两条**确定收起**的路径置 `true`：
-                            //     · `closePlayer()` —— 点击关闭 / 系统返回（f 从 0 完整跑到 1，下沉相位完整）
-                            //     · `onSettleCollapse(true)` —— 手势松手判定为收起
-                            //   ⚠ 副作用（已知并接受）：若手指已拖过 f=0.62 才松手收起，那一趟的下沉
-                            //     会从 `f_start` 处接上（不是从 0 渐入），幅度偏小但**方向与手指一致**
-                            //     （本来就在往下落），实测不违和。
-                            playerClosingIntent = false
-                            // ⚠ 拖拽中必须写 false：既表达"此刻朝关闭"（内容层目标 0f），
-                            //   又借这次目标变化让该动画保持活跃 ⇒ 才会被 seek 驱动 ⇒ 跟手。
-                            playerTransitionTargetOpen = false
-                            playerTransitionJob?.cancelAndJoin()
-                            playerTransitionJob = null
-                            // ★ 转场可打断：拖拽开始 ⇒ 撤销上一条待发的落定「咚」。
-                            playerSettleThumpJob?.cancel()
-                            playerSettleThumpJob = null
-                            playerTransitionState.seekTo(
-                                fraction = fraction.coerceIn(0f, 0.999f),
-                                targetState = false,
+                        }
+                    })
+                }
+                com.lladlam.melox.ui.player.sheet.MeloxBottomSheetPlayer(
+                    state = playerSheetState,
+                    layers = playerSheetLayers,
+                    modifier = Modifier.fillMaxSize().zIndex(20f),
+                    // 🔴 2026-12-09（用户：「引导界面点登录网易云后，登录界面会出现迷你栏」）：
+                    //   迷你栏走 sheet 的 collapsedContent（独立于底栏 chrome 闸门），显示判据
+                    //   `hasMedia && !isDismissed`。引导流程 finishOnboarding() 把 onboardingPage
+                    //   置 -1 并立即 launchNeteaseLogin() ⇒ 主 UI 开始渲染，而 hasMedia 被 Service
+                    //   的 restorePersistedQueue（冷启动恢复上次队列）填成 true ⇒ 迷你栏在登录页
+                    //   露出来，底栏却因登录页不在 pageKeepsChrome 白名单而不出现。
+                    //   ⇒ 登录详情页打开 OR 引导页期间压掉迷你栏本体，与底栏行为对齐。
+                    //   ⚠ 只压迷你栏本体（collapsedContent），不碰展开态播放页 / 底栏 chrome。
+                    // 🔴 2026-12-10（材质验证期 · 临时）：迷你栏已搬进底栏 embed 槽，这里**临时强制
+                    //   true** 压掉 sheet collapsedContent 那份，让 embed mini 独占显示、排除双份重叠
+                    //   干扰材质判读。验证 embed 玻璃材质 OK 后，按「转场如何接线」的决定回填本判据。
+                    //   ⚠ 副作用：sheet mini 不组合 ⇒ miniContent 转场录制源暂空 ⇒ 打开播放页转场
+                    //     会黑屏/丢画面 —— 这是本步**已知且接受**的代价，专测 embed 静态材质。
+                    hideMiniBar = onboardingPage >= 0 || (miniSideRailNow && playbackState.hasMedia) || detailPaneState.pages.any { page ->
+                        page.intent.component?.className ==
+                            "com.lladlam.melox.ui.account.MeloXNeteaseLoginActivity"
+                    },
+                    // 🔴 2026-12-12：横屏 dock 档迷你栏占半屏 + 按设置贴左/贴右 —— 通过
+                    //   collapsedContent 里迷你栏自身的 padding 实现（见 `splitDockMiniSide*`）。
+                    // 🔴🔴 2026-11-26 01:2x（稳态与转场兼得的最终方案）：
+                    //   盒子高度 = 迷你栏 48dp + 上下各 31dp 余量（110dp）。
+                    //   为什么不是 meilox 的 48dp：meilox 的收起槽只放**纯内容**（玻璃由
+                    //   `PlayerTransitionGlass` 统一提供）；而 melox 的 `MeiloxMiniPlayer` **自带
+                    //   `GlassSurface`**，它的高光/外扩阴影需要额外空间，48dp 盒子会把它裁掉
+                    //   ⇒ 之前迷你栏「发白/发平/控件变淡」正是这个原因。
+                    //   放大后：迷你栏自带玻璃可完整绘制 ⇒ 材质与底栏同源（同一个 GlassSurface
+                    //   + 同一个 backdrop）✓；`miniContent` 也有内容可录 ⇒ 转场不丢画面 ✓。
+                    //   ⚠ `collapsedDragOffset` 实测微调：-(110-48) 时内容底边仍低 14dp（压住底栏），
+                    collapsedDragHeight = com.lladlam.melox.ui.player.MeloXMiniPlayerHeight,
+                    // 🔴🔴 2026-11-26 14:0x（**实拍 meilox 之后**才定下的机制）
+                    //   前面的两版都错，如实记录：
+                    //     · 第一版：`tabBarCompactProgressState × 63dp` —— 用了**跟手**进度
+                    //       ⇒ 用户一眼看出「机制不对，迷你栏不是页面跟手下移」；
+                    //     · 第二版：整个撤成 `0.dp` —— 也错，meilox 收缩态**确实下沉**
+                    //       （录屏 `com.neoruaa.meilox` 逐帧可见：迷你栏与底栏左右两个圆钮
+                    //        落在**同一条水平线**上，三者拼成一条收缩态底栏）。
+                    //   ⇒ 正确做法：**下沉要做，但驱动必须是弹簧**，不是滚动跟手量。
+                    //     `miniChromeMotion.verticalProgress` 正是那根弹簧 ——
+                    //     它由 `compact = tabBarMinimized`（布尔端点）经
+                    //     `MiniPlayerChromeChannel.animateTo(spring)` 驱动，与底栏 morph
+                    //     的 `compactAnimationState` 同参数（ζ=0.8, 2π/0.3），所以两栏同步落位。
+                    //   ⚠ 用 `.value` 而不是 `by`：这个 lambda 只在布局期求值，零重组。
+                    collapsedDragOffset = {
+                        // ★★★ 2026-11-26 15:3x（最终定案）
+                        //   ⛔ 禁止跟手（`tabBarCompactProgressState`）—— 用户两次明令。
+                        //   ✅ 用 `miniChromeMotion.verticalProgress`：meilox 同一根弹簧通道，
+                        //      与迷你栏宽度（horizontalProgress）、内容（contentProgress）同源。
+                        //   下沉量标定（真机实测，历史）：
+                        //     · 63dp（meilox `MiniPlayerInlineVerticalTravel`）→ 中心比圆钮**高** ~17dp
+                        //     · 80dp → 中心比圆钮**低** ~5dp（用户反馈「偏下了」）
+                        //     ⇒ 原取 **71dp**（63 + 8），目标两者中心对齐。
+                        //   🔴 2026-11-28（底栏 morph 改「垂直中心固定」）：
+                        //     底栏/迷你栏收缩态整体上移 8dp（chrome 根容器补偿），录制源必须
+                        //     同源上移才不脱节 ⇒ 71 − 8 = **63dp**。此处 offset 正值是往下推，
+                        //     上移即减小，故取 63 而非 79。
+                        //   🔴 2026-12-10（用户：「加固迷你栏收缩态与两圆对齐，别换机就破」）：
+                        //     ⛔ 不再写死 `* 63f`，改用公式化的 [MiniPlayerInlineVerticalTravel]
+                        //     （`MeiloxMiniPlayerDims.kt`：`62/2 + 8 + 44 − 48/2` = 63dp，全部项引用
+                        //     `MeloXNavExpandedHeight`/`MeloXNavBarBottomMargin`/圆钮直径真源）。
+                        //     代入库值与 63dp **完全相等**，但改圆钮/展开高时下沉量
+                        //     **自动联动重算**，垂直中心对齐换机不破。slot 期望 Dp ⇒ 直接
+                        //     `travel * progress`（Dp × Float，此顺序无重载歧义）。
+                        val sinkTravel = MiniPlayerInlineVerticalTravel
+                        // 🔴🔴 2026-12-12（用户：「当一左一右时，迷你栏要跟底栏对齐」）：
+                        //   底栏与迷你栏**各占半屏**时（横屏 dock 档 + 两者不同边），迷你栏不再
+                        //   叠在底栏上方 ⇒ 它的「抬高 63dp 悬空」就变成了孤零零飘在半空、
+                        //   与另一侧的底栏**不在同一条底线上**。
+                        //   ⇒ 直接吃到满额下沉量 [sinkTravel]（= 收缩态与两圆对齐的同一标定值，
+                        //     真机验证过「63dp 严格对齐」），让迷你栏落到与底栏**同一条底线**。
+                        //   ⚠ 用 max 语义而不是相加：收缩态本身已吃 `verticalProgress → 1`，
+                        //     再叠加会双重下沉、把迷你栏压进系统手势条。
+                        val sinkFraction = when {
+                            // 🔴 2026-12-13（用户：「关闭分屏模式的底栏，样式参考 meilox」）：
+                            //   横屏关分屏 ⇒ 底部**没有 tab 导航胶囊**（tab 在顶部），
+                            //   收起态锚点已按 meilox 贴底重算（见 `sheetBottomReservation`
+                            //   的 `sheetLandscapeNoSplit` 分支）⇒ 这里**不再额外下沉**
+                            //   （sink=0），否则会把 64dp 胶囊压出屏幕下沿。
+                            landscapeUnifiedNow -> 0f
+                            // 🔴🔴 2026-12-13（用户：「补全侧边的实现」）：
+                            //   侧栏档（nav 在左/右边缘）⇒ 底栏是一条**竖柱**，迷你栏不可能
+                            //   叠在它上方 ⇒ 水平迷你栏一律落到底部贴底（与 dock 档的
+                            //   "底栏不在它正下方"同一口径）。迷你栏自身选顶部档（Top*）
+                            //   时由下面的 `miniTopAnchor` 负责，这里不下沉。
+                            splitSideRailNow &&
+                                MeloXSettingsRuntime.splitMiniPlayerPosition.vertical != -1 -> 1f
+                            // 🔴🔴 2026-12-13（用户：「当在同一侧，但一个在上，一个在下时，
+                            //   不要触发收缩」+「下面那个栏过渡抬高，你要优化」
+                            //   +「其他模式还会出现，如选择右上」）：
+                            //   **迷你栏在底部档（vertical==1）且底栏不在它正下方**
+                            //   （nav != mini）⇒ 迷你栏就该落到底部贴底。
+                            //   ⛔ 不能停在「展开态叠放底栏」的悬空位（比贴底高 63dp，
+                            //   用户看到的就是"下面那个栏被抬高/悬空在屏幕中间"）。
+                            //   本判据一次性覆盖所有"底栏不在迷你栏下方"的组合：
+                            //     · 一左一右（BottomLeft + BottomRight）
+                            //     · 同侧一上一下（TopLeft + BottomLeft）
+                            //     · 对角（TopRight + BottomLeft / BottomRight + TopLeft …）
+                            //   ⇒ 恒定满额下沉，且**不随收缩弹簧变化**（不走 verticalProgress）
+                            //     ⇒ 收缩态也不触发下沉动画，迷你栏稳定贴底。
+                            splitDockNow &&
+                                MeloXSettingsRuntime.splitMiniPlayerPosition.vertical == 1 &&
+                                MeloXSettingsRuntime.splitNavigationPosition !=
+                                MeloXSettingsRuntime.splitMiniPlayerPosition -> 1f
+                            // 同边叠放（coupled，nav==mini）：吃收缩弹簧，逐像素保持旧行为。
+                            else -> miniChromeMotion.verticalProgress.value.coerceIn(0f, 1f)
+                        }
+                        // 一左一右时再补 [SplitBottomDockMiniAlignExtra]：满额下沉 63dp 只对齐
+                        // 「收缩态两圆」，而底栏胶囊（48dp）玻璃底边还要低 11dp（真机实测）。
+                        // 🔴🔴 2026-12-13（用户：「其他模式还会出现，如选择右上」）：
+                        //   顶部档（mini=TopLeft/TopRight）迷你栏应**贴顶**，而 sheet 的
+                        //   collapsedContent 宿主是按底部模型算 y 的。sheet 内部 offset y =
+                        //     (expandedBound - collapsedBound) + collapsedDragOffset
+                        //   ⇒ 要把它锚到顶部（y = sheetTopReservation），
+                        //     collapsedDragOffset = sheetTopReservation − (expandedBound − collapsedBound)。
+                        //   ⚠ expandedBound = sheetScreenHeight，collapsedBound =
+                        //     MeloXMiniPlayerHeight + sheetBottomReservation（与下方 state 创建同源）。
+                        val miniTopAnchor = splitChromeNow &&
+                            MeloXSettingsRuntime.splitMiniPlayerPosition.vertical == -1 &&
+                            (MeloXSettingsRuntime.splitNavigationPosition !=
+                                MeloXSettingsRuntime.splitMiniPlayerPosition || splitSideRailNow)
+                        if (miniTopAnchor) {
+                            sheetTopReservation - (
+                                sheetScreenHeight - (
+                                    com.lladlam.melox.ui.player.MeloXMiniPlayerHeight +
+                                        sheetBottomReservation
+                                    )
+                                )
+                        } else {
+                            // 🔴🔴 2026-12-13（用户：「间距没算好，下面那个栏沉底了」）：
+                            //   ⛔ 不要再在这里补「底栏占位」或任何 dp 常量 —— 实测
+                            //   `collapsedDragOffset` 在这条路径上不是连续量（40dp→底距 39dp、
+                            //   45dp→底距 4dp，中间跳变 = 锚点吸附）。
+                            //   ✅ 贴底改由 `sheetBottomReservation` 的横屏分支直接标定
+                            //   （见 `sheetLandscapeNoSplit`），此处保持 0。
+                            sinkTravel * sinkFraction +
+                                if (splitDockMiniOpposite) SplitBottomDockMiniAlignExtra else 0.dp
+                        }
+                    },
+                    // 转场玻璃采样的底图（melox 的 chrome backdrop）。
+                    transitionBackdrop = glasmioChromeBackdrop,
+                    onDismiss = closePlayer,
+                    // 全屏态左右滑切歌（meilox `onHorizontalSwipe` 语义；收起态不接管）。
+                    // ⚠ 判据用上面的 `sheetCollapsedForSwipe`（derived），⛔ 不要改回裸读
+                    //   `playerSheetState.isCollapsed` —— 那会让本 scope 逐帧重组。
+                    onHorizontalSwipe = if (sheetCollapsedForSwipe) null else stableHorizontalSwipe,
+                    // 🔴🔴🔴 2026-11-27（**交接特性**：标题要的"明显看到交接到播放页背景"）
+                    //   meilox 把播放页背景放在 `backgroundContent`（画在转场玻璃之上、content 之下），
+                    //   其 alpha = `playerBackgroundAlpha(sheet.motionProgress)` = easeInCubic(p/0.99)
+                    //   （`FluidBackground.kt:78` + `PlayerSheetMotion.kt:45`）
+                    //   ⇒ **从 p=0 就开始淡入**，把转场玻璃逐帧交接给播放页背景。
+                    //   我们原来这里的 `backgroundContent = { }` 是空的，背景挤在 content 内，
+                    //   只能跟 `playerContentAlpha`（p≥0.3 起）⇒ 转场前半段只有灰玻璃罩首页。
+                    //   ⚠ 背景层已**整块**搬到 `MeloXPlayerBackgroundLayer`（含黑兜底/layerBackdrop），
+                    //     不能只搬视觉分支，否则 layerBackdrop 录到黑底、迷你栏玻璃变黑。
+                    backgroundContent = {
+                        val auditCtx = androidx.compose.ui.platform.LocalContext.current
+                        val layers = com.lladlam.melox.ui.player.sheet.LocalPlayerSheet.current
+                        if (layers != null) {
+                            androidx.compose.foundation.layout.Box(
+                                androidx.compose.ui.Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        // 绘制期读，零重组（meilox `FluidBackground.kt:78` 同款）。
+                                        alpha = com.lladlam.melox.ui.player.sheet.playerBackgroundAlpha(
+                                            layers.motionProgress.coerceIn(0f, 1f),
+                                        )
+                                        // ★★★ 2026-12-03 13:2x **对齐 meilox（默认开启）**：
+                                        //   meilox `FluidBackground.kt:78` / `:284` 两处背景层用的就是
+                                        //   `compositingStrategy = ModulateAlpha` + `alpha = playerBackgroundAlpha(p)`，
+                                        //   注释原话：「Presentation fades outside the recording so glass
+                                        //   samples the full mesh.」
+                                        //   我们原来只写 alpha（走离屏 saveLayer）⇒ 本层的父显示列表会被
+                                        //   玻璃背板按 7 块 tile 各画一遍 ⇒ 每帧 7 条
+                                        //   `alpha caused saveLayer 1080x2340`（一次转场 ~50 张全屏离屏纹理，
+                                        //   实测逐帧 atrace + 本层自报确认）。meilox 转场同类离屏层是 0 张。
+                                        //   ⇒ 改成 meilox 的写法，既去掉那 7 张/帧，也与它的观感逐帧对齐
+                                        //     （半开态两边都能看到首页内容透出，见 tmp/mlx_half.png vs hs_mod1.png）。
+                                            compositingStrategy =
+                                                androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                                    },
+                            ) {
+                                com.lladlam.melox.ui.player.MeloXPlayerBackgroundLayer(
+                                    state = playbackState,
+                                    page = com.lladlam.melox.ui.player.MeloXNowPlayingPage.Artwork,
+                                    progress = { layers.motionProgress },
+                                    backdrop = playerControlBackdrop,
+                                )
+                            }
+                        }
+                    },
+                    // 🔴🔴🔴 2026-11-26 02:2x（对齐 meilox 的最终方案）：
+                    //   meilox `MainActivity.kt:1908-1915` 在 `BottomSheetPlayer` 外层 provide 了
+                    //     `LocalGlassBackdrop provides backdrop`
+                    //     `LocalMiniPlayerAppearance provides pageDarkAppearance`
+                    //   我们此前缺 `LocalMiniPlayerAppearance`（为 null）⇒ `PlayerTransitionGlass`
+                    //   走 `LocalGlassColors.current`（melox 配色）而非 meilox 的 `defaultGlassColors`
+                    //   ⇒ **这就是「材质跟底栏不一样」的真正根源**（不是双层玻璃、不是盒子裁剪）。
+                    //   ⇒ 迷你栏回到 collapsedContent（保住转场），并在这里 provide
+                    //     `LocalMiniPlayerAppearance`，让迷你栏与转场玻璃都用 meilox 配色。
+                    collapsedContent = { gestures ->
+                        // 🔴 2026-11-26 02:2x（研究实证后简化）：
+                        //   明暗由两处**根修**统一负责，这里不再自己 provide 明暗：
+                        //     ① `MeloXTheme.kt:194` 根部 provide `LocalGlassColors`
+                        //        = `defaultGlassColors(darkTheme, primary)`（等价 meilox MainActivity:653）；
+                        //     ② `MeloxBottomSheetPlayer.kt` 内统一 provide
+                        //        `LocalMiniPlayerAppearance = LocalGlassColors.current.isDark`，
+                        //        覆盖 `PlayerTransitionGlass` / `PlayerSheetRenderer` 的读取点。
+                        //   ⚠ 这里**只能** provide meilox 包那份 `LocalMiniPlayerAppearance`
+                        //     （`MeiloxMiniPlayer.kt:107` 与 `PlayerSheetLocals.kt:28` 是两个不同的
+                        //      局部变量，迷你栏本体读前者）——之前 provide 错了 local，
+                        //      所以 `appearance == null` 分支永远成立、既不切主题也不切配色。
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            com.lladlam.melox.ui.player.meilox.LocalMiniPlayerAppearance provides
+                                io.github.neoruaa.glasmio.core.LocalGlassColors.current.isDark,
+                            // 🔴🔴🔴 2026-11-26 14:5x（**实拍 meilox + 逐帧测量**后修正机制）
+                            //   ⛔ 这里曾经 provide `LocalMiniPlayerChromeMotion provides miniChromeMotion`，
+                            //      而 `miniChromeMotion` 的 `compact` 入参是**布尔** `tabBarMinimized`。
+                            //      真机实测的后果：滚动时**底栏收缩了、迷你栏没反应** ——
+                            //      因为底栏吃的是 `tabBarCompactProgress`（跟手连续值，`MeloXApp`
+                            //      L357），而迷你栏吃的是另一条布尔端点弹簧，两者**不同源**。
+                            //      实测数据：收缩态胶囊宽 125dp、内部 padding 恒 0
+                            //      （`horizontalProgress` 一直是 0）⇒ 宽度变化全是"内容变少"的假象。
+                            //   ⇒ 机制上**必须同源**：不 provide chromeMotion（它退化为 null），
+                            //     让 `MeiloxMiniPlayer` 内部三个 progress 全部回退到入参
+                            //     `compactProgress=tabBarCompactProgressState` —— 与底栏同一根曲线、
+                            //     同一个滚动进度，滚动多少缩多少。
+                            //   ⚠ `MeiloxMiniPlayer` 的读法是
+                            //      `chromeMotion?.horizontalProgress ?: compactProgress`，
+                            // ★★★ 2026-11-26 15:3x（**最终定案：完全复刻 meilox 链路**）
+                            //   meilox 的收缩进度来源（源码追踪 + 实拍录屏双向确认）：
+                            //     `MainActivity.kt:1919  compactMiniPlayerProgress = motion.contentProgress`
+                            //     `MainActivity.kt:854   motion = rememberMiniPlayerChromeMotion(
+                            //                               compact = shouldCompactMiniPlayer, …)`
+                            //   ⇒ 收缩进度 = `MiniPlayerChromeMotion.contentProgress`，
+                            //     由**布尔端点**（`shouldCompactMiniPlayer` ≡ 本项目 `tabBarMinimized`）
+                            //     经 .3s 弹簧驱动 —— **不是滚动跟手量**（用户两次明令禁止跟手）。
+                            //   ⇒ 必须 provide `LocalMiniPlayerChromeMotion`：组件内部三个 progress
+                            //     全走 `chromeMotion?.xProgress ?: 入参`，provide 后才真正生效。
+                            com.lladlam.melox.ui.player.sheet.LocalMiniPlayerChromeMotion provides miniChromeMotion,
+                            com.lladlam.melox.ui.player.sheet.LocalMiniPlayerChromeHint provides miniPlayerChromeHint,
+                            com.lladlam.melox.ui.player.meilox.LocalMeiloxPlayerConnection provides meiloxPlayerConnection,
+                            // ⛔ 2026-11-27：`LocalPlayerArtwork` 已上移到 `MeloxBottomSheetPlayer`
+                            //   **外层**统一 provide（见该调用点上方注释）。此处不能再 provide 一次：
+                            //   · 这里的作用域只覆盖迷你栏 ⇒ 播放页封面与 overlay 读不到（一镜到底失效）；
+                            //   · 而且会形成两个不同的 `Pair` 实例，令三端 painter 分叉。
+                        ) {
+                            // ⛔⛔ 2026-11-26 15:5x **第二次撤销 Box 方案（已彻底证伪）**：
+                            //   两次实测（只 fillMaxWidth / fillMaxWidth+height）结果相同：
+                            //   收缩态**玻璃材质消失，只剩文字叠在列表背景上**。
+                            //   ⇒ 结论：不能在外层套任何新 Box 改变 `GlassSurface` 的测量上下文，
+                            //     它的 backdrop 采样/渲染契约与测量上下文绑定。
+                            //   ⇒ 宽度问题改在 `compactMiniPlayerHorizontalPadding` 内部解决
+                            //     （解除 `coerceIn(maxWidth)` 对 padding 撑宽的夹取）。
+                            com.lladlam.melox.ui.player.meilox.MeiloxMiniPlayer(
+                                position = 0L,
+                                duration = 0L,
+                                // 🔴🔴🔴 2026-12-09 修正（**基础边距回归"与底栏同源"**）
+                                //   本项目（melox）的拓扑与 meilox 不同：meilox 把基础边距放在
+                                //   组件内的 `BottomBarHorizontalPadding`（=底栏同一个值）；
+                                //   本项目则放在**外层**这一行 padding，组件内
+                                //   `BottomBarHorizontalPadding` 必须为 0（见 MeiloxMiniPlayerDims.kt，
+                                //   重复加会叠成 2×margin、迷你栏比底栏窄一圈）。
+                                //   ⇒ 外层这里**不能再写死 dp**：之前写死 12.dp，是
+                                //     `MeloXChromeHorizontalMargin` 还是 12 时代的旧值残留；
+                                //     底栏已改 16dp 后，迷你栏外层仍 12dp ⇒ 比底栏长 2×4=8dp。
+                                //   ⇒ 改成直接引用 `MeloXChromeHorizontalMargin`，与底栏永久同源：
+                                //       展开态迷你栏宽 = 360 − 2×margin（== 底栏宽度）
+                                //       收缩态圆-栏间距随 margin 平移不变（两侧恒对称）
+                                modifier = Modifier
+                                    // 🔴 2026-12-12（用户：「选左，放在左半屏；选右，放在右半屏」）：
+                                    //   横屏 dock 档把迷你栏限制在对应半屏 —— 用 padding 收窄
+                                    //   约束（贴左 = 右侧留半屏宽，贴右反之），不新增外层 Box、
+                                    //   不改宿主 width（那两件事都会让 GlassSurface 不画玻璃）。
+                                    //   竖屏 / 非 dock 档两边恒 0 ⇒ 逐像素不变。
+                                    .padding(
+                                        start = if (landscapeUnifiedNow) {
+                                            landscapeBarSidePad
+                                        } else {
+                                            splitDockMiniSideStart
+                                        },
+                                        end = if (landscapeUnifiedNow) {
+                                            landscapeBarSidePad
+                                        } else {
+                                            splitDockMiniSideEnd
+                                        },
+                                    )
+                                    // 🔴 2026-12-13（meilox 横屏）：边距由 meilox 组件内部
+                                    //   （start 12 / end 20）负责 ⇒ 外层归 0，⛔ 不能叠加
+                                    //   （叠了会比 meilox 窄 2×margin，且 720dp 限宽失真）。
+                                    .padding(
+                                        horizontal = if (landscapeUnifiedNow) 0.dp
+                                        else MeloXChromeHorizontalMargin,
+                                    ),
+                                backdrop = glasmioChromeBackdrop,
+                                // 🔴 2026-12-06 毛玻璃档用 kyant0 引擎（与底栏 nav 胶囊同源），
+                                //   喂底栏同一背板 `bottomChromeBackdrop` ⇒ 全表面高斯模糊 + 同款白纱。
+                                kyantBackdrop = bottomChromeBackdrop,
+                                // ★ 2026-11-26 15:3x：这个入参现在只是 **fallback**
+                                //   （provide 了 `LocalMiniPlayerChromeMotion`，组件内部会优先读
+                                //     `chromeMotion.contentProgress`）。保持「播放页展开 ⇒ 1」的语义
+                                //   即可，不要再用它承载滚动进度。
+                                // 🔴 2026-12-06 修复（正确性优化，但**不是** 30fps 的主因）：
+                                //   `GlasmioBottomSheetState.isExpanded` 的 getter 是
+                                //     `value == expandedBound && !isDragging && targetAnchor == expandedAnchor`
+                                //   —— 内部直接读逐帧 `Animatable value`。在**组合期**调用它
+                                //   = 订阅整条动画时间线：动画期每帧 `value` 变 ⇒ 本 scope 失效重组。
+                                //   改用 derivedStateOf：内部照旧读 value，但**只在布尔结果翻转时**
+                                //   才向下游通知。
+                                //   ⚠ 实测结论（2026-12-06 EXP-R24）：改这一处**没有**消掉 content 槽
+                                //   的逐帧重组（7→43 与改前一致），逐帧重组的驱动源另在他处（待查）。
+                                //   保留本改动是因为它本身正确（避免组合期订阅逐帧 Animatable）。
+                                compactProgress = androidx.compose.runtime.remember(playerSheetState) {
+                                    androidx.compose.runtime.derivedStateOf {
+                                        if (playerSheetState.isExpanded) 1f else 0f
+                                    }
+                                },
+                                onClick = openPlayer,
+                                onMoreClick = {},
+                                // 🔴🔴 2026-12-16（用户：「歌词按钮和队列按钮，点击会进入对应的页」）：
+                                //   打开播放页并把 page 落到对应子页。
+                                //   ⚠ 顺序必须**先 requestPage 再 openPlayer**：播放页首次组合时
+                                //     宿主消费意图 ⇒ 直接以目标页打开；反过来会先以 Artwork 打开、
+                                //     再切一次页（肉眼一闪）。
+                                //   ⚠ 通道是 `MeloXNowPlayingIntents`（2026-12-13 为这条迷你栏建的
+                                //     意图口），宿主侧在本轮补上消费（`MeloXIOSNowPlayingSharedHost`）。
+                                onLyricsClick = {
+                                    com.lladlam.melox.ui.player.MeloXNowPlayingIntents.requestPage(
+                                        com.lladlam.melox.ui.player.MeloXNowPlayingPage.Lyrics,
+                                    )
+                                    openPlayer()
+                                },
+                                onQueueClick = {
+                                    com.lladlam.melox.ui.player.MeloXNowPlayingIntents.requestPage(
+                                        com.lladlam.melox.ui.player.MeloXNowPlayingPage.Queue,
+                                    )
+                                    openPlayer()
+                                },
+                                gestureModifier = gestures,
+                                // 🔴 2026-12-13（用户：「关闭分屏模式的底栏，样式参考 meilox」）：
+                                //   横屏关分屏 ⇒ meilox 横屏专属迷你栏（64dp / ≤720dp /
+                                //   上一首·播放·下一首·封面46·歌名歌手·歌词）。
+                                landscapeBar = landscapeUnifiedNow,
                             )
-                            // ⚠⚠ 2026-10-06 取证埋点（去重，值不变不写）：拖拽 seek 之后
-                            //   transition 的 currentState / targetState。
-                            //   ★ 2026-10-26 功耗：实参在门控内求值（拖拽每帧都会走到这里）。
-                        },
-                        onSettleCollapse = { collapse ->
-                            // ★ 2026-10-26 功耗：整套取证埋点（`event` + settle 后 6 帧逐帧
-                            //   `event`）在门控内。未 bind 时 `event()` 直接 return，但那 6 次
-                            //   `withFrameNanos` 申请、字符串拼接、以及 6 帧的帧循环**照样发生**
-                            //   —— 诊断器已于 2026-10-30 整体移除（见 LOCAL-CUSTOMIZATION.md）⇒ 此处无残留开销。
-                            // `collapse == true` ⇒ 目标是 false（收起）⇒ 该趟仍属关闭方向。
-                            playerClosingIntent = collapse
-                            // ⚠⚠ 关键：**在 `animateTo` 之前同步写**，让内容层目标立刻变成
-                            //   正确方向 —— 回弹（collapse=false）⇒ true ⇒ 目标 1f ⇒ 不再反向；
-                            //   收起（collapse=true）⇒ false ⇒ 目标 0f。
-                            //   用 `playerTransitionState.targetState` 会晚约 77ms（实测反向来源）。
-                            playerTransitionTargetOpen = !collapse
-                            playerTransitionJob?.cancelAndJoin()
-                            playerTransitionJob = null
-                            // ★ 转场可打断：上一条待发的落定「咚」先撤销（回弹 collapse=false
-                            //   时更不能让它残留着、在回弹途中炸出来）。
-                            playerSettleThumpJob?.cancel()
-                            playerSettleThumpJob = null
-                            // ★ 双拍下沉触感（与底栏同款）：只在 collapse=true（确定收起）时震。
-                            //   拍 1 松手瞬间「啪」激活，拍 2 弹簧落定「咚」落定。
-                            if (collapse) {
-                                playerSpringThumpEngage()       // 拍 1：松手瞬间「啪」——激活下沉
-                                playerSettleThumpJob = playerScope.launch {
-                                    val settleMs = meloXPlayerTweenDurationMillis().toLong()
-                                    kotlinx.coroutines.delay(settleMs)
-                                    playerSpringThumpLand()     // 拍 2：弹簧落定「咚」——落定
+                        }
+                    },
+                    content = {
+                // 🔬 重组探针：content 槽最外层 scope（AnimatedVisibility 之前）。与槽内
+                //   `content-lambda`（AnimatedVisibility 之后）二分：两者同步逐帧 ⇒ 整槽被父级
+                //   （sheet 的 BoxWithConstraints）拖着重跑；仅 content-lambda 打 ⇒ AnimatedVisibility
+                androidx.compose.runtime.SideEffect {
+                }
+                // 🔴🔴🔴 2026-11-27 重构（**单一状态源**）：原先是
+                // `playerTransition.AnimatedVisibility(visible = { value -> value })` ——
+                // 由废弃的 `SeekableTransitionState.currentState` 决定「播放页宿主是否组合」。
+                // meilox 的口径：`BottomSheet` 的 content **永远组合**（开着不卸载），
+                // 画不画由 `PlayerSheetRenderer` 的 recorder/replay 决定
+                // （`layers.motionProgress` → alpha=0 时不绘制）。这里对齐：
+                // 可见性恒 true，宿主常驻 composition ⇒ 收起/展开不再经 AV 卸载重挂，
+                // sharedElement 的动画 scope 仍在（`AnimatedVisibilityScope` 只服务 API）。
+                // ⚠ 这里在 `SharedTransitionScope` 作用域内 ⇒ 解析到的是
+                //   `SharedTransitionScope.AnimatedVisibility(visible: Boolean, …)`
+                //   （`visible: () -> Boolean` 的 lambda 重载并不存在于此作用域，写 lambda 编译不过）。
+                AnimatedVisibility(
+                    visible = true,
+                    enter = EnterTransition.None,
+                    exit = ExitTransition.None,
+                    modifier = Modifier.fillMaxSize().zIndex(20f),
+                ) {
+                    val fullPlayerAnimatedVisibilityScope = this
+                    // 🔬 重组探针：content 槽（AnimatedVisibility 内容 scope）每次重组打一条。
+                    //   若转场期每帧都打 ⇒ 父级（本 content lambda 所在 scope）在逐帧重组并拖累宿主；
+                    androidx.compose.runtime.SideEffect {
+                    }
+                    // ★★★ 2026-11-18 23:0x：**播放页转场宿主换成自绘 sheet 容器**
+                    //   （meilox `PlayerSheetRenderer` 移植）。几何/缩放/圆角/alpha 全部
+                    //   在 layout / draw 期求值 ⇒ 播放页子树零重组。
+                    // ★★★ 2026-11-24（route b 落地）：宿主已迁入 SharedHost（meilox `BottomSheet`
+                        //   同构），App 不再挂 MeloXPlayerSheetHost / BoxWithConstraints / 点按 Box，
+                        //   只把 3 项几何/进度真值直传 SharedHost（下方 `sheetProgress` /
+                        //   `screenCornerPx` / `glassBackdrop`）。
+                        // 🔴 2026-12-06 B 方案：SharedHost 的 lambda 参数 remember 化。
+                        //   strong skipping 只对**捕获值稳定**的 lambda 自动 memoize；下面这几个
+                        //   都捕获了可变状态（selectedTab / selectedSource / playerArtworkPageUsesScale）
+                        //   ⇒ 每次 content 槽执行都会产生新实例 ⇒ SharedHost 参数 equals 不成立
+                        //   ⇒ 整棵宿主（主函数 1278 行）每帧重组（实测 anim 3~5ms/帧）。
+                        val stableNavigateSearch: (String, MeloXSearchKind) -> Unit =
+                            androidx.compose.runtime.remember(
+                                selectedSourceId, selectedTab, detailPaneState, closePlayer,
+                            ) {
+                                { query, kind ->
+                                    detailPaneState.clearPages()
+                                    if (selectedSourceId.builtIn == null || selectedSourceId.builtIn == MusicSource.Netease) {
+                                        MeloXSearchLaunchBus.post(query, kind)
+                                    }
+                                    selectedTab = AppTab.Search
+                                    closePlayer()
                                 }
                             }
-                            if (collapse) {
-                                // 收起方向：拖拽期 `onSeekCollapse` 一直用
-                                // `seekTo(p, targetState = false)` 把 targetState 钉在 false
-                                // ⇒ 这里新目标与它**相同** ⇒ `animateTo` 走"不重置"那条分支，
-                                // fraction 从当前 p 连续跑到 1，与手指同向。
-                                // 收起方向一直是对的（用户口径「下拉关闭的，那个是对的」），别动。
-                                playerTransitionState.animateTo(
-                                    targetState = false,
-                                    animationSpec = playerSettleMasterSpec(),
-                                )
-                            } else {
-                                // 回弹方向：⛔ 绝不能写 `animateTo(targetState = true)` ——
-                                // 那会先"朝迷你栏沉一下再弹回"，就是用户报的抽搐。
-                                // 反编译实证的完整根因见 [reboundPlayerToOpen] 的 KDoc。
-                                reboundPlayerToOpen(playerTransitionState)
+                        val stableOpenPlaybackSettings: () -> Unit =
+                            androidx.compose.runtime.remember(
+                                selectedTab, selectedSource, hostContext, closePlayer,
+                            ) {
+                                {
+                                    selectedTab = AppTab.Settings
+                                    closePlayer()
+                                    MeloXSettingsDetailActivity.launch(hostContext, "Playback", selectedSource)
+                                }
                             }
-                        },
-                        sharedTransitionScope = sharedScope,
-                        animatedVisibilityScope = fullPlayerAnimatedVisibilityScope,
-                        playerControlBackdrop = playerControlBackdrop,
-                        closingIntent = playerClosingIntent,
-                        // ⚠⚠ 2026-10-06：内容层 `expansionProgress` 的动画目标值镜像 ——
-                        //   由 `MeloXApp` 在上述**每个主状态变更点**同步写入（早于 `animateTo`）。
-                        //   详见 `playerTransitionTargetOpen` 声明处的说明（含两次踩坑记录）。
-                        //   ⚠ 不要改成 `playerTransitionState.targetState`（晚 ~77ms ⇒ 会反向），
-                        //     也不要改成 `closingIntent`（拖拽期不变 ⇒ 动画被判完成 ⇒ 不跟手）。
-                        transitionTargetOpen = playerTransitionTargetOpen,
-                        // ⛔⛔ 2026-10-06 已回滚：这里曾传 `playerTransitionState.fraction` 给 host
-                        //   让 `expansionProgress` 直算 —— **在根组合体读 `fraction` = 整个 App 订阅
-                        //   转场动画的每一帧** ⇒ 一次点击即"全树每帧重组" ⇒ **App 卡死**（用户报
-                        //   「一点击播放键就卡住」）。**严禁在此处（或任何外层 composable）读
-                        //   `SeekableTransitionState.fraction`**；如确需直算，用 `() -> Float`
-                        //   lambda 把读取限制在 host 内部。
-                        onArtworkPageChanged = { playerArtworkPageUsesScale = it },
-                    )
-                 }
-             }
+                        val stableLocalMetadataChanged: () -> Unit =
+                            androidx.compose.runtime.remember(playbackState) {
+                                { playbackState.refreshCurrentLocalMetadata() }
+                            }
+                        val stableArtworkPageChanged: (Boolean) -> Unit =
+                            androidx.compose.runtime.remember {
+                                { playerArtworkPageUsesScale = it }
+                            }
+                        // ⚠ 这个也必须 remember：每次 content 槽执行都会新建实例，
+                        //   同样会让 SharedHost 的参数 equals 不成立。
+                        val stableOpenProgress: () -> Float =
+                            androidx.compose.runtime.remember(playerSheetState) {
+                                {
+                                    if (playerSheetState.isDragging) 1f
+                                    else playerSheetState.progress
+                                }
+                            }
+                        // 🔴 R123（2026-12-08 实测否决）：R122 的「转场期内容降采样」已删除。
+                        //   0.75 vs 1.0 四轮交替：lost 15.25 vs 15.0、max 66.3 vs 66.3
+                        //   ⇒ **零收益**；而且外包一层 `Box + drawWithContent` 让基线本身
+                        //   从 max 49.7/lost 9.8 退化到 max 66.3/lost 15.0 ⇒ 结构改动有成本。
+                        //   结论：RT 的 26–45ms 不在「内容填充像素量」上，降采样这条路作废。
+                        MeloXIOSNowPlayingSharedHost(
+                            state = playbackState,
+                            onDismiss = closePlayer,
+                            onNavigateSearch = stableNavigateSearch,
+                            onOpenPlaybackSettings = stableOpenPlaybackSettings,
+                            onLocalMetadataChanged = stableLocalMetadataChanged,
+                            // 🔴🔴🔴 2026-11-27 重构（**收起手势只由 meilox 驱动**）：
+                            //   原先这里还接收 `onSeekCollapse(fraction)` / `onSettleCollapse(collapse)`
+                            //   两个回调（宿主自研下拉手势的落点，分别 `snapTo` 与 `collapse/expand`）。
+                            //   meilox 的 `PlayerSheetRenderer.sheetGestures` 已用
+                            //   `state.dispatchRawDelta` + `state.performFling` 独家驱动同一个
+                            //   `GlasmioBottomSheetState` ⇒ 两套同时存在 = 同一 state 两条时间线，
+                            //   松手时互抢（用户报「下拉收起的收起动画不太对」）⇒ 两个回调整体删除。
 
-         }
+                            sharedTransitionScope = sharedScope,
+                            animatedVisibilityScope = fullPlayerAnimatedVisibilityScope,
+                            playerControlBackdrop = playerControlBackdrop,
+                            // 🔴🔴🔴 2026-11-27 **重构：单一状态源** —— sheetState 是唯一开合状态。
+                            // 🔴🔴🔴 2026-11-27 **重构：单一状态源** —— sheetState 是唯一开合状态。
+                            //   宿主内部不再接收 `closingIntent`/`transitionTargetOpen`（第二状态源
+                            //   镜像），全部改由 sheet 单源派生：
+                            //     · 收起方向   = `sheetState.targetAnchor == collapsedAnchor`
+                            //     · 进度       = `openProgress` lambda（见下）
+                            //   `animatedVisibilityScope` 仅保留给 sharedElement/sharedBounds。
+                            //
+                            // 🔴🔴🔴 2026-11-27（**修「下拉收起被看成缩小成迷你栏」**）：
+                            //   拖拽期进度必须钉 1f —— meilox `playerClosingDragFrame(...)` 的
+                            //   `morphProgress` 恒为 1f：页面**刚性下沉**、不缩、内容不淡出，
+                            //   只被外壳裁切。「缩小成迷你栏」（`playerContainerRect` 那条）
+                            //   只在点击退出 / 松手落定时才该出现。
+                            //   而 `state.progress` 在拖拽期就随手指下降 ⇒ 宿主内容层按它淡出、
+                            //   圆角按它坐平，视觉上就成了「越拖越像迷你栏」。
+                            //   ⇒ 拖拽期给 1f；松手后（`isDragging=false`）回到 `state.progress`，
+                            //   由 sheet 的 spring 收敛到迷你栏。
+                            //   ⚠ 不用 renderer 的 `motionProgress`：那是绘制期（Canvas draw）写入的
+                            //   `derivedStateOf`，在宿主组合期读会跨阶段读取 ⇒ 失效循环/卡死。
+                            //   `isDragging` 是普通快照状态，组合期读安全。
+                            sheetState = playerSheetState,
+                            openProgress = stableOpenProgress,
+                            // ⛔⛔ 2026-10-06 已回滚：这里曾传 `playerTransitionState.fraction` 给 host
+                            //   让 `expansionProgress` 直算 —— **在根组合体读 `fraction` = 整个 App 订阅
+                            //   转场动画的每一帧** ⇒ 一次点击即"全树每帧重组" ⇒ **App 卡死**（用户报
+                            //   「一点击播放键就卡住」）。**严禁在此处（或任何外层 composable）读
+                            //   `SeekableTransitionState.fraction`**；如确需直算，用 `() -> Float`
+                            //   lambda 把读取限制在 host 内部。
+                            onArtworkPageChanged = stableArtworkPageChanged,
+                        )
+                    }  // 闭合播放页 AnimatedVisibility
+                },  // content
+            )  // MeloxBottomSheetPlayer
+            // 🔴🔴🔴 2026-11-27（用户：「封面一上拉就消失，出现的不是迷你栏那个」）            //
+            //   **必须放在这里 —— sheet 的兄弟节点，不能在 `content` 槽里。**
+            //   原因（读 `BottomSheet` 源码确认）：`content` 槽被包在
+            //     `Box(graphicsLayer { alpha = if(active||expanded) 1f else 0f; clip = !visible })`
+            //     + `clipPlayerRecordingHost(...)` 之内
+            //   ⇒ 放进去的 overlay 会继承「收起态 alpha=0」「录制裁切」「content 的坐标变换」
+            //   三重门控，结果就是：一上拉封面先**消失**（被 alpha/clip 掐掉），
+            //   再冒出来的那张位置/尺寸都不对（在错坐标系里算的）——正是用户看到的现象。
+            //
+            //   meilox 的原始结构（`Player.kt:265-312`）：
+            //     Box(Modifier.fillMaxSize()) {
+            //         when (playerStyle) { …播放页… }
+            //         PlayerSheetArtworkOverlay(sheetLayers)   ← 兄弟、排在最后
+            //     }
+            //   它和播放页同级、在 sheet 的**变形/裁切之外**，只受 `sharesArtwork` 门控。
+            //   ⇒ 这里用同一个 Box 包住「sheet + overlay」，完全对齐 meilox。
+                // ⚠⚠ 必须 `zIndex(21f)` > sheet 的 `zIndex(20f)`：
+                //   fork 给 `MeloxBottomSheetPlayer` 加了 `zIndex(20f)`（meilox 没有这个），
+                //   而 Compose 同级子节点按 zIndex 排序 ⇒ overlay 若用默认 0 会被
+                //   **压在 sheet 底下**，症状正是：两端封面都已被 `sharesArtwork` 抑制，
+                //   中间那张却看不见 ⇒ 「封面一上拉就消失，出现的不是迷你栏那个」。
+                androidx.compose.foundation.layout.Box(
+                    Modifier.fillMaxSize().zIndex(21f),
+                ) {
+                    com.lladlam.melox.ui.player.sheet.PlayerSheetArtworkOverlay(playerSheetLayers)
+                }
+                }  // Box(fillMaxSize) = meilox Player.kt 的 Box
+            }  // ProvideMeiloxArtwork
+
+        }
 
         // 网易云登录已改为独立 Activity（MeloXNeteaseLoginActivity），走系统原生转场，
         // 与「设置 → 详情」这类页面完全一致；此处不再内嵌覆盖层。
@@ -1696,7 +3067,7 @@ fun MeloXApp(
                 onConfirm = {
                     onClipboardLinkConsumed()
                     playerScope.launch {
-                        val client = NeteaseLibraryClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
+                        val client = NeteaseLibraryClient(cookieProvider = { NeteaseSessionStore.readCookie(context) }, context = context.applicationContext)
                         val songs = withContext(Dispatchers.IO) {
                             runCatching {
                                 when (target) {
@@ -1803,24 +3174,8 @@ fun MeloXApp(
                 },
             )
         }
-        availableUpdate?.takeIf {
-            forcedUpdate == null && onboardingPage < 0 && !cloudControlChoicePending &&
-                !appearancePickerVisible && pendingRemoteNotice == null
-        }?.let { release ->
-            MeloXUpdateDialog(
-                release = release,
-                downloadAvailable = release.apkUrl != null,
-                forced = false,
-                securityMessage = null,
-                onLater = { availableUpdate = null },
-                onConfirm = {
-                    availableUpdate = null
-                    playerScope.launch {
-                        openUpdateTarget(context, release)
-                    }
-                },
-            )
-        }
+        // 🔴 2026-12-13（用户：「去除更新弹窗」）：普通版本更新弹窗已移除，
+        //   只剩下面这条**安全强制更新**（`forcedUpdate`，默认不触发）。
         forcedUpdate?.takeIf {
             onboardingPage < 0 && !cloudControlChoicePending &&
                 !appearancePickerVisible && pendingRemoteNotice == null
@@ -1857,8 +3212,22 @@ fun MeloXApp(
         //   玻璃把最贵的那几族 pipeline 提前编掉。详见 `MeloXGlassPipelinePrewarm`。
         //   ⚠ 放在兄弟序列**最后** = z 序最上：HWUI 不做遮挡剔除，但不必赌。
         MeloXGlassPipelinePrewarm()
-        // ⚠ 不能用 `BuildConfig.DEBUG`：debugPerf 是 `isDebuggable = false` 的优化版，
-        //   DEBUG 恒为 false，于是「设置里打开浮层却什么都不显示」。
+        // ── 冷启动播放页 pipeline 预热（2026-12-06 第 21 轮）─────────────────────
+        //   真冷启动后**第一次**展开播放页，RenderThread 同步编译 26 个 Skia pipeline
+        //   / 约 192ms（单个最大 16.9ms）= 用户感知的「第一次开播放页卡一下」。
+        //   实测第 2/3 次展开 0 个 / 0ms ⇒ 只要在用户看不到的时候真实渲染一次就永久消除。
+        //   ⚠ 画假内容的预热（alpha 0.01 / alpha 1 / 主帧直绘 / AGSL 专项）试了 4 种
+        //     全部无效：这 26 个变体由播放页特有的绘制栈产生，无法复刻。
+        //   ⇒ 这里用遮罩盖住、程序化真实展开→收起一次。详见 `MeloXPlayerSheetColdPrewarm`。
+        // 🔴🔴🔴 2026-12-09 合并遮罩：shader 预热 + 队列恢复统一由本函数覆盖，
+        //   三个条件（队列落定 / 预热跑完 / 取色延迟）都完成才揭开，时长事件驱动非固定。
+        com.lladlam.melox.ui.player.MeloXPlayerSheetColdPrewarm(
+            sheetState = playerSheetState,
+            hasMedia = playbackState.hasMedia,
+        )
+        // ★ 2026-12-13（适配上游 0.8.0）：不能用 `BuildConfig.DEBUG` —— debugPerf 是
+        //   `isDebuggable = false` 的优化版，DEBUG 恒为 false，于是「设置里打开浮层却
+        //   什么都不显示」。`PERF_OVERLAY` 只在 debug / debugPerf 两个变体里置 true。
         if (BuildConfig.PERF_OVERLAY && MeloXSettingsRuntime.performanceOverlayEnabled) {
             MeloXPerformanceOverlay()
         }
@@ -2058,11 +3427,29 @@ private fun MeloXSectionShell(
  * 展开态下底栏 nav 胶囊的高度与搜索键边长 —— 同一个设计基准（360dp 屏）。
  * 收缩态对应 [ChromeCompactSize]。两处必须同源，否则展开态会出现
  * 「胶囊比邻居高一截」的错位。
+ *
+ * 🔴 2026-12-13（用户：「弄底栏的上滑动效，还有距离屏幕的边距，按照液态玻璃模式来对齐」）：
+ *   57dp → **直接引用液态档的 [MeloXNavExpandedHeight]**（62dp）。
+ *   之前两档各写一个数（毛玻璃 57/46、液态 62/48），切换材质时底栏会整体长高/缩矮 5dp，
+ *   收缩圆也大小不一。现在**同源引用**，改一处两档一起动。
+ *   ⚠ 62dp 是 glasmio 库的官方高度（也是它 `scaleY` 恒为 1 的前提），不是随手调的。
  */
-private val ChromeExpandedSize = 57.dp
+private val ChromeExpandedSize = MeloXNavExpandedHeight
 
-/** 收缩态下底栏 nav 胶囊的高度与搜索键边长。 */
-private val ChromeCompactSize = 46.dp
+/**
+ * 收缩态下底栏 nav 胶囊的高度与搜索键边长。
+ *
+ * ⚠ 这两个常量只服务**老引擎底栏**（本文件 2973 行的 `navHeight` 弹簧等）。
+ *   竖屏 glasmio 底栏（`MeloXGlasmioOfficialChrome`，2752 行调用）**不传**
+ *   `expandedHeight`/`compactSize`，用的是组件自己的默认
+ *   `MeloXNavExpandedHeight=62dp` / `MeloXNavCompactHeight=48dp`。
+ *
+ * 🔴 2026-12-13（用户：「上滑动效 + 距屏幕边距按液态玻璃模式对齐」）：
+ *   46dp → **直接引用液态档的 [MeloXNavCompactHeight]**（48dp）⇒ 收缩圆两档等大，
+ *   上滑收缩后的落点形态（直径、中心抬升量）也完全一致。
+ *   ⚠ 老引擎的 `dropStage` 容器终点仍写 56dp（= 48 + 8dp 呼吸），别跟着改成 48。
+ */
+private val ChromeCompactSize = MeloXNavCompactHeight
 
 /**
  * 横屏双栏「底部档」（左下/右下）时 nav 胶囊的固定高度 —— **等于迷你栏高度**。
@@ -2079,8 +3466,30 @@ private val ChromeCompactSize = 46.dp
 private val SplitBottomDockChromeHeight = 48.dp
 
 /**
+ * 🔴 2026-12-12（用户：「当一左一右时，迷你栏要跟底栏对齐」）：
+ * 横屏 dock 档「导航与迷你栏不同边」时，迷你栏底边与底栏胶囊底边的**实测差值**。
+ *
+ * 真机标定（K20 / 2340×1080 / 440dpi，截图逐像素测玻璃边界）：
+ *   · 底栏胶囊（`SplitBottomDockChromeHeight`=48dp）：y 882..1014，底 1014
+ *   · 迷你栏玻璃：y 863..984，底 984（此时已吃满 [MiniPlayerInlineVerticalTravel]=63dp 下沉）
+ *   ⇒ 差 30px = 10.9dp ≈ 11dp。
+ * ⚠ 只在「不同边」时叠加（同边仍叠在底栏上方，逐像素不变）。改底栏高度/圆钮直径/
+ *   迷你栏高度任一项都要重测本值 —— 它是**两个独立组件的玻璃底边差**，没有公式可推。
+ */
+private val SplitBottomDockMiniAlignExtra = 11.dp
+
+
+/**
+ * ⚠ **2026-12-12 作废**：横屏 dock 档不再用 330dp 窄栏 —— 用户拍板
+ *   「选左，放在左半屏；选右，放在右半屏。底栏也这样修复」，dock 与迷你栏都改为
+ *   **各占自己那半屏**（`chromeHalf = maxWidth / 2` + padding 收窄，见
+ *   [MeloXBottomChrome] 的 dock 分支）。原常量 330dp 已删除，保留此墓碑阻止后人
+ *   重新引入「窄栏 + 往中缝靠」的旧口径。
+ */
+
+/**
  * ⚠ **2026-09-25 一笔勾销**：本常量（及其自研「实心着色胶囊」Layer 2 方案）已随
- *   一比一复刻 BiliNext `LiquidGlassTabsBar.kt` 全部删除 —— Layer 2 现在是一块
+ *   旧的整套三层实现一并被 Glasmio 底栏整体替换 —— Layer 2 现在是一块
  *   **真玻璃**（`meloXLiquidCaptureLayer`），不再是本项目自创的着色胶囊。
  *   保留此墓碑仅为阻止后来者重新发明它。
  */
@@ -2092,8 +3501,54 @@ private fun MeloXBottomChrome(
     onSelect: (AppTab) -> Unit,
     hasMedia: Boolean,
     minimized: Boolean,
+    /** ★ 2026-11-11（port/glasmio #4）：连续收缩进度 State（0→1 跟随滚动距离）。
+     *  null ⇒ 退回旧版布尔弹簧（按 `minimized` 翻转）。glasmio 底栏直接用它驱动 morph
+     *  ⇒ "滑多少缩多少、快滑快缩、慢滑慢缩"。 */
+    compactProgress: State<Float>? = null,
+    /** 🔴🔴 2026-11-21（迷你栏落位曲线对标 meilox）：迷你栏**落位**专用进度。
+     *  底栏胶囊 morph 仍吃 [compactProgress]（ζ=.8/response=.3 单弹簧），迷你栏的
+     *  `-miniLift`（75dp→0）改吃这个两段弹簧值（`MeloXMiniPlayerChromeMotion.verticalProgress`：
+     *  横向先缩 → 50ms 延迟 → 纵向后缩，与底栏脱钩 ⇒ meilox 手感）。
+     *  null ⇒ 退回原行为（与底栏同源 `compactProgress`）。 */
+    miniLiftProgress: State<Float>? = null,
+    /** 🔴🔴 2026-11-21（迷你栏三通道对齐 meilox）：迷你栏**横向切片**专用进度
+     *  （chromeMotion `horizontalProgress`：收缩先走、展开延迟 50ms 后开）。
+     *  与 [miniLiftProgress] 解耦：只驱动宽/x 切片，让切片与迷你栏内容的横向内边距
+     *  （内容自己读同通道）同拍。null ⇒ 退回 [compactProgress]。 */
+    miniHProgress: State<Float>? = null,
+    /** 🔴🔴 2026-11-21（迷你栏三通道对齐 meilox）：迷你栏**高度**专用进度
+     *  （chromeMotion `verticalProgress`：与 [miniLiftProgress] 同通道：横向先缩 →
+     *  50ms 延迟 → 纵向后缩）。只驱动高切片（meilox `compactMiniPlayerHeight` 同口径）。
+     *  null ⇒ 退回 [compactProgress]。 */
+    miniVProgress: State<Float>? = null,
+    /** ★ 2026-11-22（meilox 双时钟的"跟手提示"）：裸连续滚动进度，驱动底栏 5% 跟手缩放。
+     *  与 compactProgress（目标弹簧、脆落位）分工：前者跟手、后者落位。null ⇒ 退回 compactProgress。 */
+    scrollHintProgress: State<Float>? = null,
     visibleRootTabs: List<AppTab>,
     split: Boolean = false,
+    /**
+     * 🔴🔴 2026-12-13（用户：「有时候横屏切竖屏，竖屏的底栏消失」）：**横屏布局真值**。
+     *
+     * 此前「横屏 + 关分屏」的连体模式（`unified`）是**自己**用
+     * `LocalConfiguration.current.screenWidthDp > screenHeightDp` 判的 —— 与 [split]
+     * 的**约束口径不同源**。真机 ROTDBG 实证（K20，横→竖）：
+     * ```
+     * chrome split=false layout=1080x2340 cfg=850x357 win=2340x1080   ← 约束已竖、配置还横
+     * bottomChrome split=false unified=true                            ← 非法组合
+     * ```
+     * `split` 来自本次 measure 的 `constraints`（当帧真值），配置派发却是另一条主线程
+     * 消息、可能早/晚若干帧 ⇒ 转屏期间必然出现「约束已竖屏 + unified 仍 true」这种
+     * 不可能存在的组合：底栏走连体分支、容器被 `.width(300/540dp)` 钉死 ⇒
+     * ① 竖屏下变成贴左的窄条（像"底栏缩没了"）；
+     * ② 改容器 `width` 恰好踩中本项目反复记录的**玻璃陷阱**（容器非满宽 ⇒
+     *    `recordingSignature` 取不到 ⇒ `drawBackdrop` 整块跳过）⇒ **玻璃整块消失**，
+     *    只剩图标浮在内容上 —— 用户看到的就是「底栏消失」。
+     *
+     * ⇒ 由调用方用**同一个** `constraints` 算好传进来，与 [split] 同帧同源：
+     *   `split = 分屏开关 && landscape`、`unified = !split && landscape`
+     *   ⇒ 两者结构上不可能再矛盾。
+     */
+    landscape: Boolean = false,
     navigationModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
     /**
@@ -2110,21 +3565,272 @@ private fun MeloXBottomChrome(
      */
     chromeOcclusion: MeloXChromeOcclusionGate,
     miniPlayer: @Composable (compactProgress: Float) -> Unit,
+    onExpand: () -> Unit = {},
 ) {
+    // ═══════════════════════════════════════════════════════════════════════════
+    //  port/glasmio（2026-11-11）：整体换 Glasmio 官方底栏。
+    //  用户口径：「把 gla 的液态移植过来」「底栏特性全都弄过来吧，上滑缩小，
+    //  靠近融球」「图标还是采用 melox 的」。
+    //  旧的 MeloX 液态三层实现完整保留在下方（便于逐像素对照 / 回退），但本分支
+    //  恒走官方实现：胶囊↔圆球 morph 由官方弹簧驱动，nav 胶囊与 trailing 搜索球
+    //  在 BottomNavigationContact 的共享 SDF 场里合成一条液态轮廓（靠近融球），
+    //  图标则由 MeloX 自己的 sf_pro_vf 字体注入 LocalGlasmioSymbolTypeface。
+    // ═══════════════════════════════════════════════════════════════════════════
+    // ★ 2026-11-11（三档材质真分引擎）：只有 Ios27 走 Glasmio；
+    //   Frosted（含旧存档 Liquid）落到下方的**原 MeloX 底栏引擎**（毛玻璃），
+    //   由调用处的 `LocalMeloXChromeFrosted` 决定它是 liquid 还是 frosted。
+    // 🔴 2026-11-14（用户：「横屏都走 glasmio」）：取消 `!split` 闸门 ——
+    //   竖屏走一体组件（原行为）；横屏 dock 档（nav 非侧栏）也走 glasmio，由
+    //   `MeloXPositionedChrome` 外层限定半屏区域、迷你栏同边内嵌/不同边外摆
+    //   （`embedMini` / `externalMiniRect`，见组件签名）；侧栏档结构保留竖排、
+    //   材质在 `MeloXVerticalNavigation` 内换 glasmio 玻璃。
+    val glasmioActive = MeloXUseGlasmioOfficialChrome &&
+        MeloXSettingsRuntime.bottomBarMaterial.material == MeloXBottomBarMaterial.Ios27
+    if (glasmioActive) {
+        // 🔴 2026-11-15（unified 连体）：横屏 + 关分屏（`!split`）时
+        //   「迷你栏 + 胶囊（搜索并入）+ 搜索」连成一条 48dp 液态玻璃。
+        //   ⚠ `split` 是布局真值（横屏分栏），关分屏设置后为 false ⇒ 走竖屏分支，
+        //   但**窗口仍是横的**（宽 > 高）⇒ 判据 = `!split && 横屏`。
+        // 🔴🔴 2026-12-13（「横屏切竖屏底栏消失」根治）：判据必须与 `split` 同源
+        //   （调用方用同一个 `constraints` 算出的 `landscape`），⛔ 不再自己读
+        //   `LocalConfiguration` —— 详见参数 kdoc 里那段 ROTDBG 实证。
+        val unified = !split && landscape
+        // unify 模式下的高度 = 分屏档 48dp；竖屏用组件自己的 62↔48。
+        // 🔴🔴 2026-12-02：⛔ 不要写字面量 —— 之前这里硬编码 `else 46.dp` 把
+        //   组件的 48dp 默认值覆盖掉，导致「收缩圆调大」改了半天没生效
+        //   （真机几何日志实测 compactSize=46dp）。统一引用组件常量。
+        val unifiedExpandedHeight =
+            if (unified) SplitBottomDockChromeHeight else MeloXNavExpandedHeight
+        val unifiedCompactSize =
+            if (unified) SplitBottomDockChromeHeight else MeloXNavCompactHeight
+        if (!split) {
+            // 🔴🔴 2026-12-13（用户：「关闭分屏模式的底栏，样式参考 meilox」）：
+            //   meilox 横屏**不画底部 tab 导航栏**
+            //   （`MainActivity.kt:836` `showsBottomNavigation = … && !isLandscape`），
+            //   tab 走顶部 `GlasmioTabBar`，底部只剩 sheet 那条 64dp 迷你栏
+            //   ⇒ 本分支在横屏关分屏时**不渲染任何底栏**（tab 栏由调用处顶部槽负责）。
+            if (landscape) return
+            MeloXGlasmioOfficialChrome(
+                selectedTab = selectedTab,
+                visibleRootTabs = visibleRootTabs,
+                onSelect = onSelect,
+                onExpand = onExpand,
+                minimized = minimized,
+                compactProgress = compactProgress,
+                // 🔴🔴 2026-11-21（迷你栏落位曲线对标 meilox）：迷你栏落位改吃
+                //   chromeMotion 的 verticalProgress 两段弹簧（横向先缩→50ms→纵向后缩），
+                //   不再与底栏胶囊共用同一根单弹簧（详见 chrome 层 L693 注释）。
+                miniLiftProgress = miniLiftProgress,
+                // 🔴🔴 2026-11-21（迷你栏三通道对齐 meilox）：横向切片吃 horizontalProgress、
+                //   高度切片吃 verticalProgress，与迷你栏内容的三通道同拍。
+                //   ⚠ 传 State 引用不在组合期求值；只有切片层绘制期读者订阅，不增加重组。
+                miniHProgress = miniHProgress,
+                miniVProgress = miniVProgress,
+                scrollHintProgress = scrollHintProgress,
+                hasMedia = hasMedia,
+                backdrop = LocalGlasmioBackdrop.current,
+                onNavBounds = { chromeOcclusion.navRect = it },
+                onSearchBounds = { chromeOcclusion.searchRect = it },
+                miniPlayer = miniPlayer,
+                // 🔴🔴 2026-11-15（用户：「有时候底栏迷你栏会丢间距，直接沉到了系统小白条」）：
+                //   本分支 `glasmioActive && !split`（横屏关分屏 unified + 竖屏 Ios27）
+                //   直接 return，此前**完全没挂** stableNavigationBarsPadding；而分屏分支
+                //   （下方 BoxWithConstraints）与竖屏老引擎（Column）都挂了 ⇒ 只有这条
+                //   路径会丢掉系统手势条 inset，实测条底距屏底只剩组件自带 8dp。
+                //   ⚠ 调用处 modifier 只有 align/fillMaxWidth，无 inset ⇒ 不会重复叠加。
+                modifier = modifier.then(Modifier.stableNavigationBarsPadding()),
+                // 🔴 2026-11-15（unified 连体）：横屏 + 关分屏 ⇒ 迷你栏/胶囊/搜索
+                //   连成一条，高度 = 分屏档 48dp；竖屏不传 ⇒ 组件默认 62↔46。
+                unified = unified,
+                expandedHeight = unifiedExpandedHeight,
+                compactSize = unifiedCompactSize,
+                // 🔴 2026-11-14（MeloX fork）：搜索态收缩占位点击 → 回首页（对齐旧引擎
+                //   「收缩态占位房子=首页」的心智模型）。非搜索态收缩点击仍是展开胶囊。
+                onCompactPlaceholderClick = {
+                    if (selectedTab == AppTab.Search) {
+                        onSelect(AppTab.Home)
+                    }
+                },
+            )
+            return
+        }
+        // ── 横屏 dock 档（nav 在左/右半屏的顶或底，非侧栏）──
+        val navPos = MeloXSettingsRuntime.splitNavigationPosition
+        if (!navPos.isSideRail) {
+            val miniPos = MeloXSettingsRuntime.splitMiniPlayerPosition
+            val coupledNow = meloXChromeScrollCoupled(split, navPos, miniPos)
+            // 🔴🔴 2026-12-12（用户：「设置项里还有其他位置的，也适配一下」）：
+            //   同一个下拉里还有 **TopLeft / TopRight**（`vertical = -1`）。它们与 Bottom*
+            //   一样是「横条 + 半屏」，只是贴在**顶部**；旧代码只判了 `!isSideRail` ⇒
+            //   Top* 被当成 Bottom*、永远画在屏幕底部（用户看到的就是这个 bug）。
+            //   ⇒ 这里抽一个 `navTop`，只影响 ①锚点（Top 还是 Bottom）②系统栏 inset
+            //   （顶部让状态栏 / 底部让手势条），其余半屏 padding / 尺寸 / 玻璃全同源。
+            val navTop = navPos.vertical < 0
+            // 🔴🔴 2026-11-14 崩溃修复（用户：「横屏点外观闪退」）：
+            //   ⛔ 不要用 `MeloXPositionedChrome` 包 glasmio chrome —— 它内部
+            //   的 `Box(Modifier.clipToBounds())` + 自定义 Layout 插在「backdrop
+            //   录制节点（外层 recede Box）」与「玻璃采样者」之间 ⇒ HWUI
+            //   RenderNode 父链成环 ⇒ RenderThread `computeTransformImpl`
+            //   无限递归、栈溢出 SIGSEGV（真机两次 512 帧实证）。
+            //   ⇒ 改成**与竖屏同构**的普通 Box 兄弟摆位：chrome 直接组合在
+            //   录制节点之下（无 clipToBounds、无自定义 Layout），迷你栏
+            //   不同边时作为兄弟 Box 平级摆放。液态玻璃/融球/morph 全部保留。
+            // 迷你栏窗口矩形（不同边时喂回融球桥，同边由组件内嵌不需要）。
+            // 🔴 2026-12-01：融球桥已整体删除 ⇒ 这个矩形无消费者，连带采集回调一起移除。
+            BoxWithConstraints(
+                modifier
+                    .fillMaxSize()
+                    // 🔴 2026-11-14（用户：「横屏底栏突破靠底部间距 / 都碰到屏幕小白条了」）：
+                    //   横屏 dock 档的底距必须把**系统手势条**让出来。用
+                    //   `stableNavigationBarsPadding()`（= navigationBars 忽略可见性 +
+                    //   手势区兜底，见其 KDOC）取真实值，再叠 chrome 内部的 8dp。
+                    //   ⛔ 不要再用「手测一个固定 dp 补回来」——真机横屏
+                    //   `navigationBars` 实测 72px = 18dp，固定值必然对不上其它机型/旋向。
+                    // 🔴 2026-12-12：顶部档（TopLeft/TopRight）改为让**状态栏**：
+                    //   用 `stableStatusBarsInsets()`（与 recede 背景页同源：忽略可见性、
+                    //   沉浸时不会跳变），否则横条会压到状态栏时间/电量上。
+                    .then(
+                        if (navTop) {
+                            Modifier.windowInsetsPadding(stableStatusBarsInsets())
+                        } else {
+                            Modifier.stableNavigationBarsPadding()
+                        },
+                    ),
+            ) {
+                // 历史（已作废，仅留档）：2026-11-15 曾是「不同边时 dock / 迷你栏各收窄到
+                //   330dp 并在所在半屏内水平居中、往中缝靠」；该口径已于 2026-12-12 被下面
+                //   的「各占自己那半屏」取代。
+                // 🔴🔴 2026-12-12（用户：「选左，放在左半屏；选右，放在右半屏。底栏也这样修复」）：
+                //   **底栏与迷你栏都只占自己那半屏**（各半屏宽，不再 330dp 窄栏、不再往中缝靠）。
+                //   ⚠⚠ 落地方式只能是 **padding**，⛔ 不能改容器 `width`：实测（K20）把 `width`
+                //   直接改成半屏后，底栏胶囊的玻璃整块消失、只剩图标浮在内容上 —— 宽度参与
+                //   玻璃的采样区域/测量上下文计算，容器一旦不是「满宽」，`recordingSignature`
+                //   取不到 ⇒ `drawBackdrop` 整块跳过（本项目踩过多次的玻璃陷阱，见
+                //   `MeloXGlasmioOfficialChrome.kt` 顶部契约注释）。padding 只缩内容约束、
+                //   容器仍是满宽 ⇒ 采样正常、玻璃照画。
+                //   贴左 ⇒ 右侧留出半屏；贴右 ⇒ 左侧留出半屏。同边/不同边同一口径。
+                val chromeHalf = maxWidth / 2
+                val chromePadStart = if (navPos.right) chromeHalf else 0.dp
+                val chromePadEnd = if (navPos.right) 0.dp else chromeHalf
+                Box(
+                    Modifier
+                        // 🔴 2026-12-12：顶部档贴顶、底部档贴底（只换锚点，尺寸/半屏不变）。
+                        .align(if (navTop) Alignment.TopStart else Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(start = chromePadStart, end = chromePadEnd),
+                ) {
+                    MeloXGlasmioOfficialChrome(
+                        selectedTab = selectedTab,
+                        visibleRootTabs = visibleRootTabs,
+                        onSelect = onSelect,
+                        onExpand = onExpand,
+                        minimized = minimized,
+                        compactProgress = compactProgress,
+                        // 🔴🔴 2026-11-21（迷你栏落位曲线对标 meilox）：dock 档迷你栏
+                        //   落位同改吃 chromeMotion verticalProgress 两段弹簧。
+                        miniLiftProgress = miniLiftProgress,
+                        // 🔴🔴 2026-11-21（迷你栏三通道对齐 meilox）：横向/高度切片
+                        //   吃 horizontal/vertical 通道，与迷你栏内容同拍（同边 dock 档）。
+                        miniHProgress = miniHProgress,
+                        miniVProgress = miniVProgress,
+                        scrollHintProgress = scrollHintProgress,
+                        hasMedia = hasMedia,
+                        backdrop = LocalGlasmioBackdrop.current,
+                        onNavBounds = { chromeOcclusion.navRect = it },
+                        onSearchBounds = { chromeOcclusion.searchRect = it },
+                        miniPlayer = miniPlayer,
+                        modifier = Modifier,
+                        // 🔴 2026-11-15（用户：「横屏底栏高度缩到跟迷你栏一样，且跟迷你栏
+                        //   对齐，液态参数也跟着调整」）：dock 档与迷你栏同高 ——
+                        //   `expandedHeight = compactSize = SplitBottomDockChromeHeight(48dp)`。
+                        //   · 库 `GlasmioNavigationBar` 整条几何链以 expandedHeight 为基准
+                        //     （morph / compactInset / flexHeight / hidden source），
+                        //     48dp ⇒ 无 62dp 基准的错位/拉伸，液态随高度等比缩放；
+                        //   · 展开=收缩=48dp：dock 恒定同高，迷你栏（MeloXMiniPlayerHeight=48dp）
+                        //     底边与它对齐；
+                        //   · 竖屏/同边路径不传 ⇒ 默认 62↔46，逐像素不变。
+                        compactSize = SplitBottomDockChromeHeight,
+                        expandedHeight = SplitBottomDockChromeHeight,
+                        // 🔴🔴 2026-12-12（用户：「横屏的底栏的 tab 文字被裁切了，修复方法
+                        //   可以是隐藏文字，只留图标，然后图标调整好位置」）：
+                        //   dock 档 48dp ⇒ 内容区 40dp，图标 20 + 间距 3 + 文字行高 12 +
+                        //   底部 5 = 40 恰好卡满；真机字号 metrics 只要略大就裁成半截字
+                        //   （K20 实测）。⇒ 直接不画文字：文字位折叠为 0 高、图标顶距归零
+                        //   ⇒ 库内 Column 的 Arrangement.Center 把图标居中；tab 槽等分，
+                        //   图标位置均匀。⛔ 不要靠「再压缩图标」治：图标只会越来越小。
+                        showLabels = false,
+                        // 同边：迷你栏内嵌；不同边：外层摆位。
+                        // 🔴🔴 2026-12-13（用户：「在上面底栏的位置没有调整」）：
+                        //   **顶部档（navTop）不再内嵌迷你栏**。原因：`ChromeBottomCoupled`
+                        //   在 `embedMini=true` 时会给胶囊**上方**留一个「透明死区」
+                        //   （`height(miniLiftP + miniHeight)` ≈ 74dp），把胶囊整个顶到
+                        //   chrome 底部（K20 实测 dock 从应有的 96px 被顶到 300px，
+                        //   TOPDEBUG 佐证：dockBox 高 154px→360px）。死区/内嵌壳是为
+                        //   **底部档**（迷你栏叠在胶囊上方）设计的；顶部档可见迷你栏由
+                        //   sheet 的 collapsedContent 绘制（chrome 内嵌是空壳），
+                        //   不需要这块死区 ⇒ 关掉内嵌，chrome 只剩胶囊、贴顶（96px）。
+                        embedMini = coupledNow && !navTop,
+                        onCompactPlaceholderClick = {
+                            if (selectedTab == AppTab.Search) {
+                                onSelect(AppTab.Home)
+                            }
+                        },
+                    )
+                }
+                // 不同边：迷你栏作为兄弟 Box 在另一侧独立摆放（无 Layout 包装，
+                //   与竖屏同构 ⇒ 不触发渲染树环），窗口矩形喂给融球桥连颈。
+                if (!coupledNow && hasMedia) {
+                    // 🔴 2026-12-12（用户：「选左，放在左半屏；选右，放在右半屏」）：
+                    //   迷你栏与 dock 同口径 —— 占**自己那半屏**（padding 收窄，⛔ 不改 width）。
+                    //   贴右 ⇒ 左侧留出半屏；贴左 ⇒ 右侧留出半屏。高度由 miniPlayer 内部
+                    //   48dp 决定，底边 bottom=8dp 与 dock 胶囊**同一条基线**。
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(
+                                start = if (miniPos.right) chromeHalf else 8.dp,
+                                end = if (miniPos.right) 8.dp else chromeHalf,
+                                top = 2.dp,
+                                // 🔴 2026-11-14：底边 2dp → 8dp，与左侧 nav 胶囊**同一条基线**
+                                //   （chrome 容器自带 8dp 内边距 ⇒ 胶囊底沿同样距容器底 8dp）。
+                                //   旧值 2dp 让迷你栏比胶囊低 6dp、几乎贴住系统手势条
+                                //   （真机实测差距 24px，用户：「跑到下面去了」）。
+                                bottom = 8.dp,
+                            ),
+                    ) { miniPlayer(0f) }
+                }
+            }
+            return
+        }
+        // 侧栏档：不 return，落到下方老引擎竖排结构（`MeloXVerticalNavigation`），
+        // 材质在该函数内按 Ios27 换 glasmio 玻璃面板。
+    }
+    // 🔴🔴 2026-12-16（用户：「横屏 + 关闭分屏，不该出现这个底栏」）：
+    //   「横屏关分屏 ⇒ 不画底部导航栏（tab 挪到顶部）」这条闸门此前**只写在 glasmio 分支**
+    //   （上方 `if (!split) { if (landscape) return }`）。毛玻璃档走的是本处老引擎 ⇒
+    //   横屏 + 关分屏时仍把**竖屏 Column 底栏**画出来（4 图标胶囊 + 搜索圆 + 迷你栏重叠），
+    //   与顶部的 `MeloXTopTabBar` 同时出现 = 用户看到的「多出一条底栏」。
+    //   判据与 glasmio 分支同源：`landscape` 由调用方用同一个 `constraints` 算出（见参数 kdoc），
+    //   ⛔ 不要在这里自己读 `LocalConfiguration`（转屏期会与 `split` 错帧）。
+    //   ⚠ 侧栏档（`split && isSideRail`）不受影响：那时 `split=true`，本行不成立。
+    if (!split && landscape) return
     val tabsBackdrop = rememberLayerBackdrop()
     val dockScope = rememberCoroutineScope()
     val coupled = meloXChromeScrollCoupled(split, MeloXSettingsRuntime.splitNavigationPosition, MeloXSettingsRuntime.splitMiniPlayerPosition)
     val inlineMini = !split || (coupled && !MeloXSettingsRuntime.splitNavigationPosition.isSideRail)
     val rawProgress by animateFloatAsState(
         targetValue = if (minimized && coupled) 1f else 0f,
-        // 展开 / 收缩各用**一条完整弹簧**（方向不同、手感不同）：
-        //   · 展开 bounce 0.245 → ζ=0.755，过冲 2.68% → 外扩 6.02dp（左 2.01 / 右 4.01dp，
-        //     与搜索键的 7dp 缝留 3.00dp 视觉余量）—— 空间受限，所以收着弹、且**偏右**落；
-        //   · 收缩 bounce 0.300 → ζ=0.700，过冲 4.60% → 10.30dp —— 四周空出来了，放开弹。
-        // ⚠ 别让两个方向共用 spec：共用时保护邻居只剩「对展开方向事后压缩」一条路，
-        //   而压缩后的曲线不再是弹簧（阻尼包络仍是 0.30 的），手感与收缩方向不对等。
-        //   target 与 spec 在同一帧一起算 —— 方向就是 targetValue 本身。
-        animationSpec = if (minimized) BottomBarCollapseSpec else BottomBarExpandSpec,
+        // 🔴🔴 2026-12-13（用户：「弄底栏的上滑动效…按照液态玻璃模式来对齐」）：
+        //   展开/收缩两个方向原来各给一条弹簧（bounce .245 / .300、stiffness 250，
+        //   峰值过冲 2.68% / 4.60%），而液态档走的是 UIKit 的 ζ=.8 / response=.3
+        //   （过冲 1.5%）⇒ 同一个上滑手势，两档「弹」的程度不一样。
+        //   ⇒ 直接吃液态档那**同一条**弹簧（`meloXGlasmioNavSpring`，单一真相源）。
+        //   ⚠ 外扩量随之从 6.02dp 降到约 2dp：液态档本来就是这个落点，
+        //     `NavExpandLeftShare` 的偏右分配仍成立，不需要重算（过冲变小只是更收敛）。
+        //   ⛔ 不要再改回 `BottomBarCollapseSpec` / `BottomBarExpandSpec` —— 那是旧口径，
+        //     改回就两档又分家了（这两个 spec 仍留给其它调用点）。
+        animationSpec = meloXGlasmioNavSpring(),
         label = "melox-tab-minimize-progress",
     )
 
@@ -2150,6 +3856,20 @@ private fun MeloXBottomChrome(
     // 几何值 = 弹簧本身（带符号限幅）。两侧对称、不过任何窗口 —— 详见 sprungFrac 注释：
     // 旧的窗口 [0.20,1.00] 在展开方向把几何钉死在弹簧峰值速度处，随后空转 246ms。
     val bounceFrac = sprungFrac(rawProgress)
+
+    // 🔴🔴 2026-12-13（用户：「弄底栏的上滑动效，还有距离屏幕的边距，按照液态玻璃模式来对齐」）：
+    //   下面两个量是液态档上滑动效里**毛玻璃档缺的两件**，补齐后两档手感才逐项相等：
+    //   ① **中心抬升**：展开 62dp / 收缩 48dp 都贴容器底 ⇒ 两态垂直中心差 (62−48)/2 = 7dp。
+    //      液态档收缩时把整块 chrome 上抬这 7dp（`bottomBarCenterLiftPx`），圆心才同高；
+    //      毛玻璃档此前没有这步 ⇒ 收缩圆比展开态「沉」了 7dp，看起来像往下掉。
+    //      ⚠ 用实参常量算（现在两档同源），⛔ 不要写死 7dp。
+    //   ② **跟手提示**：滚动中整体 5% 缩放（`glasmioNavigationScrollHint`，弹簧三档
+    //      response .3 / .1 / .5）。`scrollHintProgress` 之前只喂了 glasmio 分支，
+    //      老引擎从未接线 ⇒ 轻微上拉时「缩得发死」。
+    //      ⚠ 传的是 State 引用，在绘制期读 ⇒ 滚动不触发本层重组。
+    val centerLift = (ChromeExpandedSize - ChromeCompactSize) / 2 * progress
+    val hintProgress: State<Float> =
+        scrollHintProgress ?: compactProgress ?: remember { mutableFloatStateOf(0f) }
 
     val labelStage = smoothStep(progress, 0.00f, 0.32f)   // alpha 用，保持夹住
     val dropStage = smoothStep(progress, 0.78f, 1.00f)    // 容器高度，不参与过冲
@@ -2226,7 +3946,33 @@ private fun MeloXBottomChrome(
         coupledProgress = if (coupled) progress else 0f,
         navigationPosition = MeloXSettingsRuntime.splitNavigationPosition,
         miniPlayerPosition = MeloXSettingsRuntime.splitMiniPlayerPosition,
-        modifier = modifier.then(if (split) Modifier.stableNavigationBarsPadding() else Modifier),
+        modifier = modifier
+            .then(if (split) Modifier.stableNavigationBarsPadding() else Modifier)
+            // 🔴🔴 2026-12-13（用户：「补全侧边的实现」）：侧栏档的**纵向避让**。
+            //   侧栏胶囊是按 `meloXChromeOffsets` 在「整条可用高度」里**垂直居中**的
+            //   （vertical == 0 档），而迷你栏在横屏分屏时落在同一半屏的**底部**
+            //   （sheet collapsedContent，水平条 48dp）⇒ 竖柱底部的「搜索」项会被
+            //   迷你栏压住（真机截图：竖柱 97..955px、迷你栏 950..1050px）。
+            //   ⇒ 同半屏且有迷你栏时，把 Layout 的可用高度**底部让出 48+8dp**：
+            //     `meloXChromeOffsets` 的中心随之抬高 ⇒ 竖柱整条上移，与迷你栏不再重叠。
+            //   ⚠ 只在「nav 侧栏 + 迷你栏是同半屏的水平条」时生效，其它档位 padding=0
+            //     ⇒ 逐像素不变。
+            .padding(
+                bottom = if (split &&
+                    MeloXSettingsRuntime.splitNavigationPosition.isSideRail &&
+                    hasMedia &&
+                    // 🔴 2026-12-13：迷你栏**也在侧栏档**时两根竖柱是**并排**的
+                    //   （`meloXChromeArea` 自动内缩），底部不再有横条压住竖柱
+                    //   ⇒ 不再让出 56dp，否则竖柱会被无谓地抬高一截。
+                    !MeloXSettingsRuntime.splitMiniPlayerPosition.isSideRail &&
+                    MeloXSettingsRuntime.splitMiniPlayerPosition.right ==
+                    MeloXSettingsRuntime.splitNavigationPosition.right
+                ) {
+                    com.lladlam.melox.ui.player.MeloXMiniPlayerHeight + 8.dp
+                } else {
+                    0.dp
+                },
+            ),
         miniPlayer = {
             Box(
                 Modifier
@@ -2307,7 +4053,13 @@ private fun MeloXBottomChrome(
                     detectTapGestures { }
                 },
             )
-            val horizontalMargin = 12.dp
+            // 🔴🔴 2026-12-13（用户：「距离屏幕的边距，按照液态玻璃模式来对齐」）：
+            //   12dp → 直接引用液态档的 [MeloXChromeHorizontalMargin]（20dp）。
+            //   之前两档左右边距不同（毛玻璃 12dp / 液态 20dp），切换材质时底栏宽度会跳 16dp；
+            //   现在同源 ⇒ 胶囊宽度、迷你栏宽度、搜索键右缘三处一起对齐（它们都由本值推导）。
+            //   ⚠ 本值同时决定 `expandedNavWidth` / `compactMiniWrapperWidth` / `miniWrapperX`，
+            //     改一处全动，⛔ 不要在其中任一处再写死数字。
+            val horizontalMargin = MeloXChromeHorizontalMargin
             // ⚠⚠ 2026-10-26 用户口径：**收缩态那两个圆必须等大** ——
             //   右圆 = 搜索键，收缩态 `searchSize` = [ChromeCompactSize] = 46dp（46×46 正圆）；
             //   左圆 = nav 胶囊，收缩态高度本来就是 [ChromeCompactSize] = 46dp，
@@ -2368,8 +4120,11 @@ private fun MeloXBottomChrome(
             // ⚠ 这里**不能**给 `splitBottomDock`（分栏 + 底部档 + 不同边）开特例：
             //   那一档 `inlineMini=false`，本 Box 整段不执行（迷你栏由 `MeloXPositionedChrome`
             //   独立摆放并按中心线对齐）。而同边时 `splitBottomDock` 已为 false
-            //   ⇒ 66↔0 的 lift 一律保持原语义，与竖屏完全一致（2026-10-20 用户裁定）。
-            val miniLift = lerpDpBouncy(66.dp, 0.dp, bounceFrac) * mediaReveal
+            //   ⇒ 75↔0 的 lift 一律保持原语义，与竖屏完全一致（2026-10-20 用户裁定）。
+            // 🔴 2026-11-13（用户：「迷你栏位置调上一点，现在太靠底栏了，间距跟之前
+            //   kyant0 版本一样」）：66 → 75dp（kyant0 时代 72dp + 3dp 下移 = 75dp），
+            //   与 glasmio 分支 `MeloXMiniLift`（75dp）同值，两档材质观感一致。
+            val miniLift = lerpDpBouncy(75.dp, 0.dp, bounceFrac) * mediaReveal
             // 收缩态下播放栏需与两侧底栏按钮/搜索键共中心线。
             // 实测播放栏整体比按钮高 1dp（top/bottom 各差 4px），
             // 这里随收缩进度补一个 1dp 下移，把两者垂直中心压平。
@@ -2381,21 +4136,22 @@ private fun MeloXBottomChrome(
                         .align(Alignment.BottomStart)
                         .offset(
                             x = miniWrapperX,
-                            y = -miniLift + miniCenterAlignNudge,
+                            // 🔴 2026-12-13（对齐液态档）：收缩态迷你栏与两圆**同一个容器**
+                            //   上抬 7dp（液态档整块 chrome 抬升时迷你栏一起走）。
+                            //   ⚠ 漏掉 ⇒ 收缩后迷你栏比两圆低 7dp，「同一容器结构对齐」就破了。
+                            y = -miniLift + miniCenterAlignNudge - centerLift,
                         )
                         .width(miniWrapperWidth),
                 ) {
                     miniPlayer(progress)
                 }
+
+                // 收缩态三件套的「靠近融球」由官方 BottomNavigationContact（SDF 场）统一合成，
+                // 不再在这里用几何细颈补。官方 chrome 已开启时本段不执行。
             }
 
             // ════════════════════════════════════════════════════════════════════════
-            //  一比一复刻 BiliNext `LiquidGlassTabsBar.kt`（2026-09-25 用户指令）
-            //
-            //  权威源：D:/bilinext/app/src/main/java/com/android/bilinext/ui/
-            //          components/LiquidGlassTabsBar.kt   （Apache-2.0 → GPL-3.0 允许）
-            //
-            //  BiliNext 三层结构（原值，**不再自创**）：
+            //  MeloX 液态三层底栏结构（原值，**不再自创**）：
             //    L1 可见面板   : height = maxHeight(= navHeight)
             //                    + padding(horizontal = 10dp)
             //                    + vibrancy + blur(8dp) + lens(24dp·aspectScale, 24dp)
@@ -2418,16 +4174,15 @@ private fun MeloXBottomChrome(
             //    ⇒ 源码 L101-102 的恒等式：
             //       「水珠 = Layer 2 高度，且都小于 Layer 1，让水珠边缘恰好触及 Layer 2 边界」
             //
-            //  ⚠ 本项目的两处**保留差异**（用户口径优先，不跟 BiliNext 改）：
-            //    ① 指示器颜色 = 黑/白（MeloX 用户拍板「指示器是黑白，不是蓝色」），
-            //       BiliNext 的 accent 蓝只染 L2 的 tab 图标。
-            //    ② 选中 tab 图标用红色（MeloX 既有主题口径），非 BiliNext 的 accent 蓝。
+            //  ⚠ 本项目的两处**保留差异**（用户口径优先）：
+            //    ① 指示器颜色 = 黑/白（MeloX 用户拍板「指示器是黑白，不是蓝色」）。
+            //    ② 选中 tab 图标用红色（MeloX 既有主题口径）。
             // ════════════════════════════════════════════════════════════════════════
             // ⚠ 这里**不能再读 `isMeloXDarkTheme()`** —— 必须接同一个 `LocalBottomBarTone`，
             //   否则在 d 处于中间态时，容器色 / 指示器色会与别层的进度脱节。
             val tone = bottomBarTone()
-            val frostedGlass = MeloXSettingsRuntime.frostedGlassEnabled
-            // BiliNext L131-133：containerColor = 0xFAFAFA/0x121212 @ 0.35
+            val frostedGlass = meloXChromeFrosted()
+            // containerColor = 0xFAFAFA/0x121212 @ 0.35
             val containerColor = lerp(
                 Color(0xFFFAFAFA).copy(0.35f),
                 Color(0xFF121212).copy(0.35f),
@@ -2439,7 +4194,12 @@ private fun MeloXBottomChrome(
             // 与 accentColor 联动：终色 = (1−a)×源 + a×涂层；源色纯红 ⇒
             //   黑涂层下极限红 0xFFD10000；白涂层 0.25 下终色 = 0xFFFF4000（R=1, G=0.25）。
             val selectionTint = lerp(
-                Color.Black.copy(0.18f),
+                // 🔴 2026-11-10 对齐 Glasmio：实测它的选中胶囊只比底栏暗 **11 级**
+                //   （230 vs 241，≈ Black 4.5%），而 MeloX 原为 Black 18%
+                //   （实测 197 vs 235，暗 38 级）—— 太重，看起来像一块灰补丁，
+                //   而不是"浮起的一小片玻璃"。浅色降到 0.05。
+                //   深色维持白 0.25：深色面上提亮比压暗更接近原生选中态。
+                Color.Black.copy(0.05f),
                 Color.White.copy(0.25f),
                 tone,
             )
@@ -2449,6 +4209,24 @@ private fun MeloXBottomChrome(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .offset(x = navOffsetX, y = 0.dp)
+                    // 🔴🔴 2026-12-13（对齐液态档上滑动效）：收缩时整块上抬
+                    //   (展开 62 − 收缩 48)/2 = 7dp ⇒ 两态垂直中心同高（见 `centerLift`）。
+                    //   ⚠ 必须用 lambda 版 offset（Dp 版不能叠在 x 偏移上算 px），
+                    //     与上面的 `offset(x = …)` 串联累加。
+                    .offset { IntOffset(0, -centerLift.roundToPx()) }
+                    // 🔴🔴 2026-12-13（对齐液态档上滑动效）：滚动中整体 5% 缩放（跟手提示）。
+                    //   支点与液态档同源：距顶 9dp（meilox `navPivot` 的同一口径），
+                    //   ⇒ 缩放时底边不动、只往上收，与胶囊贴底/抬升的几何自洽。
+                    .then(
+                        Modifier.glasmioNavigationScrollHint(hintProgress) {
+                            TransformOrigin(
+                                0.5f,
+                                if (size.height > 0f) {
+                                    (9f.dp.toPx() / size.height).coerceIn(0f, 1f)
+                                } else 0.5f,
+                            )
+                        },
+                    )
                     .width(navWidth)
                     .height(navHeight)
                     // ★ 2026-10-26（打开动画性能 B 方案）：把 **nav 胶囊玻璃面的窗口矩形**
@@ -2463,12 +4241,12 @@ private fun MeloXBottomChrome(
                 val density = LocalDensity.current
                 val tabCount = primaryTabs.size.coerceAtLeast(1)
 
-                // BiliNext L152-156：tabWidth = (maxWidth − 20dp) / n（= 两侧 10dp padding）
+                // tabWidth = (maxWidth − 20dp) / n（= 两侧 10dp padding）
                 val tabWidth = (maxWidth - 20.dp) / tabCount
                 val tabWidthPx = with(density) { tabWidth.toPx() }
 
                 // ★ 核心恒等式：水珠与 Layer 2 **等高**，两者都比 Layer 1 矮 8dp
-                //   （BiliNext：L1=55dp / L2=DropletHeight=47dp / L3=47dp）
+                //   （L1=55dp / L2=DropletHeight=47dp / L3=47dp）
                 val dropletHeight = (navHeight - 8.dp).coerceAtLeast(1.dp)
                 // 🔴 2026-10-27 横屏修（用户报「横屏长按指示器折射范围错了、折进 tab」）：
                 //   折射深度必须按**实际水珠/胶囊高度**换算，而不是写死竖屏的绝对值。
@@ -2519,7 +4297,7 @@ private fun MeloXBottomChrome(
                 val currentSelectedIndex by rememberUpdatedState(selectedIndex)
                 val currentDropletWidthPx by rememberUpdatedState(with(density) { dropletWidth.toPx() })
 
-                // BiliNext L158-166 面板 recoil：拖动时整条面板轻微反向偏移
+                // 面板 recoil：拖动时整条面板轻微反向偏移
                 val panelOffsetAnim = remember { Animatable(0f) }
                 val panelOffset by remember(density) {
                     derivedStateOf {
@@ -2539,7 +4317,7 @@ private fun MeloXBottomChrome(
                         valueRange = 0f..(tabCount - 1).toFloat(),
                         visibilityThreshold = 0.001f,
                         initialScale = 1f,
-                        // BiliNext L185：pressedScale = 78/56
+                        // pressedScale = 78/56
                         pressedScale = 78f / 56f,
                         onTap = { position ->
                             // ⚠ position.x 是**水珠局部**坐标（手势挂在 L3 水珠 Box 上，
@@ -2600,7 +4378,7 @@ private fun MeloXBottomChrome(
                     PublicInteractiveHighlight(
                         animationScope = dockScope,
                         position = { size, _ ->
-                            // BiliNext：(value + 0.5) × tabWidthPx + panelOffset
+                            // 落点 = (value + 0.5) × tabWidthPx + panelOffset
                             Offset(
                                 (dampedDock.value + 0.5f) * currentTabWidthPx + panelOffset,
                                 size.height / 2f,
@@ -2609,10 +4387,64 @@ private fun MeloXBottomChrome(
                     )
                 }
 
+                // 🔴 2026-11-28（puff 移植，对齐 glasmio demo 0.1.4 的 q 弹）：
+                //   demo 水珠的「横向拉伸→过冲回弹」不是弹簧 scaleX、也不是 velocity，
+                //   而是独立的 platterPuff（UIKit platter 抬升量）：
+                //     isPressed → platterPuff 0→1（press 阻尼 .625 欠阻尼 ⇒ 过冲）
+                //     panelPressScale = 1 + puffLiftPoints × platterPuff / flexLongDimension
+                //   形变基数从 dampedDock.scaleX 换成 panelPressScale。
+                val platterPuff = remember { Animatable(0f, 0.001f) }
+                val puffFlexLong = with(density) {
+                    maxOf(maxWidth.toPx(), navHeight.toPx()) / density.density
+                }
+                val puffFlexShort = with(density) {
+                    minOf(maxWidth.toPx(), navHeight.toPx()) / density.density
+                }
+                val puffSizeProgress = if (puffFlexLong < 120f) 0f
+                    else ((puffFlexShort - 44f) / 116f).coerceIn(0f, 1f)
+                val puffSpringProgress = if (puffFlexLong < 120f) 0f
+                    else ((puffFlexLong - 44f) / 116f).coerceIn(0f, 1f)
+                val puffLiftPoints = 16f - 12f * puffSizeProgress
+                val puffPressSpring = spring<Float>(
+                    dampingRatio = 0.625f,
+                    stiffness = (4.0 * PI * PI /
+                        (0.262 + (0.314 - 0.262) * puffSpringProgress).let { it * it }).toFloat(),
+                    visibilityThreshold = 0.001f,
+                )
+                val puffReleaseSpring = spring<Float>(
+                    dampingRatio = lerp(0.375f, 0.6f, puffSpringProgress),
+                    stiffness = (4.0 * PI * PI /
+                        (0.4 + (0.36 - 0.4) * puffSpringProgress).let { it * it }).toFloat(),
+                    visibilityThreshold = 0.001f,
+                )
+                LaunchedEffect(dockHighlight.isPressed.value, puffPressSpring, puffReleaseSpring) {
+                    val pressed = dockHighlight.isPressed.value
+                    platterPuff.animateTo(
+                        if (pressed) 1f else 0f,
+                        if (pressed) puffPressSpring else puffReleaseSpring,
+                    )
+                }
+                val panelPressScale = {
+                    1f + puffLiftPoints * platterPuff.value / puffFlexLong.coerceAtLeast(1f)
+                }
+                // 🔴 2026-11-28（对齐 demo q 弹）：点击 tab 的 puff 脉冲。
+                //   demo 的 press()→select→release() 是 press 尚未跑完就被 release 打断，
+                //   欠阻尼 release 从峰值附近回冲 ⇒ 到位那一下「过冲收缩再回弹」。
+                //   ⚠ 只挂展开态 RootTabButton.onClick；拖拽落格走 onDragStopped，不经过这里，
+                //     与 3326 行的 isPressed 按压链物理分离，不会双重驱动。
+                val puffClickPulse = {
+                    dockScope.launch { platterPuff.animateTo(1f, puffPressSpring) }
+                    dockScope.launch {
+                        // 让 press 先涨到接近峰值（press response≈0.27s）再打断。
+                        kotlinx.coroutines.delay(120L)
+                        platterPuff.animateTo(0f, puffReleaseSpring)
+                    }
+                }
+
                 val tabsBackdrop = rememberLayerBackdrop()
-                // BiliNext L245：L2 的 tab 缩放（按压时图标放大 1.2×，只作用于捕获层内容）
+                // L2 的 tab 缩放（按压时图标放大 1.2×，只作用于捕获层内容）
                 val tabScale: () -> Float = { lerp(1f, 1.2f, dampedDock.pressProgress) }
-                // BiliNext L130：`accentColor = if (isDarkTheme) TabAccentDark else TabAccentLight`。
+                // 参考：`accentColor = if (isDarkTheme) TabAccentDark else TabAccentLight`。
                 // MeloX 保留自己的口径 —— 强调色 = 主题红（与选中 tab / 收缩态圆心标一致）。
                 // 2026-10-02 终版：**极限红方案**（用户拍板「不要求 iOS 红，红色够明显即可，
                 // 暗红也没关系」）。源色 = 纯红 0xFFFF0000，G/B 归零 ⇒ 混色后饱和度最大：
@@ -2624,7 +4456,7 @@ private fun MeloXBottomChrome(
                 // meloXAccent()。
                 val accentColor = if (MeloXSettingsRuntime.accentHex.isEmpty()) Color(0xFFFF0000) else meloXAccent()
 
-                // ══ Layer 1：可见面板（BiliNext 原样）════════════════════════════
+                // ══ Layer 1：可见面板 ════════════════════════════════
                 // ⚠ **收缩态必须把 tab 行淡出**（2026-09-25 修 bug）：
                 //   `navWidth` 会从展开 272dp 弹簧到 `compactSize` 48dp，而本 Row 里是
                 //   `primaryTabs.forEach { RootTabButton(weight(1f)) }` —— 4 个 tab 在
@@ -2634,25 +4466,85 @@ private fun MeloXBottomChrome(
                 //     **图标那层**隐去，收缩态改由下面的 compact 层渲染单个圆心标。
                 //   ⚠ 淡出必须只作用在**内容**上，不能连 `meloXLiquidBottomBar` 一起淡 ——
                 //     面板玻璃在收缩全程都得在（否则收缩中胶囊会闪一下消失）。
-                Row(
+                // ── 2026-11-11（两档）：nav 胶囊材质 —— Frosted 档走**原 MeloX 引擎**
+                //   （kyant0 `meloXLiquidBottomBar`，`LocalMeloXChromeFrosted=true` 时内部
+                //   走 frosted 分支：blur(8dp) 不折射，且 backdrop==null 时回落实心底色，
+                //   安卓 13 以下 / 低端机可用）。Ios27 档不经过本段（在 `MeloXBottomChrome`
+                //   顶部已分流去 `MeloXGlasmioOfficialChrome`）。
+                Box(
                     modifier = Modifier
                         .graphicsLayer { translationX = panelOffset }
-                        .meloXLiquidBottomBar(
-                            shape = navShape,
-                            tint = bottomLiquidGlassTint(),
-                            surfaceColor = bottomGlassSurfaceColor(),
-                            // 官方 LiquidBottomTabs L174-179：面板随水珠按压整体膨胀
-                            // （scale = 1 + 16dp/width · p）。原先写死 0f，长按无反馈。
-                            pressProgress = dampedDock.pressProgress,
-                            // ★ 唯一的亮度采样录制点（2026-10-19）。搜索键/水珠/
-                            //   迷你栏都**不能**传，否则互相覆盖。
-                            luminanceLayer = LocalBottomBarLuminanceLayer.current,
-                        )
                         .then(dockHighlight.modifier)
                         .height(navHeight)
                         .fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .meloXLiquidBottomBar(
+                                shape = navShape,
+                                tint = bottomLiquidGlassTint(),
+                                surfaceColor = bottomGlassSurfaceColor(),
+                                pressProgress = dampedDock.pressProgress,
+                                luminanceLayer = LocalBottomBarLuminanceLayer.current,
+                                // 🔴 2026-11-13（用户：「横屏分屏模式底栏只有毛玻璃，没有液态」）：
+                                //   旧引擎底栏默认 `lensRadius = 24dp`。横屏分屏底部 dock 档
+                                //   （`splitBottomDock`）胶囊被钉到 48dp 高 ⇒ 24dp ≡ 半高，
+                                //   kyant0 的 `lens` 折射球面在「整个胶囊」上展开、AGSL 采样环
+                                //   贴边 → 观感退化成 blur 毛玻璃（与 2026-11-02 迷你栏收缩态
+                                //   同一个机理）。⇒ 按档位把折射半径压到半高以内：48dp 档取
+                                //   8dp（迷你栏同款），正常 57↔46dp 档维持默认 24dp 不变。
+                                lensRadius = if (splitBottomDock) 8.dp else 24.dp,
+                                refractionHeight = if (splitBottomDock) 8.dp else 24.dp,
+                            ),
+                    )
+                    // port/glasmio：选中水珠**保留 MeloX 原版 kyant0 实现**。
+                    //   ⛔ 用户明确否定「给水珠也加一层 Glasmio Clear 玻璃」；水珠不是
+                    //   独立玻璃面，删掉它反而让 tab 图标像浮在底栏上。
+                    val indicatorAlpha by animateFloatAsState(
+                        targetValue = if (dockExpanded && selectedTab != AppTab.Search) 1f else 0f,
+                        animationSpec = spring(stiffness = 180f, dampingRatio = 0.7f),
+                        label = "melox-indicator-alpha",
+                    )
+                    if (indicatorAlpha > 0.001f && !frostedGlass) {
+                        Box(
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    translationX = with(density) { 10.dp.toPx() } +
+                                        (dampedDock.value + 0.5f) * tabWidthPx -
+                                        size.width / 2f +
+                                        panelOffset
+                                    alpha = indicatorAlpha
+                                }
+                                .padding(horizontal = 10.dp)
+                                .then(dockHighlight.gestureModifier)
+                                .then(dampedDock.modifier)
+                                .meloXLiquidTabSelection(
+                                    shape = Capsule(),
+                                    selected = true,
+                                    tint = selectionTint,
+                                    panelBackdrop = tabsBackdrop,
+                                    pressProgress = dampedDock.pressProgress,
+                                    dropletHeight = dropletHeight,
+                                    lensDepthScale = if (splitBottomDock) 0.7f else 1f,
+                                    layerBlock = {
+                                        // 🔴 2026-11-28（puff 移植，对齐 demo 0.1.4 q 弹）：
+                                        //   形变基数 = platterPuff 派生的 panelPressScale（不是
+                                        //   dampedDock.scaleX 弹簧）—— press 阻尼 .625 过冲 ⇒
+                                        //   水珠横向鼓大再回弹，即 demo 那一下 q 弹。
+                                        //   velocity 除法照 demo 叠加（拖拽时非零，点击时 0）。
+                                        val panel = panelPressScale().finiteOrZero()
+                                        val velocity = (dampedDock.velocity / 10f).finiteOrZero()
+                                        scaleX = (panel / (1f - (velocity * 0.75f).coerceIn(-0.2f, 0.2f))).finiteOrZero()
+                                        scaleY = (panel * (1f - (velocity * 0.25f).coerceIn(-0.2f, 0.2f))).finiteOrZero()
+                                    },
+                                )
+                                .height(dropletHeight)
+                                .width(dropletWidth),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                        }
+                    }
                     // 内容层：随收缩进度淡出（不含面板材质）
                     Row(
                         modifier = Modifier
@@ -2665,7 +4557,7 @@ private fun MeloXBottomChrome(
                             RootTabButton(
                                 title = tab.titleFor(source),
                                 glyph = glyph,
-                                // BiliNext L364：可见面板的图标**永远用未激活色**，
+                                // 可见面板的图标**永远用未激活色**，
                                 // 强调色只来自 L2 捕获层透出（`colorFilterTint = null` ⇒
                                 // 这里的 `selected` 已无着色作用，仅用于关掉点击后的 shape 语义）。
                                 selected = false,
@@ -2674,18 +4566,23 @@ private fun MeloXBottomChrome(
                                 //   L2 那张「全染强调色」的捕获层也就无从被采样 ⇒ 强调色彻底失去出口，
                                 //   选中 tab 会退化成和未选中完全一样。⇒ 让 L1 自己上色。
                                 //   与 `selected` 解耦的原因见 `RootTabButton` 的参数注释。
-                                selectedTint = frostedGlass && tab == selectedTab,
+                                // port/glasmio：常态水珠不再采样 L2 捕获层染红 ⇒
+                                //   选中红由 L1 图标直接给（毛玻璃模式口径不变）。
+                                selectedTint = tab == selectedTab,
                                 contentColor = if (tab == selectedTab) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f) else null,
                                 labelAlpha = labelAlpha,
                                 interactive = dockExpanded,
                                 compactMetrics = splitBottomDock,
-                                onClick = { onSelect(tab) },
+                                onClick = {
+                                    puffClickPulse()
+                                    onSelect(tab)
+                                },
                             )
                         }
                     }
                 }
 
-                // ══ 收缩态圆心标（MeloX 既有惯例，BiliNext 的「末位 tab 居中」等价物）════
+                // ══ 收缩态圆心标（MeloX 既有惯例：末位 tab 居中的等价物）════
                 //   收缩后胶囊只剩 48dp 宽，4 个 tab 放不下 ⇒ 只留**当前选中 tab**的图标，
                 //   居中、红色、25dp。`expandedLayerAlpha`/`compactLayerAlpha` 是一条交叉淡入
                 //   淡出（0.43~0.72 淡出旧层 / 0.52~0.82 淡入新层），中间有重叠区，避免闪空。
@@ -2706,6 +4603,13 @@ private fun MeloXBottomChrome(
                     //      **仅在收缩态**（compactLayerAlpha>0.5f）挂 clickable 调 onSelect(selectedTab)
                     //     （onSelect 在调用方会把 tabBarMinimized=false ⇒ 展开）。
                     //   ⚠ 展开态不挂 clickable，否则会抢掉 L1 tab 的点击 / 水珠拖拽。
+                    // 🔴🔴 2026-11-13（用户：「点击搜索页后，底栏首页点了没反应，回不到首页」）：
+                    //   搜索页时收缩胶囊显示的是**占位房子**（`compactGlyph` = Home，因为搜索
+                    //   不是左侧 nav 的一员）。但旧逻辑点它 = `onSelect(AppTab.Search)` ——
+                    //   switching=false，只把底栏展开、**页面不切**。用户看到房子以为能回首页，
+                    //   连点几下都「没反应」。
+                    //   ⇒ 选中搜索时的占位房子点击直接回首页（房子=首页的心智模型）；
+                    //     非搜索选中态的缩写图标仍走「点它=展开当前 tab」原语义。
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -2713,7 +4617,13 @@ private fun MeloXBottomChrome(
                             .zIndex(2f)
                             .then(
                                 if (compactLayerAlpha > 0.5f) {
-                                    Modifier.clickable { onSelect(selectedTab) }
+                                    Modifier.clickable {
+                                        if (selectedTab == AppTab.Search) {
+                                            onSelect(AppTab.Home)
+                                        } else {
+                                            onSelect(selectedTab)
+                                        }
+                                    }
                                 } else {
                                     Modifier
                                 },
@@ -2733,7 +4643,7 @@ private fun MeloXBottomChrome(
                     }
                 }
 
-                // ══ Layer 2：隐形捕获层（BiliNext 原样，**一块真玻璃**）══════════
+                // ══ Layer 2：隐形捕获层（**一块真玻璃**）══════════
                 CompositionLocalProvider(LocalGlassTabScale provides tabScale) {
                     Row(
                         modifier = Modifier
@@ -2767,7 +4677,7 @@ private fun MeloXBottomChrome(
                                 // 必须与 L1 可见面板同源，否则水珠采样出来的那一格
                                 // 图标/字号与旁边面板不一致（像素级错位）。
                                 compactMetrics = splitBottomDock,
-                                // kyant0 / BiliNext 的「划过才变色」核心：
+                                // 「划过才变色」的核心逻辑：
                                 //   整层 tab 全染强调色（层 alpha=0 看不见），
                                 //   水珠一采样 ⇒ 只把它盖住那一格"照"出来。
                                 colorFilterTint = accentColor,
@@ -2777,76 +4687,10 @@ private fun MeloXBottomChrome(
                     }
                 }
 
-                // ══ Layer 3：水珠指示器（BiliNext 原样，**缩放真的生效**）════════
-                // BiliNext L444-448：alpha 走弹簧（不是二值开关），退出搜索时同步淡出
+                // ══ Layer 3：水珠指示器（**缩放真的生效**）════════
+                // alpha 走弹簧（不是二值开关），退出搜索时同步淡出
                 // ⚠ 选中搜索键时左侧指示器消失：搜索不在 primaryTabs 里、没有对应水珠格，
                 //   仍挂着会停在上一格导致「选中态错位」。所以选搜索时 target 直接归 0。
-                val indicatorAlpha by animateFloatAsState(
-                    targetValue = if (dockExpanded && selectedTab != AppTab.Search) 1f else 0f,
-                    animationSpec = spring(stiffness = 180f, dampingRatio = 0.7f),
-                    label = "melox-indicator-alpha",
-                )
-                if (indicatorAlpha > 0.001f && !frostedGlass) {
-                    // ⚠ 原先这里建了一个 `rememberCombinedBackdrop(...)` 赋给 `indicatorBackdrop`
-                    //   但**从未被使用**（真正生效的是下面 `meloXLiquidTabSelection` 内部按
-                    //   `(LocalMeloXBackdrop, panelBackdrop = tabsBackdrop)` 自己建的那一枚）。
-                    //   它白白多占一整张 GPU 图层，且因为挂在 `if (indicatorAlpha > 0.001f && ...)`
-                    //   这个条件分支里，水珠每次显隐都会重新分配/释放一次 —— 低端机上等于
-                    //   反复抖动一大块显存。已删除；组合关系由 `meloXLiquidTabSelection` 内部负责。
-                    Box(
-                        modifier = Modifier
-                            .graphicsLayer {
-                                // BiliNext L489-494：
-                                //   tx = 10dp + (value + 0.5)·tabWidthPx − size.width/2 + panelOffset
-                                translationX = with(density) { 10.dp.toPx() } +
-                                    (dampedDock.value + 0.5f) * tabWidthPx -
-                                    size.width / 2f +
-                                    panelOffset
-                                alpha = indicatorAlpha
-                            }
-                            .padding(horizontal = 10.dp)
-                            .then(dockHighlight.gestureModifier)
-                            .then(dampedDock.modifier)
-                            .meloXLiquidTabSelection(
-                                shape = Capsule(),
-                                selected = true,
-                                tint = selectionTint,
-                                panelBackdrop = tabsBackdrop,
-                                pressProgress = dampedDock.pressProgress,
-                                // 🔴 横屏修：把**实际水珠高度**传进去，lens 换算系数按它现算
-                                //   （竖屏 49dp→49/56=0.875 不变；横屏 40dp→40/56≈0.714）。
-                                dropletHeight = dropletHeight,
-                                // 🔴 2026-11-07 横屏修（用户报「横屏小底栏按住 tab 的水珠折射
-                                //   范围过大、垂直同时折到图标和文字」）：横屏 splitBottomDock
-                                //   水珠仅 40dp 高，且 compactMetrics 图标+文字挤得更满，
-                                //   即便折射已按 40/56 等比换算，同样的相对深度在矮而满的
-                                //   水珠里也容易刮到文字行。⇒ 横屏档额外收紧折射到 0.7×，
-                                //   让折射带只碰图标、不再折进文字；竖屏保持 1f 不变。
-                                lensDepthScale = if (splitBottomDock) 0.7f else 1f,
-                                // ★ BiliNext L534-541：缩放**照抄**，因为水珠挂了
-                                //   dampedDock.modifier ⇒ press() 对整个子树生效，
-                                //   scaleX/scaleY 会真的走到 pressedScale = 78/56。
-                                layerBlock = {
-                                    // ⚠ 这段是**裸变换**，直接写进 HWUI RenderNode 的变换矩阵。
-                                    //   `dampedDock.scaleX/velocity` 由弹簧驱动，必须保证
-                                    //   NaN / ±Inf 不进矩阵（矩阵不可逆 ⇒ 绘制结果未定义，
-                                    //   在能跑玻璃的机型上就是一次「自身原因」的异常）。
-                                    //   正常区间数值恒等，观感零变化。
-                                    scaleX = dampedDock.scaleX.finiteOrZero()
-                                    scaleY = dampedDock.scaleY.finiteOrZero()
-                                    val velocity = (dampedDock.velocity / 10f).finiteOrZero()
-                                    scaleX /= 1f - (velocity * 0.75f).coerceIn(-0.2f, 0.2f)
-                                    scaleY *= 1f - (velocity * 0.25f).coerceIn(-0.2f, 0.2f)
-                                    scaleX = scaleX.finiteOrZero()
-                                    scaleY = scaleY.finiteOrZero()
-                                },
-                            )
-                            .height(dropletHeight)
-                            .width(dropletWidth),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                    }
-                }
             }
 
             val searchContentDescription = stringResource(R.string.tab_search)
@@ -2854,18 +4698,36 @@ private fun MeloXBottomChrome(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .offset(x = -horizontalMargin, y = 0.dp)
+                    // 🔴🔴 2026-12-13（对齐液态档上滑动效）：与左侧胶囊**同一条**中心抬升
+                    //   + 同一条 5% 跟手缩放（液态档里 nav 与搜索球在同一个包裹层里，
+                    //   两者本来就是一起动；这里分别挂同源参数才等价）。
+                    //   ⚠ 漏掉任一侧 ⇒ 收缩后两圆一高一低。
+                    .offset { IntOffset(0, -centerLift.roundToPx()) }
+                    .then(
+                        Modifier.glasmioNavigationScrollHint(hintProgress) {
+                            TransformOrigin(
+                                0.5f,
+                                if (size.height > 0f) {
+                                    (9f.dp.toPx() / size.height).coerceIn(0f, 1f)
+                                } else 0.5f,
+                            )
+                        },
+                    )
                     .size(searchSize)
                     // ★ 2026-10-26（打开动画性能 B 方案）：搜索键玻璃面的窗口矩形。
                     .onGloballyPositioned { chromeOcclusion.searchRect = it.boundsInWindow() }
-                    // 搜索键材质与底栏 nav 胶囊完全同源：同样走
-                    // meloXLiquidBottomBar（vibrancy + blur + lens，且只叠
-                    // surfaceColor、不额外加 Screen 白纱与 Hue tint），
-                    // 避免观感与左侧底栏对不上。
+                    // ★ 2026-11-11（两档）：Frosted 档与 nav 胶囊同源 ——
+                    //   ⛔ 不再叠 Glasmio 面板（`LocalMeloXChromeFrosted=true` 时
+                    //   `meloXLiquidBottomBar` 内部自动走 frosted blur 分支）。
                     .meloXLiquidBottomBar(
                         shape = Capsule(),
                         tint = bottomLiquidGlassTint(),
                         surfaceColor = bottomGlassSurfaceColor(),
                         refractionHeight = lerpDp(10.dp, 8.dp, bounceFrac),
+                        // 🔴 2026-11-13（「横屏分屏只有毛玻璃」）：搜索键在 splitBottomDock
+                        //   档被钉到 48dp ⇒ 默认 lens 24dp ≡ 半高 ⇒ 折射退化成 blur。
+                        //   与 nav 胶囊同源修正（见 navShape 那处注释）。
+                        lensRadius = if (splitBottomDock) 8.dp else 24.dp,
                     )
                     .clickable(role = Role.Button) { onSelect(AppTab.Search) }
                     .semantics {
@@ -2908,40 +4770,237 @@ private fun MeloXVerticalNavigation(
     compactProgress: Float = 0f,
     reserveMiniSlot: Boolean = false,
 ) {
-    Box(modifier.fillMaxWidth().animateContentSize().padding(horizontal = 4.dp, vertical = 8.dp)) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .animateContentSize().padding(horizontal = 4.dp, vertical = 8.dp),
+    ) {
+        // ★ 2026-11-11（两档）：Frosted 档侧栏导航与底栏 nav 同源 ——
+        //   ⛔ 不再叠 Glasmio 面板（`LocalMeloXChromeFrosted=true` 时内部自动走
+        //   frosted blur 分支；backdrop==null 时回落实心底色，低端机可用）。
+        // 🔴 2026-11-14（用户：「横屏都走 glasmio」）：Ios27 档侧栏导航也换
+        //   glasmio 玻璃面板（液态玻璃材质；柱状布局 + 内容不变，只是玻璃质感
+        //   从 kyant0 折射换成 glasmio 光学，与竖屏/横屏 dock 完全同源）。
+        val glasmioSide = MeloXSettingsRuntime.bottomBarMaterial.material == MeloXBottomBarMaterial.Ios27 &&
+            LocalGlasmioBackdrop.current != null
+        if (glasmioSide) {
+            // 🔴🔴 2026-12-13（用户：「补全侧边的实现」）：侧栏整条**量成 0 高**的真因。
+            //   `MeloXGlasmioGlassPanel` 的内容槽被塞进 `GlassSurface(Modifier.matchParentSize())`
+            //   的 content slot，而 `matchParentSize` 的子项**不参与父 Box 测量**
+            //   ⇒ 父 Box 没有任何尺寸来源 ⇒ 面板量到 0×0，只剩外层 padding 的 16dp。
+            //   真机 SIDEDBG 实证：`verticalNav size=198 x 44`（= 72dp 宽、16dp 高），
+            //   侧栏因此整条不可见（屏幕上只剩左缘一条 198×44 的细线）。
+            //   ⇒ 由调用方**显式给高度**：每项 56dp + 上下 8dp。超出可用高度时
+            //     `height()` 仍会被父约束夹住，内容在 `verticalNavContent` 内部滚动。
+            val railItems = if (compactProgress > 0.5f) 2 else tabs.size + 1
+            MeloXGlasmioGlassPanel(
+                shape = Capsule(),
+                containerColor = bottomGlassSurfaceColor(),
+                modifier = Modifier.fillMaxWidth().height(56.dp * railItems + 16.dp),
+                appearance = MeloXSettingsRuntime.bottomBarMaterial.toGlasmioAppearance(),
+            ) { verticalNavContent(compactProgress, selectedTab, source, tabs, onSelect, reserveMiniSlot) }
+        } else {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .meloXLiquidBottomBar(
+                        shape = Capsule(),
+                        tint = bottomLiquidGlassTint(),
+                        surfaceColor = bottomGlassSurfaceColor(),
+                        luminanceLayer = LocalBottomBarLuminanceLayer.current,
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) { verticalNavContent(compactProgress, selectedTab, source, tabs, onSelect, reserveMiniSlot) }
+        }
+    }
+}
+
+/**
+ * 侧栏档迷你栏（迷你栏位置 = Left / Right）的高度。
+ *
+ * ⚠ 必须与原版 `MeloXIOSMiniPlayer(vertical = true)` 同口径：**236dp**
+ *   （`MeloXIOSMiniPlayer.kt` 的 `miniHeight = if (vertical) lerpDp(236.dp, 48.dp, compact)`）。
+ *   竖排内容：封面 40 + 标题两行 + 歌手一行 + 播放键 40 + 下一首 40，项间距 6dp。
+ *   ⛔ 别为了"好看"自行缩短 —— 用户明确对比过「比原版短」。
+ */
+private val MeloXSideMiniRailHeight = 236.dp
+
+/**
+ * 侧栏档的**竖排迷你栏**（用户 2026-12-13：「迷你栏的侧边没有补全」）。
+ *
+ * 为什么需要它：迷你栏位置的 `Left` / `Right` 是 `vertical == 0` 的**侧栏档**，
+ * 语义与导航侧栏一致 —— 一条贴边的竖柱。而 glasmio 迁移后，真实迷你栏被搬进了
+ * sheet 的 `collapsedContent`（只有「横向条」这一种形态），于是侧栏档的迷你栏
+ * 仍被画成横跨半屏的横条、还压在导航竖柱底部（真机截图实证）。
+ *
+ * 落位交给 `MeloXPositionedChrome`：它对 `position.isSideRail` 的槽位会把子项
+ * 约束成 `railWidth`（72dp）宽、摆在该侧边缘并垂直居中；同侧还有导航竖柱时
+ * 由 `meloXChromeArea` 自动**内缩一个 railWidth** ⇒ 两根竖柱并排、互不重叠。
+ * ⇒ 本组件只管**竖排内容与玻璃**，不自己算坐标。
+ *
+ * ⚠ 玻璃契约（本项目踩过多次）：面板必须**显式给高度**。`MeloXGlasmioGlassPanel`
+ *   的内容槽挂在 `matchParentSize()` 上，不参与父 Box 测量 ⇒ 不给高度就量成 0×0。
+ */
+@Composable
+private fun MeloXSideMiniRail(
+    canOpen: Boolean,
+    artworkUrl: String?,
+    title: String,
+    artist: String,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val glasmioSide = MeloXSettingsRuntime.bottomBarMaterial.material == MeloXBottomBarMaterial.Ios27 &&
+        LocalGlasmioBackdrop.current != null
+    val content: @Composable () -> Unit = {
         Column(
-            Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        ) {
+            // ── 封面 + 标题 + 歌手（整块点击 = 打开播放页，与横向迷你栏同语义）──
+            val artwork = com.lladlam.melox.ui.player.meilox.rememberMeiloxArtwork(artworkUrl)
+            Column(
+                Modifier.fillMaxWidth().clickable(enabled = canOpen, role = Role.Button, onClick = onClick),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(com.kyant.capsule.ContinuousRoundedRectangle(12.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (artwork != null) {
+                        Image(
+                            painter = artwork.second,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        // 无封面时给一块主题色兜底 + 音符，避免出现一个空洞。
+                        Box(
+                            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MeloXSymbolIcon(
+                                symbol = MeloXSymbol.MusicNote,
+                                modifier = Modifier.size(20.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                iconSize = 20.sp,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = title,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Text(
+                    text = artist,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            // ── 播放 / 暂停 ──
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .clickable(role = Role.Button, onClick = onTogglePlay),
+                contentAlignment = Alignment.Center,
+            ) {
+                MeloXSymbolIcon(
+                    symbol = if (isPlaying) MeloXSymbol.Pause else MeloXSymbol.Play,
+                    modifier = Modifier.size(20.dp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    iconSize = 20.sp,
+                )
+            }
+            // ── 下一首 ──
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .clickable(role = Role.Button, onClick = onNext),
+                contentAlignment = Alignment.Center,
+            ) {
+                MeloXSymbolIcon(
+                    symbol = MeloXSymbol.Next,
+                    modifier = Modifier.size(20.dp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    iconSize = 20.sp,
+                )
+            }
+        }
+    }
+    if (glasmioSide) {
+        MeloXGlasmioGlassPanel(
+            shape = Capsule(),
+            containerColor = bottomGlassSurfaceColor(),
+            modifier = modifier.fillMaxWidth().height(MeloXSideMiniRailHeight),
+            appearance = MeloXSettingsRuntime.bottomBarMaterial.toGlasmioAppearance(),
+        ) { content() }
+    } else {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(MeloXSideMiniRailHeight)
                 .meloXLiquidBottomBar(
                     shape = Capsule(),
                     tint = bottomLiquidGlassTint(),
                     surfaceColor = bottomGlassSurfaceColor(),
-                    // ★ 双栏（侧栏导航）时导航胶囊不在 1975 那个分支里，录制点搬到这里
-                    //   —— 两个分支互斥（见 `MeloXBottomChrome` 的 split/sideRail 判定），
-                    //   所以任意时刻只有一个面在 record。
-                    luminanceLayer = LocalBottomBarLuminanceLayer.current,
-                )
-                .verticalScroll(rememberScrollState())
-                .padding(vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            PluginUiEntries(PluginUiSlot.Navigation, compact = true, entryLabel = "扩展")
-            (if (compactProgress > .5f) listOf(
-                if (selectedTab == AppTab.Search) tabs.firstOrNull() ?: AppTab.Settings else selectedTab,
-                AppTab.Search,
-            ) else tabs + AppTab.Search).distinct().forEach { tab ->
-                if (tab == AppTab.Search && compactProgress > .5f && reserveMiniSlot) Spacer(Modifier.height(56.dp))
-                val active = tab == selectedTab
-                val color = if (active) meloXAccent() else MaterialTheme.colorScheme.onSurface
-                Column(
-                    Modifier.fillMaxWidth().height(56.dp)
-                        .semantics { selected = active }
-                        .clickable(role = Role.Tab, onClick = { onSelect(tab) }),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    RootGlyphIcon(tab.rootGlyph(), Modifier.size(24.dp), color, selected = active)
-                    Text(tab.titleFor(source), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = color)
-                }
+                ),
+        ) { content() }
+    }
+}
+
+/** 侧栏导航的竖排内容（图标 + 文字 + 滚动，材质由调用方决定）。 */
+@Composable
+private fun verticalNavContent(
+    compactProgress: Float,
+    selectedTab: AppTab,
+    source: MusicSource,
+    tabs: List<AppTab>,
+    onSelect: (AppTab) -> Unit,
+    reserveMiniSlot: Boolean,
+) {
+    Column(
+        Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        PluginUiEntries(PluginUiSlot.Navigation, compact = true, entryLabel = "扩展")
+        (if (compactProgress > .5f) listOf(
+            if (selectedTab == AppTab.Search) tabs.firstOrNull() ?: AppTab.Settings else selectedTab,
+            AppTab.Search,
+        ) else tabs + AppTab.Search).distinct().forEach { tab ->
+            if (tab == AppTab.Search && compactProgress > .5f && reserveMiniSlot) Spacer(Modifier.height(56.dp))
+            val active = tab == selectedTab
+            val color = if (active) meloXAccent() else MaterialTheme.colorScheme.onSurface
+            Column(
+                Modifier.fillMaxWidth().height(56.dp)
+                    .semantics { selected = active }
+                    .clickable(role = Role.Tab, onClick = { onSelect(tab) }),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                RootGlyphIcon(tab.rootGlyph(), Modifier.size(24.dp), color, selected = active)
+                Text(tab.titleFor(source), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = color)
             }
         }
     }
@@ -2966,7 +5025,7 @@ private fun RowScope.RootTabButton(
     // 原先这里有个 `dark: Boolean` 且完全没人用。改成「整棵子树插值配色」后，
     // 前景直接读 `colorScheme.onSurface` 就会跟着动 ⇒ 该参数连调用点一并删掉。
     interactive: Boolean = true,
-    // ⚠ **「指示器划过才变色」的全部机关就在这一个参数**（BiliNext `GlassTabItem.colorFilterTint`）：
+    // ⚠ **「指示器划过才变色」的全部机关就在这一个参数**（`colorFilterTint`）：
     //   非 null ⇒ 该 tab 无条件用这个颜色（`selected` 被无视），用于 **L2 隐形捕获层**，
     //   把整层 tab 都染成强调色；层本身 `alpha(0f)` 看不见，**只有水珠采样到的那一格会被"照"出来**
     //   ⇒ 水珠移到哪，哪格就亮成强调色 —— 不需要任何逐 tab 动画。
@@ -3003,7 +5062,7 @@ private fun RowScope.RootTabButton(
         animationSpec = spring(dampingRatio = 1f, stiffness = 1200f),
         label = "melox-tab-foreground",
     )
-    // BiliNext `GlassTabItem(scaleOverride = tabScale)` 的等价物：
+    // `GlassTabItem(scaleOverride = tabScale)` 的等价物：
     // Layer 2 捕获层里的 tab 内容随按压放大（1 → 1.2×），只影响**被水珠折射的那张图**。
     // 可见面板（Layer 1）不提供 LocalGlassTabScale ⇒ 默认恒 1f，不受影响。
     val tabScale = LocalGlassTabScale.current()
@@ -3079,7 +5138,7 @@ private fun RowScope.RootTabButton(
             modifier = Modifier.graphicsLayer { alpha = labelAlpha },
             fontSize = if (compactMetrics) 10.sp else 11.sp,
             lineHeight = if (compactMetrics) 11.sp else 13.sp,
-            // BiliNext L704：`colorFilterTint != null` 也算「强调」→ SemiBold
+            // `colorFilterTint != null` 也算「强调」→ SemiBold
             // ⚠ `selectedTint` 也算：液态模式下透过水珠看到的标签就是 SemiBold
             //   （L2 恒 `colorFilterTint != null`）⇒ 毛玻璃模式必须同字重，否则
             //   「切到毛玻璃标签变细」。
@@ -3140,56 +5199,6 @@ private fun RootGlyphIcon(
     )
 }
 
-// ⚠⚠ 2026-10-03：时长改走 `meloXPlayerTweenDurationMillis()`（**唯一时长出口**）。
-//   Compose 的 `tween(D)` 会被 `MotionDurationScale` 自动乘 `ANIMATOR_DURATION_SCALE`
-//   （本机实测三键全 1.35 ⇒ 设 360ms 实跑 486ms，用户报障「速度跟设置对不上」）。
-//   除以系统缩放后，**墙钟恰好等于设置值**，且与 `MeloXIOSNowPlayingSharedHost` /
-//   `MeloXIOSMiniPlayer` / `MeloXPlayerRecedeSpec` 三处**同一口径**
-//   （它们都读同一个函数，见 `MeloXPlayerTransitionSpec`）。
-//   ⚠ 本函数是驱动 `SeekableTransitionState` 的那条 master，**漏这一处 = 整体错拍**。
-//
-// ⚠⚠⚠ 2026-10-03 回退记录（**别再试**）：曾被改成 `MeloXPlayerAppleEasing`，并把几何 /
-//   圆角 / 内容 / recede **全部改成线性跟随 fraction**（把「形状」统一到 fraction 一处），
-//   目的是把尾段下沉窗口在墙钟上从 ~89ms 铺开到 ~156ms。**用户实测「反而比上版本效果差」**
-//   ⇒ 已整条回退。
-//
-// ⚠⚠ 2026-10-06 更新：本函数**当前已不再被 `playerOpen/CloseFractionSpec` 调用** ——
-//   那两条已统一到用户认可的 [playerSettleMasterSpec]。这里**特意保留**，专供一行回退：
-//   把 `playerOpenFractionSpec` / `playerCloseFractionSpec` 改回本函数即可。
-//   ⚠ 上面那条「fraction 保持线性」的历史结论，针对的是「把几何/圆角/内容/recede
-//     **全部**改成线性跟随 fraction」；与 2026-10-06 这次「**只换 master 这一条曲线、
-//     几何层原样不动**」是两件事，不要混为一谈。
-@Suppress("unused")
-private fun playerAutomaticFractionSpec() = tween<Float>(
-    durationMillis = meloXPlayerTweenDurationMillis(),
-    easing = LinearEasing,
-)
-
-/**
- * 播放器**四条路径共用**的那条 master（点迷你栏打开 / 点击关闭 / 系统返回 / 下拉手势）：
- * ζ=1 临界阻尼弹簧。
- *
- * ⚠⚠⚠ 2026-10-06：`stiffness` **必须由「设置时长」反解，绝不能写死**。
- *   用户报障：「播放页打开动画设置…**调节没反应**」。根因：`spring` **完全不读**
- *   `MotionDurationScale`、也不读设置时长 —— 之前写死 `stiffness = 420f` ⇒
- *   拖动「播放器展开/收回时长」对整条动画**毫无作用**（只有几何 bounds 那一层读设置，
- *   观感上几乎看不出来）。用户口径：「**把动画速度跟设置数值对应**」。
- *   ⇒ 反解：ζ=1 时 99% 落定 ≈ `k / ω`（k = [PLAYER_SETTLE_99_K]）⇒ `ω = k / D`
- *     ⇒ `stiffness = ω²`。这样「设置里选的毫秒数」就是真实落定时间。
- *   ⚠ 用 [meloXPlayerTweenDurationMillis]（**已抵消系统动画缩放**）而不是裸设置值：
- *     与几何 bounds 的 `durationMillis` 逐字同源，系统缩放 ≠ 1 时两者仍严格同步。
- *
- * ⚠ 与 2026-10-04 那次「master 换弹簧 ⇒ 效果更差」的区别（**别再混淆**）：
- *   那次 ω 由 **240ms** 反解 ⇒ `stiffness = (6.2/0.24)² = 667`（很硬），
- *   把前段推到「100ms 就走完 95%」才被否。**公式相同，但现在默认时长是 360ms**
- *   ⇒ ω ≈ 17.2、`stiffness ≈ 297`（比 420 软、比 667 软得多）。
- *   ⚠ 用户此前认可的手势那条 `420` ≈ **302ms 档**的反解值 ⇒ 设置调到 300ms 即与之几乎一致。
- */
-// ⚠⚠ 2026-10-26：**6.2 保持不变**（曾试 4.5 想给打开动画降速，真机被否「还是慢了」）。
-//   现在**只服务手势路径**（`MeloXApp.kt:1385` 下拉松手收起 / `reboundPlayerToOpen`），
-//   用户明令「下拉关闭那个是对的，别动」⇒ 此值恢复原值，勿再拿它调打开动画。
-//   打开/关闭的 master 已改回线性 tween（硬收尾 = 设置值），与此常量无关。
-private const val PLAYER_SETTLE_99_K = 6.2f
 
 // ── 转场期底栏玻璃「录制降频」（2026-10-26 **已整体回退**）──────────────────────
 // 用户 10:35 口径：「**改底栏帧率之前，完全是正常和符合我心意的**」⇒ 连同当天所有
@@ -3206,229 +5215,6 @@ private const val PLAYER_SETTLE_99_K = 6.2f
 // · ⚠ 副作用未定论：帧率提升本身可能让人**主观觉得动画变快**（更顺 = 更快）。
 //   这就是为什么它必须单独出一个包验证，不能和 master 曲线改动一起上。
 
-private fun playerSettleMasterSpec(): FiniteAnimationSpec<Float> {
-    // ★★★ 2026-10-27 六次定档：`durationSec` 用**墙钟**（保持 12:39 口径），
-    //   只把 `visibilityThreshold` 从 0.001 放宽到 **0.01**（用户：「240 整个动画很怪」）。
-    //
-    // 🔴 为什么 `durationSec` 要除以 `MeloXSystemScale.animatorScale`：
-    //   2026-10-28 19:00 真机 `mxdiag` 逐帧实测给出定论 —— `tween` 与 `spring`（含本处
-    //   ζ=1）**净效果完全相同**，都会被系统 `MotionDurationScale`(=ANIMATOR_DURATION_SCALE)
-    //   拉长成「设置值 × animatorScale」（本机设置 360 ⇒ 实跑 ~486~520ms）。
-    //   同一条关闭时间线里的 tween 分支（外壳 morph / 内容层）已用 `fixedDurationMillis`
-    //   把固有时长除以 animatorScale 抵消 ⇒ 墙钟 = 设置值（360ms）。
-    //   ⇒ 若 master 弹簧不折算，它就比外壳多跑 ~1.35× ⇒ 整段关闭偏慢、收尾错拍
-    //     （即用户报的「不丝滑 / 收尾底栏回弹卡卡」）。把 `durationSec` 也除以
-    //     animatorScale ⇒ 弹簧墙钟 = 设置值，与外壳 / 0.6.5 严格同源同速。
-    //   （⚠ 旧注释称「spring 不吃缩放」已被上述实测推翻；按墙钟不折算才会跑到 ~520ms。）
-    //
-    // 🔴 「240 很怪」的真凶仍是**阈值**：0.001 要求弹簧跑到 z = 9.23 才算收敛
-    //   （`[1−(1+z)e^−z] < 0.001`），而 0.01 只要 z = 6.64 —— 光阈值就多跑 39%。
-    //   240 档（折算前 ω = 6.2/0.24 = 25.8）：
-    //     · 阈值 0.001 ⇒ 收敛 **358ms**（折算前墙钟），子动画 240ms 就跑完 ⇒ **118ms 空窗**；
-    //     · 阈值 0.01  ⇒ 收敛 **257ms**，只晚 17ms ⇒ 正常。
-    //   ⚠ 手势回弹 `reboundPlayerToOpen()` 走自己的时长，未受影响。
-    // 🔴🔴 2026-10-29 00:2x **回退到 0.7.0 原值**（真机 A/B 证明 0.7.0 才是手感基准）：
-    //   ① `durationSec` 走 `meloXPlayerTweenDurationMillis()`（= **唯一时长出口**，已抵消
-    //      系统缩放），⛔ 不是「裸设置值 ÷ animatorScale」——后者是 10-28 我自己加的，
-    //      0.7.0 HEAD 里没有，语义也不等价（设置值可被用户改，tween 出口才是 spec 口径）。
-    //   ② `visibilityThreshold` **0.01 → 0.001**（0.7.0 原值）。
-    //      ⚠ 这是「回弹不对 / 硬归位」的真凶：阈值 0.01 让弹簧 z=6.64 就收敛、
-    //      0.001 要跑到 z=9.23 ⇒ **0.01 比 0.001 早 39% 收尾**。而外壳 morph 是固定
-    //      360ms 墙钟 tween、不受阈值影响 ⇒ master（内容层/背景页）提前坐定、外壳还在动
-    //      = 收尾错拍。这正是前面记过的「master 早于子动画 ⇒ 在途动画被吸附到终点」。
-    val durationSec = (meloXPlayerTweenDurationMillis().coerceAtLeast(80)) / 1000f
-    val omega = PLAYER_SETTLE_99_K / durationSec
-    return spring(
-        dampingRatio = 1.0f,
-        stiffness = omega * omega,
-        visibilityThreshold = 0.001f,
-    )
-}
-
-/**
- * 下拉手势**松手回弹**：把 [SeekableTransitionState.fraction] 从当前收起进度弹回 0
- * （= 完全展开），**全程不改 `targetState`**。
- *
- * ⚠⚠⚠ 2026-10-19 用户报障「播放页下拉松手会自动往下移的抽搐动画，正常应该是松手就
- *   上移归位」的**真根因**（反编译 `animation-core-1.12.0` 的
- *   `SeekableTransitionState$animateTo$2$1` 逐行实证，不是推测）：
- *
- *   `animateTo(targetState)` 在**新目标 ≠ 当前 `targetState`** 时走的是重置分支：
- *   ```
- *   moveAnimationToInitialState()
- *   setFraction(0f)                    // fraction 归零
- *   transition.updateTarget(newTarget)
- *   setPlayTimeNanos(0)
- *   setCurrentState(oldTargetState)    // ← currentState 被设成**旧目标**（= 收起）
- *   setTargetState(newTarget)
- *   ```
- *   而拖拽期间 [onSeekCollapse 对应的那边] 一直用 `seekTo(p, targetState = false)`
- *   把 `targetState` 钉在 `false` ⇒ 松手回弹调 `animateTo(true)` **必然**命中这条重置
- *   分支：`currentState` 变成 `false`（收起态）、fraction 归零 ⇒ 视觉基准瞬间改成
- *   **完全收起**，再由 fraction 0→1 拉回展开。叠上 `moveAnimationToInitialState()`
- *   留在队列里的那批"初始动画"（它们仍在朝收起方向跑），屏幕上就是
- *   **先朝迷你栏沉一下再弹回** —— 89fps 录屏实测：反向点在 t≈3.99s，
- *   随后 7 帧（≈80ms）继续收缩，之后才回弹。那记"自动往下移"就是它。
- *
- *   反过来，「松手收起」调 `animateTo(false)` 时新目标与当前 `targetState` **相同**
- *   ⇒ 走另一条分支（fraction 从 p 连续跑到 1，不重置）⇒ 收起方向一直是对的。
- *   这就是为什么只有回弹抽搐、而「下拉关闭」用户一直说没问题。
- *
- * 正确做法：`targetState` 保持 `false` 不动，只让 `fraction` 从 p 回到 0 ——
- *   语义上是"沿拖拽那条通道原路退回"，不发生任何状态翻转，也就不存在重置。
- *   推进用与 [playerSettleMasterSpec] **同一条 ω 的临界阻尼解析解**
- *   `y(t) = y₀·(1 + ωt)·e^(−ωt)`（与音量条橡皮筋同一套做法），
- *   松手瞬间速度为 0 —— 用户口径就是"松手**就**上移"，不保留向下的惯性；
- *   99% 落定后 `snapTo(true)` 把状态机归位成"展开 + 静止"。
- *
- * ⚠ **只接管「拖拽中途」这一种状态**（`currentState == true` 且 `targetState == false`）：
- *   其余情况（真正从迷你栏打开时 `currentState == false`）必须仍走 `animateTo` ——
- *   那时重置 fraction 才是正确的（起点本来就是收起态）。判错会把正常打开变成瞬移。
- * ⚠ 逐帧 `seekTo` **不是新机制**：拖拽期的 `onSeekCollapse` 就是每帧 `seekTo`
- *   同一条通道，这里只是把驱动源从手指换成解析解。
- */
-private suspend fun reboundPlayerToOpen(state: SeekableTransitionState<Boolean>) {
-    // 非"拖拽中途"状态（正常打开 / 已经在展开态）⇒ 交回常规路径，行为逐字不变。
-    if (state.currentState != true || state.targetState != false) {
-        state.animateTo(targetState = true, animationSpec = playerSettleMasterSpec())
-        return
-    }
-    val start = state.fraction.coerceIn(0f, 1f)
-    if (start <= 1e-3f) {
-        // 还没真的拖动过（或已回到 0）：状态机直接归位，零视觉变化。
-        state.snapTo(true)
-        return
-    }
-    val durationSec = (meloXPlayerTweenDurationMillis().coerceAtLeast(80)) / 1000f
-    val omega = PLAYER_SETTLE_99_K / durationSec
-    var firstNanos = 0L
-    var frames = 0
-    while (true) {
-        val now = withFrameNanos { it }
-        if (firstNanos == 0L) firstNanos = now
-        val t = (now - firstNanos) / 1_000_000_000f
-        // ζ=1、初速 0 的解析解；t=0 时 y=y₀ 且 y'=0（不朝收起方向多走一步）。
-        val y = start * (1f + omega * t) * exp(-omega * t)
-        // targetState 保持 false：只在"收起进度"轴上回退，不做任何状态翻转。
-        state.seekTo(fraction = y.coerceIn(0f, 1f), targetState = false)
-        // 99% 落定（残量 ≤1%）即收。
-        // ⚠ 另外两道兜底都是**防死循环**用的（宁可跳一帧，也不能把主线程挂在动画里）：
-        //   `t` 上限防帧时钟异常不前进；`frames` 上限防时钟被暂停而帧仍然到来。
-        if (y <= start * 0.01f || y <= 1e-3f || t > durationSec * 3f) break
-        if (++frames > 600) break
-    }
-    // 归位到"展开 + 静止"的稳态（此时 fraction 已≈0，视觉零变化）。
-    state.snapTo(true)
-}
-
-/**
- * **打开方向**（点迷你栏 / 冷启 intent / 任何 `openPlayer()`）的 master。
- *
- * ⚠⚠⚠ 2026-10-06：与 [playerCloseFractionSpec] **一起**改成与「下拉手势」同一条
- *   [playerSettleMasterSpec]（spring ζ=1，stiffness 由**设置时长**反解）。
- *   用户口径：「迷你栏点击**和**通过手势退出的动画不对劲，很难看。**只有通过手来下滑的
- *   返回动画符合丝滑的理念**」+「下拉关闭的，那个是对的」。
- *   ⇒ 四条路径里只有「下拉手势」那条是 spring，其余（点击打开 / 点击关闭 /
- *     系统返回）都是 `tween(D, LinearEasing)` —— **差别只有这一条 master**。
- *   ⇒ 统一到同一条 spring：临界阻尼软起软收，取代原来
- *     50%@127ms、95%@338ms、**尾段空转 123ms** 的线性 tween。
- *
- * ⚠ 同一天**第二次**收口（用户报「设置调节**没反应**」）：原先写成 `stiffness = 420f`
- *   硬编码 ⇒ `spring` 不读设置 ⇒ 时长设置对动画完全无效。
- *   现改为 `stiffness = (k/D)²`（D 取设置时长），**「设置里选的毫秒数」= 真实落定时间**。
- *   ⚠ 在默认 360ms 档下 stiffness ≈ 297；420 恰好是 **302ms 档**的反解值
- *     ⇒ 想要回原来那种手感，把设置调到 300ms 即可。
- *
- * ⚠ 与 2026-10-04 那两次「master 换弹簧 ⇒ 效果更差」的区别（**别再混淆**）：
- *   那两次用的是 `stiffness = (6.2/D)²` 且 **D = 240ms** ⇒ **667**（很硬），
- *   把前段推到「100ms 走完 95%、尾段空转 139ms」⇒ 被否。
- *   **公式相同**，现在默认 360ms ⇒ ω ≈ 17.2、stiffness ≈ **297**，软得多。
- *
- * ⚠ 回退只需一行：把本函数与 [playerCloseFractionSpec] 都改回
- *   `playerAutomaticFractionSpec()`（保留未删，专为回退）。
- *
- * ⚠⚠ 2026-10-15 回退记录：曾按用户口径 "damping 0.75，有轻微回弹"把**打开方向**
- *   单独换成 underdamped 弹簧（ζ=0.75，过冲 ~2.8%；recede / 内容层 / MiniPlayer
- *   三处同换 + recedeMasterFraction 上界钳制放开），用户实测「**效果太差**」⇒
- *   整条回退到本函数（ζ=1）。当时的新增 spec / 常量 / import 已全部删除。
- *   教训：本项目播放器动画的「弹」已由关闭方向 + 迷你栏尾段 bounce 提供，
- *   打开方向再加过冲是**双重回弹**，与 AM 手感相反。
- */
-// ★★★ 2026-10-26 全部回退（用户口径：「改底栏帧率之前完全正常、符合心意」）★★★
-//   本函数回到 **弹簧 master**，与 `MeloXPlayerTransitionSpec` 三处 `MeloXPlayerAppleEasing`
-//   + `MeloXPlayerSpringK = 6f` + `MeloXPlayerSinkWindowStart = 0.62f` **成对**，即
-//   2026-10-06 起、今天开工之前的**确切原样**。
-//
-//   ══ 当天四次试错为什么全错（记下来，别再走）══
-//   | 形态 | 前段(30%) | 感知到位 | 用户 |
-//   |---|---|---|---|
-//   | **弹簧 k=6.2 + 通道 AE（原样）** | 86% | **204ms** | ✅「完全正常、符合心意」 |
-//   | 弹簧 + 通道 LinearEasing | 86% | 518ms | 下沉被摊平「直接没了」 |
-//   | 线性 tween + AE(k=6) | 54.7% | 359ms | 「十分缓慢 + 下沉差版本」 |
-//   | 弹簧 k=4.5 + AE | 69% | 281ms | 「还是慢了」 |
-//   | 线性 tween + AE(k=8) | 69% | 359ms | 「过慢」 |
-//
-//   🔴 **真正的根因（用户 10:35 的追问逼出来的）**：
-//   `meloXPlayerTweenDurationMillis()` = `360 / 1.35` = **266**，是**给 tween 用的**
-//   （Compose 会再乘回 1.35 ⇒ 墙钟 359ms）。
-//   但 **`spring` 完全不吃 `MotionDurationScale`** ⇒ `stiffness = (k / 0.266)²`
-//   直接按 **266ms** 跑 ⇒ 弹簧形态的感知到位 ≈ 204ms，比设置值快 35%。
-//   ⇒ **用户认可的观感就是这 204ms**。任何"把时长补回 360ms"的改动（线性 tween）
-//     都会比它慢 76% ⇒ 必然被判「过慢」。
-//   ⇒ 若真要让「设置 360 = 实际 360」，只能让**用户自己把设置调到 ~486**
-//     （486/1.35=360 ⇒ 弹簧按 360 跑），**不能改代码**。
-//
-// ══ 🔴🔴 2026-10-27 实测推翻上面那段结论（用户「还是差点感觉，要更丝滑更 iOS」）══
-//
-// **「spring 不吃 `MotionDurationScale`」是错的。** 19:00 `mxdiag` 逐帧 F 行实测：
-//   设置 240 ⇒ 实跑 **324ms**；设置 360 ⇒ **496/504ms** —— 都是 **设置值 × 1.35**。
-//   spring 与 tween 一样吃缩放，只是链路不同（tween 靠 `durationMillis` 缩放，
-//   spring 靠时间轴被拉长），**净效果完全相同**。
-//   ⇒ 上面那张表里「弹簧 204ms / 线性 359ms」的对比前提不成立：弹簧是 **~520ms**，
-//     不是 204ms。当时被判「过慢」的线性 tween 其实**比弹簧还快 31%**。
-//
-// **真正的病是双层。** master 是弹簧、子动画又套 `MeloXPlayerAppleEasing` ⇒
-//   实际输出 `AppleEasing ∘ spring`。设置 360 的实测剖面：
-//     · 半程（260ms）走完 **94.6%**，**后 20% 时间只走 0.2%** ⇒ 画面静止 **104ms** 等动画结束；
-//     · 峰值速度 **3.95×** 均速 @15% 时间，而**起步速度 = 0**（要憋 78ms 才起来）。
-//   这就是「不丝滑」的定义：中段猛甩 + 尾巴死掉。本文件 10-04 的注释早就记过
-//   「双层 ⇒ 内容层超前 62~75ms，用户报效果更差」，10-26 又把它换回来了。
-//
-// ✅ 改回 `playerAutomaticFractionSpec()`（线性 tween）⇒ 全链恢复**单层**：
-//     · 总墙钟 **359ms = 设置值**（520ms 那个 1.35 倍是 bug，不是手感）；
-//     · 后 20% 时间仍走 3.6%（尾巴活着）；
-//     · 起步速度由 `MeloXPlayerAppleInitialVelocityRatio`（α=0.40）单独提供。
-//   ⚠ 只改**点击路径**（打开 / 关闭）；手势松手回弹仍用 `playerSettleMasterSpec()`
-//     —— 用户明令「下拉关闭那个是对的，别动」。两条路径的 master 曲线本就不同源，
-//     这不是不一致：拖拽那条是「沿手势通道原路退回」，语义不同。
-// 🔴🔴 2026-10-29 00:5x：**打开 master 回到 fork/0.7.0 原样 `playerSettleMasterSpec()`**。
-//   上面那段 10-2x 的论证（「双层是病 ⇒ 改线性 tween」）是**被真机否掉的本地方案**：
-//   0.7.0 本身就是 `AppleEasing ∘ spring`，用户真机 A/B 确认 0.7.0 的打开手感是对的，
-//   而换成线性 tween 后用户报「打开动画变得十分缓慢」。⇒ 以 fork 原版为准，
-//   `playerAutomaticFractionSpec()`（线性 tween）保留未删，仅供日后取证。
-private fun playerOpenFractionSpec(): FiniteAnimationSpec<Float> = playerSettleMasterSpec()
-
-/**
- * **关闭方向**（点击关闭 / 系统返回 / 任何 `closePlayer()`）的 master。
- *
- * ★ 2026-10-28：**不再与打开互为镜像** —— 关闭时长 = 设置值 × [MeloXPlayerCloseDurationScale]
- *   （默认 360 ⇒ 540ms）。曲线形状（[MeloXPlayerAppleEasing] 那一层）**完全不变**：
- *   `k` 由固定 360ms 参照算定 ⇒ 形状与时长解耦，只是把同一条曲线铺开到更长的时间上。
- *
- * ### 为什么只拉长关闭
- * 治「下沉归位生硬」，而归位的柔度只能靠时间（`1 − smoothstep` 已是峰值斜率下界）。
- * 0.6.5 的下沉窗口其实是 328ms（它的 `0.62` 是弹簧 fraction ⇒ 只在墙钟 33.8%），
- * 单帧 8.9px；线性 master + 360ms 下只剩 137ms ⇒ 13.8px。540ms 补回到 270ms / 8.9px。
- * 详细换算见 [MeloXPlayerCloseDurationScale]。
- *
- * ### 为什么不是 spring
- * ⛔ 换回弹簧会让整条链重新变成 `AppleEasing ∘ spring` 双层（半程走 94.6%、后 20%
- *   只走 0.2%、尾巴静止 104ms），且墙钟被 `MotionDurationScale` 放大 1.35 倍。
- *   历史两次回退记录见 [playerOpenFractionSpec] 的说明。
- */
-// 🔴🔴 2026-10-29 00:3x：回到 0.7.0 原样 = `playerSettleMasterSpec()`
-//   （此前被我改成线性 tween + 关闭专属时长，属「本地方案」，已弃用）。
-private fun playerCloseFractionSpec(): FiniteAnimationSpec<Float> = playerSettleMasterSpec()
 
 private fun smoothStep(value: Float, start: Float, end: Float): Float {
     if (end <= start) return if (value >= end) 1f else 0f
@@ -3453,11 +5239,11 @@ private fun lerpDpBouncy(start: Dp, end: Dp, fraction: Float): Dp =
     (start.value + (end.value - start.value) * fraction).dp
 
 /**
- * BiliNext `LiquidGlassTabsBar.kt` L99 的等价物：让 Layer 2（隐形捕获层）里的
+ * 让 Layer 2（隐形捕获层）里的
  * tab 内容在按压时整体放大（`lerp(1f, 1.2f, pressProgress)`）。
  *
  * ⚠ 它**只影响捕获层的背板内容**（= 被水珠折射的那张图），不影响可见面板 ——
- * 所以「按压时图标放大」这件事在本项目只表现为折射内容的呼吸感，1:1 复刻 BiliNext。
+ * 所以「按压时图标放大」这件事在本项目只表现为折射内容的呼吸感。
  */
 private val LocalGlassTabScale: ProvidableCompositionLocal<() -> Float> =
     staticCompositionLocalOf { { 1f } }
@@ -3536,20 +5322,287 @@ private fun Modifier.stableNavigationBarsPadding(): Modifier = composed {
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     var navBottomPx by remember(view, configuration.screenWidthDp, configuration.screenHeightDp) {
-        mutableIntStateOf(
-            ViewCompat.getRootWindowInsets(view)
-                ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars())
-                ?.bottom ?: 0,
-        )
+        mutableIntStateOf(meloXStableNavigationBottomPx(view))
     }
     LaunchedEffect(view, configuration.screenWidthDp, configuration.screenHeightDp) {
-        repeat(20) {
-            if (navBottomPx > 0) return@LaunchedEffect
-            delay(50L)
-            ViewCompat.getRootWindowInsets(view)
-                ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars())
-                ?.let { insets -> navBottomPx = insets.bottom }
+        // 🔴🔴 2026-11-14（用户：「横竖屏切换后**偶发**」）：
+        //   转屏后最初若干帧 `getRootWindowInsets` 拿到的还是旧方向的值 / 干脆是 0
+        //   （同源记录见 `MeloXPlayerInsets` 的 KDOC）。旧实现「读到 0 就只再试 1 秒、
+        //   之后永不重读」⇒ 一旦那 1 秒窗口里全是 0，这条 padding 就**永久定在 0**，
+        //   表现为「偶发地底栏贴住小白条，不重启好不了」。
+        //   现在的规则：
+        //   ① 兜底链保证**第一帧就不是 0**（手势区/系统 dimen），先顶上；
+        //   ② 每 80ms 复查，**只认 `navigationBars` 自己的非 0 值**（权威值），
+        //      它一旦到位就覆盖兜底估值并收工 —— 允许从估值**变小**成真值；
+        //   ③ 权威值最多盯 ~10s（转屏 + 窗口重建够用），退出后不再轮询。
+        // 🔴🔴 2026-11-15（用户：「有时候底栏迷你栏会丢间距」）：
+        //   旧版 `repeat(120)` ≈10s 后**永久停止复查** —— 若这段窗口里系统栏
+        //   因为沉浸/键盘/转屏一直上报 0（或后来又变成 0），padding 就锁死在 0，
+        //   不重启好不了。改成：收敛后仍低频复查（500ms），只要值变化就自愈；
+        //   且**绝不把已拿到的有效值往 0 回退**（只在权威值/兜底值非 0 时更新）。
+        var settled = false
+        while (true) {
+            val raw = meloXNavigationBarsBottomPx(view)
+            val px = if (raw > 0) raw else meloXStableNavigationBottomPx(view)
+            if (px > 0 && px != navBottomPx) navBottomPx = px
+            settled = raw > 0
+            delay(if (settled) 500L else 80L)
         }
     }
     Modifier.padding(bottom = with(density) { navBottomPx.toDp() })
 }
+
+/**
+ * 「底部系统栏让位」的真实像素高度，供 [stableNavigationBarsPadding] 使用。
+ *
+ * 取数顺序（**只在读到 0 时才往下退**，竖屏正常机型第一条就命中 ⇒ 行为与旧版逐像素相同）：
+ * ① `navigationBars`（忽略可见性）—— 竖屏 / 三键导航的正解；
+ * ② `mandatorySystemGestures.bottom` —— 横屏手势导航：vivo 把底边手势条从
+ *    `navigationBars` 里摘出去（该通道报 0），但手势区仍在，这条会给出手势带高度；
+ * ③ `systemGestures.bottom` —— ② 也被系统清零时的同源退路；
+ * ④ 全为 0 ⇒ 用 `navigation_bar_height`（android 系统 dimen，`getIdentifier`
+ *    读资源不涉 hidden API）兜底，并**钳到 24dp**：手势条带宽度的实际上限，
+ *    避免三键导航的 48dp 被误用在手势导航机上。
+ *
+ * ⚠ 2026-11-14 为什么要有 ②③④（用户：「横竖屏切换后**偶发**碰到屏幕小白条」）：
+ *   转屏后最初若干帧 `getRootWindowInsets` 可能给 0 / 旧方向的值（同源记录见
+ *   `MeloXPlayerInsets`），而旧实现读到 0 就再无兜底 ⇒ 偶发贴底且不重启不恢复。
+ *   这里补齐后，胶囊底沿 = 白条上沿 + chrome 自带 8dp，且第一帧就不会是 0。
+ *
+ * ⚠ 只有 ① 为 0 时才打一行日志（`MeloXChromeInset`），用来在真机上确认到底命中哪一条。
+ */
+private fun meloXStableNavigationBottomPx(view: android.view.View): Int {
+    val nav = meloXNavigationBarsBottomPx(view)
+    if (nav > 0) return nav
+    // ⚠ 这里**不再提前 return 0**（`getRootWindowInsets` 为 null = 根 view 还没 attach，
+    //   正是转屏/重建首帧的常态）⇒ 一律走到最后那条资源兜底，保证「第一帧就非 0」。
+    val insets = ViewCompat.getRootWindowInsets(view)
+    val mandatory = insets
+        ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.mandatorySystemGestures())?.bottom ?: 0
+    if (mandatory > 0) {
+        meloXLogChromeInset("nav=0 -> mandatorySystemGestures.bottom=$mandatory px", mandatory)
+        return mandatory
+    }
+    val gesture = insets
+        ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemGestures())?.bottom ?: 0
+    if (gesture > 0) {
+        meloXLogChromeInset("nav=0 mandatory=0 -> systemGestures.bottom=$gesture px", gesture)
+        return gesture
+    }
+    val res = view.resources
+    val id = res.getIdentifier("navigation_bar_height", "dimen", "android")
+    val fromRes = if (id != 0) res.getDimensionPixelSize(id) else 0
+    val capped = fromRes.coerceAtMost((24 * res.displayMetrics.density).toInt())
+    // 🔴 2026-11-15：连系统 dimen 都拿不到时**不能返回 0**（0 ⇒ 胶囊直接压在小白条上）。
+    //   手势导航条的真实高度上限 24dp，取其一半 12dp 作为硬下限：宁可稍高一点，
+    //   也绝不贴底；等权威 nav inset 到位后轮询会立刻覆盖成真值。
+    val floor = (12 * res.displayMetrics.density).toInt()
+    val safe = maxOf(capped, floor)
+    meloXLogChromeInset("all insets 0 -> navigation_bar_height=$fromRes px, use $safe px", safe)
+    return safe
+}
+
+/**
+ * 兜底取值的日志节流：轮询每 80ms 读一次，若逐次打印会把 logcat 刷满
+ * （实测每次转屏 120 行），这里只在**取值发生变化**时落一行。
+ */
+private var meloXLastChromeInsetLog = Int.MIN_VALUE
+private fun meloXLogChromeInset(msg: String, px: Int) {
+    if (px == meloXLastChromeInsetLog) return
+    meloXLastChromeInsetLog = px
+    Log.i("MeloXChromeInset", msg)
+}
+
+/**
+ * 只读 `navigationBars`（忽略可见性）的**原始**底高，0 表示「还没拿到 / 不可信」。
+ * 与 [meloXStableNavigationBottomPx] 分开是为了让轮询能区分「兜底估值」和「权威值」：
+ * 权威值到位后要能**覆盖**估值（哪怕更小），而估值只能顶班、不能当作已收敛。
+ */
+private fun meloXNavigationBarsBottomPx(view: android.view.View): Int =
+    ViewCompat.getRootWindowInsets(view)
+        ?.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars())
+        ?.bottom ?: 0
+
+/**
+ * 横屏「关闭分屏」（unified）顶部 tab 栏 —— **毛玻璃档**实现（2026-12-16）。
+ *
+ * ### 为什么需要它
+ * 2026-12-13 按 meilox 做的「横屏关分屏 ⇒ tab 挪到顶部」只写了 **Ios27（glasmio 液态）**
+ * 一档：顶部槽直接调 `MeloXTopTabBar`（内部是库的 `GlasmioTabBar`，材质恒为液态折射）。
+ * 用户 2026-12-16 复现并指出：**毛玻璃档没有对应实现** —— 顶栏仍是液态材质，
+ * 而底部老引擎又缺「横屏关分屏不画底栏」的闸门 ⇒ 横屏关分屏时同时出现
+ * 「顶部液态 tab 栏」+「底部竖屏 4 图标底栏」，即用户报的「顶栏 tab / 底栏错乱」。
+ *
+ * ### 形态（与 glasmio 版逐项对齐，只换材质）
+ * · 宽度上限 560dp（meilox `topBarPreferredWidth = min(560.dp, …)`），高度 44dp；
+ * · 选中态 = 胶囊 pill（surface 实色）+ 强调色图标/文字；未选中 = 62% onSurface；
+ * · 尾部独立搜索圆（36dp）—— 与 glasmio 版 `searchKey` 同语义（搜索不在 items 里）；
+ * · 玻璃走 `meloXGlassSurface` 的毛玻璃分支（`frostedBlurRadius` / `frostedSaturation`
+ *   取顶栏那组常量，与 `MeloXGlasmioBackButton` 毛玻璃档同源）。
+ *
+ * ⚠ 搜索键矩形必须上报给 `chromeOcclusion.searchRect`（与 glasmio 版同一用途），
+ *   否则播放页打开动画的遮挡门控会拿一个不存在的搜索键去比。
+ */
+@Composable
+private fun MeloXTopTabBarFrosted(
+    selectedTab: AppTab,
+    visibleRootTabs: List<AppTab>,
+    onSelect: (AppTab) -> Unit,
+    modifier: Modifier = Modifier,
+    onSearchBoundsChanged: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
+) {
+    val tabs = visibleRootTabs.filter { it != AppTab.Search }
+    val accent = meloXAccent()
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val idleColor = onSurface.copy(alpha = 0.62f)
+    val pillColor = MaterialTheme.colorScheme.surface
+    val density = LocalDensity.current
+    // 🔴🔴 2026-12-16（用户：「我的意思是拖拽指示器滑动，跟液态玻璃模式那个差不多，
+    //   只不过限定在 Android13 以下能用的设计」）：
+    //   **可拖拽指示器** —— 按住胶囊横向拖，指示器跟手走；松手吸附到最近的 tab 并切换。
+    //   与液态档（`MeloXBottomChrome` 的 `dampedDock` / 水珠）同一套心智，但**纯几何**：
+    //   只有 offset/width 两个布局量 + `detectHorizontalDragGestures`，
+    //   不依赖 API 33+ 的 lens/折射 ⇒ Android 13 以下照样生效。
+    //   ⚠ 松手不做弹簧/回弹（用户明确「不用带动效」）：`dragOffset` 直接归零，
+    //     指示器落到新 tab 的原位。
+    // ⚠ 用 px 不用 Dp：`onGloballyPositioned` 给 px、拖拽量也是 px，
+    //   全程不换单位 ⇒ 不会因取整出现 1~2px 错位。
+    val tabRects = remember { mutableStateListOf<androidx.compose.ui.geometry.Rect>() }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    Row(
+        modifier = modifier
+            .widthIn(max = MeloXTopTabBarFrostedWidth)
+            // 🔴🔴 2026-12-16（用户：「明显顶栏长的不一样，长度，字号都不一样」）：
+            //   **不要铺满** —— 库的 `GlasmioTabBarDefaults.preferredWidth()` 是
+            //   `ContentPadding×2 + Σ(每个 tab 的自然宽)`（内容宽，不是 560dp）；
+            //   560dp 只是 `widthIn(max=…)` 的上限。之前这里 `fillMaxWidth()`
+            //   ⇒ 量到胶囊 544dp，而 glasmio 版只有 **325dp**（真机像素实测 893px@2.75x）。
+            .height(MeloXTopTabBarFrostedHeight)
+            .meloXGlassSurface(
+                shape = com.lladlam.melox.ui.glass.MeloXShapes.capsule,
+                material = com.lladlam.melox.ui.glass.MeloXGlassMaterial.Regular,
+                surfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.62f),
+                frostedBlurRadius = com.lladlam.melox.ui.glass.MeloXTopBlurPlainRadiusKyant,
+                frostedSaturation = com.lladlam.melox.ui.glass.MeloXTopBlurPlainSaturation,
+            )
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.fillMaxHeight()) {
+            // ── 指示器（画在文字**之下**，与 glasmio 版层次一致）──
+            // 宽度 = 当前选中 tab 的宽（各 tab 文字宽不同 ⇒ 指示器宽度不等），
+            // 位置 = 该 tab 的 left + 拖拽位移。拖拽期只重绘不重组（offset 是 lambda 版）。
+            val selectedIndex = tabs.indexOf(selectedTab)
+            if (selectedIndex >= 0 && tabRects.size == tabs.size) {
+                val rect = tabRects[selectedIndex]
+                Box(
+                    Modifier
+                        .offset { IntOffset((rect.left + dragOffset).roundToInt(), 0) }
+                        .width(with(density) { rect.width.toDp() })
+                        .fillMaxHeight()
+                        .padding(vertical = 4.dp)
+                        .clip(com.lladlam.melox.ui.glass.MeloXShapes.capsule)
+                        .background(pillColor),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .pointerInput(tabs, selectedTab) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragOffset = 0f },
+                            // 松手落点：取「指示器中心」最近的那个 tab，然后 `dragOffset` 归零
+                            // （指示器直接落到新 tab 原位，无弹簧/无回弹 —— 用户明确不要动效）。
+                            // ⚠ 必须用**同一个** px 坐标系：`tabRects` 相对 tabs Row，指示器也在其中。
+                            onDragEnd = {
+                                val from = tabs.indexOf(selectedTab)
+                                if (from >= 0 && tabRects.size == tabs.size) {
+                                    val center = tabRects[from].left + tabRects[from].width / 2f + dragOffset
+                                    val target = tabRects.indices.minByOrNull { index ->
+                                        abs(tabRects[index].left + tabRects[index].width / 2f - center)
+                                    }
+                                    dragOffset = 0f
+                                    if (target != null && target != from) onSelect(tabs[target])
+                                } else {
+                                    dragOffset = 0f
+                                }
+                            },
+                            onDragCancel = { dragOffset = 0f },
+                        ) { _, dragAmount ->
+                            dragOffset += dragAmount
+                        }
+                    },
+            ) {
+                tabs.forEachIndexed { index, tab ->
+                    val selected = tab == selectedTab
+                    Box(
+                        modifier = Modifier
+                            // ⛔ 不用 `weight(1f)`：那是「在固定宽度里均分」，而 glasmio 版是
+                            //   **内容自然宽**（每个 tab = 文字宽 + 左右内边距）。见上方宽度注释。
+                            .fillMaxHeight()
+                            .padding(vertical = 4.dp)
+                            .clip(com.lladlam.melox.ui.glass.MeloXShapes.capsule)
+                            .clickable(
+                                interactionSource = null,
+                                indication = null,
+                                role = Role.Tab,
+                            ) { onSelect(tab) }
+                            .onGloballyPositioned { coords ->
+                                val rect = coords.boundsInParent()
+                                while (tabRects.size <= index) {
+                                    tabRects.add(androidx.compose.ui.geometry.Rect.Zero)
+                                }
+                                tabRects[index] = rect
+                            }
+                            // 每 tab 的左右内边距：量到 glasmio 版 tab 宽 ≈ 66dp（2 字 31dp + 2×16dp）。
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        // 🔴 2026-12-16（用户：「顶部 tab 有毛玻璃了，但是多了图标，我要的是
+                        //   除了材质，其他都一样」）：**只保留文字**。
+                        //   glasmio 版（`GlasmioTabBar`）的 tab 就是纯文字 + 选中 pill，
+                        //   本组件是它的材质替身 ⇒ 结构必须逐项相同，⛔ 不要再加图标。
+                        // 🔴 2026-12-16（「字号也不一样」）：真机量 glasmio 版「首页」字块
+                        //   86×44px@2.75x（≈31×16dp）⇒ 对应 17sp / Medium（iOS tab 标准字号），
+                        //   而 `labelLarge` 是 14sp ⇒ 之前明显偏小。
+                        Text(
+                            text = stringResource(tab.titleRes),
+                            color = if (selected) accent else idleColor,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .padding(start = 2.dp, end = 2.dp)
+                // 库常量 `GlasmioTabBarDefaults.ActionWidth = 54dp` / `IndicatorHeight = 36dp`。
+                .size(width = 54.dp, height = 36.dp)
+                .clip(com.lladlam.melox.ui.glass.MeloXShapes.capsule)
+                // ⚠ 不加任何底色/描边：glasmio 版的搜索键就是**裸图标**（无独立圆底），
+                //   本组件只换材质，⛔ 不要在这里加一层背景。
+                .onGloballyPositioned { onSearchBoundsChanged?.invoke(it.boundsInWindow()) }
+                .clickable(
+                    interactionSource = null,
+                    indication = null,
+                    role = Role.Button,
+                ) { onSelect(AppTab.Search) },
+            contentAlignment = Alignment.Center,
+        ) {
+            RootGlyphIcon(
+                glyph = RootGlyph.Search,
+                modifier = Modifier.size(16.dp),
+                color = idleColor,
+                iconSize = 16.sp,
+            )
+        }
+    }
+}
+
+/** 毛玻璃档顶部 tab 栏的宽度上限 / 高度（与 glasmio 版 `MeloXTopTabBarMaxWidth` / 44dp 同口径）。 */
+private val MeloXTopTabBarFrostedWidth = 560.dp
+private val MeloXTopTabBarFrostedHeight = 44.dp

@@ -9,15 +9,12 @@ import java.security.MessageDigest
 object MeloXAudioAnalysisPreferences {
     private const val NAME = "melox_audio_analysis"
     private const val PERSISTENT = "persistent_cache"
-    private const val INDEPENDENT = "independent_line"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
     fun persistentEnabled(context: Context): Boolean = prefs(context).getBoolean(PERSISTENT, true)
-    fun independentLineEnabled(context: Context): Boolean = prefs(context).getBoolean(INDEPENDENT, false)
     fun setPersistentEnabled(context: Context, value: Boolean) = prefs(context).edit().putBoolean(PERSISTENT, value).apply()
-    fun setIndependentLineEnabled(context: Context, value: Boolean) = prefs(context).edit().putBoolean(INDEPENDENT, value).apply()
     fun clearAll(context: Context) {
         prefs(context).edit().clear().apply()
         File(context.applicationContext.filesDir, "automix_analysis_index.json").delete()
@@ -61,6 +58,9 @@ class MeloXAudioAnalysisStore(context: Context) {
 
 private fun MeloXAutoMixTrackAnalysis.toJson(): JSONObject = JSONObject().apply {
     put("durationMs", durationMs)
+    // Optional extension: keep v3 keys so upgrades never force another full stream fetch.
+    put("silentLeadMs", silentLeadMs)
+    if (blockPowers.isNotEmpty()) put("kPower100ms", JSONArray(blockPowers.toList()))
     put("bpm", bpm)
     put("confidence", confidence)
     put("firstAudibleMs", firstAudibleMs)
@@ -100,7 +100,10 @@ private fun JSONObject.toAnalysis(): MeloXAutoMixTrackAnalysis {
             loudnessDb = item.optDouble("loudnessDb", -120.0).toFloat(),
         )
     }
+    val powers = optJSONArray("kPower100ms")
     return MeloXAutoMixTrackAnalysis(
+        silentLeadMs = optLong("silentLeadMs", 0L).coerceIn(0L, 2_000L),
+        blockPowers = FloatArray(powers?.length() ?: 0) { i -> powers?.optDouble(i, 0.0)?.toFloat() ?: 0f },
         bpm = optDouble("bpm"),
         confidence = optDouble("confidence"),
         firstAudibleMs = optLong("firstAudibleMs"),

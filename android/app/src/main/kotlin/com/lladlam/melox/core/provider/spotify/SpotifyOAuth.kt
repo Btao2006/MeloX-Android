@@ -132,8 +132,7 @@ class SpotifyOAuth(
             expiresAtEpochMs = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(token.expiresInSeconds),
         )
         // A refresh started for account A must not overwrite a newer login as B.
-        val current = SpotifySessionStore.read(context)
-        if (current == session) SpotifySessionStore.write(context, refreshed)
+        SpotifySessionStore.replaceIfCurrent(context, session, refreshed)
         refreshed
     }
 

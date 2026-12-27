@@ -109,6 +109,26 @@ internal sealed interface SonifyLibraryRoute {
     data object FavoriteSongs : SonifyLibraryRoute
 }
 
+/**
+ * 2026-12-16：AM 外观「点封面 -> 详情页」卡片展开的 key / 路由判定。
+ *
+ * key 必须**两端同源**：列表卡（源）与路由（目标）用同一个字符串，
+ * 展开动画期间才能只藏掉「正在飞的那张卡」的封面。
+ */
+internal fun SonifyPlaylistTarget.expandKey(): String = "playlist-${summary.id}"
+
+internal fun SonifyAlbumTarget.expandKey(): String = "album-${neteaseAlbumId ?: title}"
+
+/** 会走「卡片展开」覆盖层（而不是整页滑动）的详情路由。 */
+internal val SonifyLibraryRoute.isCardExpandDetail: Boolean
+    get() = this is SonifyLibraryRoute.Playlist || this is SonifyLibraryRoute.Album
+
+internal fun SonifyLibraryRoute.expandKey(): String? = when (this) {
+    is SonifyLibraryRoute.Playlist -> target.expandKey()
+    is SonifyLibraryRoute.Album -> target.expandKey()
+    else -> null
+}
+
 internal fun MeloXAlbumSummary.asSonifyTarget(): SonifyAlbumTarget = SonifyAlbumTarget(
     title = name,
     artistText = artistText,

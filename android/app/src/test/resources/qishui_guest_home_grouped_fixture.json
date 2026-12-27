@@ -1,0 +1,28 @@
+{
+  "inner_block": [
+    {
+      "resources": [
+        {
+          "entity": {
+            "playlist": {
+              "id": "9223372036854775807",
+              "title": "First metadata",
+              "intro": "Original description",
+              "url_cover": "https://p3.douyinpic.com/aweme/720x720/fixture-home.jpeg",
+              "count_tracks": 0
+            }
+          }
+        },
+        {"entity": {"playlist": {"id": "204", "title": ""}}},
+        {"entity": {"track": {"id": "211", "name": "Not a playlist"}}},
+        {"entity": {"playlist": {"id": "205", "name": "Second recommendation", "track_count": 7}}}
+      ]
+    },
+    {
+      "resources": [
+        {"entity": {"playlist": {"id": "9223372036854775807", "title": "Later metadata", "count_tracks": 9}}},
+        {"entity": {"playlist": {"id": "206", "title": "Outside requested limit", "count_tracks": 1}}}
+      ]
+    }
+  ]
+}

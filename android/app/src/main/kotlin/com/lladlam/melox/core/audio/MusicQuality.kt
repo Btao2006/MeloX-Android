@@ -2,7 +2,9 @@ package com.lladlam.melox.core.audio
 
 import android.content.Context
 import com.lladlam.melox.core.music.model.AudioQualityTier
-import java.util.concurrent.ConcurrentHashMap
+import com.lladlam.melox.core.music.model.MusicSource
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** Android mirror of MeloX/Core/Settings/Playback/MusicQuality.swift. */
 enum class MusicQuality(
@@ -132,74 +134,89 @@ object MusicQualityPreferences {
             .edit()
             .putString(KEY_QUALITY, quality.apiLevel)
             .apply()
-        MusicQualityRuntime.selected = quality
     }
 }
 
-/**
- * Small process-local bridge between the Media3 resolver and Compose UI.
- * The resolver records the server-returned `level`, so the chip can display
- * the actual quality after MeloX-style fallback instead of the requested label.
- */
+/** Facts from one resolved source, never a preference or an inferred tier. No URL or account data. */
+internal data class PlaybackAudioReport(
+    val actual: MusicQuality? = null,
+    val bitrate: Int? = null,
+    val format: String? = null,
+    val fallbackSource: MusicSource? = null,
+    val local: Boolean = false,
+)
+
+internal data class PlaybackQualityState(
+    val selected: MusicQuality = MusicQuality.Standard,
+    internal val reports: Map<Pair<Long, String?>, PlaybackAudioReport> = emptyMap(),
+) {
+    fun reportFor(songId: Long?, entryId: String? = null): PlaybackAudioReport? =
+        songId?.let { reports[it to entryId] }
+}
+
+/** The selected tier and reports change atomically. UI consumers only observe this state. */
 object MusicQualityRuntime {
-    private data class QualityRecord(
-        val requested: MusicQuality,
-        val actual: MusicQuality,
-        val bitrate: Int?,
-        val format: String?,
-    )
+    private const val MAX_REPORTS = 96
+    private val current = MutableStateFlow(PlaybackQualityState())
+    internal val state = current.asStateFlow()
 
-    @Volatile
-    var selected: MusicQuality = MusicQuality.Standard
+    var selected: MusicQuality
+        get() = current.value.selected
+        @Synchronized set(value) {
+            if (selected != value) current.value = PlaybackQualityState(selected = value)
+        }
 
-    private val actualBySong = ConcurrentHashMap<Long, QualityRecord>()
+    /** Only the playback data source publishes, including when it consumes a prefetched result. */
+    @Synchronized
+    internal fun publish(songId: Long, entryId: String?, requested: MusicQuality, report: PlaybackAudioReport): Boolean {
+        val before = current.value
+        if (requested != before.selected) return false
+        val key = songId to entryId
+        if (before.reports[key] == report) return true
+        val next = LinkedHashMap(before.reports)
+        next.remove(key)
+        next[key] = report
+        if (next.size > MAX_REPORTS) next.remove(next.keys.first())
+        current.value = before.copy(reports = next)
+        return true
+    }
 
     fun recordActual(
         songId: Long,
         requested: MusicQuality,
-        actual: MusicQuality,
+        actual: MusicQuality?,
         bitrate: Int? = null,
         format: String? = null,
     ) {
-        // Background analysis can resolve the same song at Standard while the
-        // foreground decoder keeps playing Hi-Res. Never let that secondary
-        // request replace the quality reported for the user's active selection.
-        if (requested == selected) {
-            actualBySong[songId] = QualityRecord(requested, actual, bitrate, format)
-        }
+        publish(songId, null, requested, PlaybackAudioReport(actual, bitrate, format))
     }
 
-    fun actualFor(songId: Long?): MusicQuality? =
-        songId
-            ?.let(actualBySong::get)
-            ?.takeIf { it.requested == selected }
-            ?.actual
+    fun actualFor(songId: Long?): MusicQuality? = state.value.reportFor(songId)?.actual
+    fun actualIsUnknown(songId: Long?): Boolean = state.value.reportFor(songId)?.let { it.actual == null } == true
+    fun bitrateFor(songId: Long?): Int? = state.value.reportFor(songId)?.bitrate
+    fun formatFor(songId: Long?): String? = state.value.reportFor(songId)?.format
 
-    fun bitrateFor(songId: Long?): Int? = songId?.let(actualBySong::get)
-        ?.takeIf { it.requested == selected }?.bitrate
-
-    fun formatFor(songId: Long?): String? = songId?.let(actualBySong::get)
-        ?.takeIf { it.requested == selected }?.format
-
+    @Synchronized
     fun clear(songId: Long? = null) {
-        if (songId == null) actualBySong.clear() else actualBySong.remove(songId)
+        val before = current.value
+        val next = if (songId == null) emptyMap() else before.reports.filterKeys { it.first != songId }
+        current.value = before.copy(reports = next)
     }
 }
 
-/**
- * 播放器三处（浮层、核心控件、iOS 风格 V2）共用的音质显示规则：
- * 已下载音质 → 网易云实际协商音质 → 提供方（LX 等）实际音质 → 用户选择。
- */
+/** Never turn a requested tier, bitrate, or file extension into a confirmed quality. */
 fun resolveDisplayedQuality(
     downloaded: MusicQuality?,
     actualFor: MusicQuality?,
     providerActual: AudioQualityTier?,
-    selected: MusicQuality,
-): MusicQuality =
-    downloaded
-        ?: actualFor
-        ?: providerActual?.toDisplayedMusicQuality()
-        ?: selected
+    @Suppress("UNUSED_PARAMETER") selected: MusicQuality? = null,
+    actualUnknown: Boolean = false,
+    downloadedSource: Boolean = downloaded != null,
+): MusicQuality? = when {
+    downloadedSource -> downloaded
+    actualUnknown -> null
+    else -> actualFor ?: providerActual?.toDisplayedMusicQuality()
+}
 
 private fun AudioQualityTier.toDisplayedMusicQuality(): MusicQuality = when (this) {
     AudioQualityTier.Standard -> MusicQuality.Standard

@@ -59,7 +59,7 @@ data class MeloXDownloadPlaylistRef(
 
 data class MeloXDownloadedSong(
     val song: SearchSong,
-    val quality: MusicQuality,
+    val quality: MusicQuality?,
     val fileName: String,
     val byteCount: Long,
     val bitrate: Int?,
@@ -94,6 +94,18 @@ data class MeloXActiveDownload(
         get() = computeDownloadFraction(receivedByteCount, expectedByteCount)
 }
 
+internal suspend fun resumeAfterCleanup(
+    previous: Job?,
+    paused: MeloXActiveDownload,
+    pending: Map<Long, MeloXActiveDownload>,
+    restart: (MeloXActiveDownload) -> Unit,
+) {
+    // The old transfer owns its .part file until cleanup finishes. A new
+    // pause can have identical progress, so compare by identity.
+    previous?.join()
+    if (pending[paused.song.id] === paused) restart(paused)
+}
+
 /**
  * Android counterpart of upstream DownloadStore.
  *
@@ -117,7 +129,7 @@ class MeloXDownloadStore private constructor(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val storageScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val storageCommands = Channel<StorageCommand>(Channel.UNLIMITED)
-    private val transferSlots = Semaphore(3)
+    private val transferSlots = Semaphore(TRANSFER_LIMIT)
     private val jobs = ConcurrentHashMap<Long, Job>()
     private val pendingPlaylistRefs = ConcurrentHashMap<Long, MutableList<MeloXDownloadPlaylistRef>>()
     private val downloadsBySongId = ConcurrentHashMap<Long, MeloXDownloadedSong>()
@@ -130,14 +142,15 @@ class MeloXDownloadStore private constructor(private val context: Context) {
         private set
 
     init {
-        storageScope.launch {
-            for (command in storageCommands) applyStorageCommand(command)
-        }
-        scope.launch {
+        val restore = scope.launch {
             val restored = withContext(Dispatchers.IO) { readIndex() }
             restored.forEach { record ->
                 if (downloadsBySongId.putIfAbsent(record.song.id, record) == null) downloads += record
             }
+        }
+        storageScope.launch {
+            restore.join()
+            for (command in storageCommands) applyStorageCommand(command)
         }
     }
 
@@ -300,9 +313,13 @@ class MeloXDownloadStore private constructor(private val context: Context) {
     }
 
     fun resume(songId: Long) {
-        if (jobs.containsKey(songId)) return
         val paused = pausedDownloads[songId] ?: return
-        start(paused.song, paused.quality, manual = paused.manual)
+        val previous = jobs[songId]
+        scope.launch {
+            resumeAfterCleanup(previous, paused, pausedDownloads) {
+                start(it.song, it.quality, manual = it.manual)
+            }
+        }
     }
 
     fun cancel(songId: Long) {
@@ -354,10 +371,24 @@ class MeloXDownloadStore private constructor(private val context: Context) {
     }
 
     fun repairStorage(onComplete: (Result<MeloXStorageRepairResult>) -> Unit = {}) {
-        storageScope.launch {
+        storageCommands.trySend(StorageCommand.Repair(onComplete))
+    }
+
+    // Run on the index writer's queue. Reserve every slot so a new transfer
+    // cannot create a partial file between the snapshot and orphan cleanup.
+    private suspend fun repairWhenIdle(onComplete: (Result<MeloXStorageRepairResult>) -> Unit) {
+        var reserved = 0
+        try {
+            while (reserved < TRANSFER_LIMIT && transferSlots.tryAcquire()) reserved++
+            if (reserved != TRANSFER_LIMIT) {
+                withContext(Dispatchers.Main) {
+                    onComplete(Result.failure(IllegalStateException("Download in progress")))
+                }
+                return
+            }
+            val snapshot = downloadsBySongId.toMap()
             val result = runCatching {
-                val snapshot = downloadsBySongId.values.toList()
-                val valid = snapshot.mapNotNull { record ->
+                val valid = snapshot.values.mapNotNull { record ->
                     val audio = File(directory, record.fileName)
                     val external = record.storageUri?.let(Uri::parse)
                     if (external != null) {
@@ -377,10 +408,14 @@ class MeloXDownloadStore private constructor(private val context: Context) {
                 var recoveredBytes = 0L
                 directory.listFiles().orEmpty().forEach { file ->
                     if (file.name !in usedNames) {
-                        recoveredBytes += file.length()
-                        if (file.delete()) orphanCount++
+                        val bytes = file.length()
+                        if (file.delete()) {
+                            recoveredBytes += bytes
+                            orphanCount++
+                        }
                     }
                 }
+                check(downloadsBySongId == snapshot)
                 writeIndex(valid.sortedByDescending(MeloXDownloadedSong::downloadedAt))
                 MeloXStorageRepairResult(
                     missingRecordsRemoved = snapshot.size - valid.size,
@@ -389,14 +424,20 @@ class MeloXDownloadStore private constructor(private val context: Context) {
                 ) to valid.sortedByDescending(MeloXDownloadedSong::downloadedAt)
             }
             withContext(Dispatchers.Main) {
-                result.onSuccess { (_, valid) ->
+                val current = result.mapCatching {
+                    check(downloadsBySongId == snapshot)
+                    it
+                }
+                current.onSuccess { (_, valid) ->
                     downloads.clear()
                     downloads.addAll(valid)
                     downloadsBySongId.clear()
                     valid.forEach { downloadsBySongId[it.song.id] = it }
-                }.onFailure { errorMessage = it.message ?: "下载存储修复失败" }
-                onComplete(result.map { it.first })
+                }
+                onComplete(current.map { it.first })
             }
+        } finally {
+            repeat(reserved) { transferSlots.release() }
         }
     }
 
@@ -592,7 +633,7 @@ class MeloXDownloadStore private constructor(private val context: Context) {
             }
             val record = MeloXDownloadedSong(
                 song = resolvedSong,
-                quality = source.quality ?: quality,
+                quality = source.quality,
                 fileName = finalName,
                 byteCount = received,
                 bitrate = source.bitrate,
@@ -805,7 +846,8 @@ class MeloXDownloadStore private constructor(private val context: Context) {
             }
             restored += MeloXDownloadedSong(
                 song = song,
-                quality = MusicQuality.fromApiLevel(value.optString("quality")) ?: MusicQuality.Standard,
+                quality = if (value.has("quality") && value.isNull("quality")) null
+                else MusicQuality.fromApiLevel(value.optString("quality")) ?: MusicQuality.Standard,
                 fileName = fileName,
                 byteCount = if (storageUri != null) value.optLong("byteCount", 0L) else file.length(),
                 bitrate = value.optInt("bitrate", -1).takeIf { it > 0 },
@@ -846,7 +888,7 @@ class MeloXDownloadStore private constructor(private val context: Context) {
                     .put("album", record.song.album)
                     .put("artworkUrl", record.song.artworkUrl ?: "")
                     .put("durationMs", record.song.durationMs)
-                    .put("quality", record.quality.apiLevel)
+                    .put("quality", record.quality?.apiLevel ?: JSONObject.NULL)
                     .put("fileName", record.fileName)
                     .put("storageUri", record.storageUri ?: "")
                     .put("byteCount", record.byteCount)
@@ -896,8 +938,9 @@ class MeloXDownloadStore private constructor(private val context: Context) {
         }
     }
 
-    private fun applyStorageCommand(command: StorageCommand) {
+    private suspend fun applyStorageCommand(command: StorageCommand) {
         when (command) {
+            is StorageCommand.Repair -> repairWhenIdle(command.onComplete)
             is StorageCommand.Delete -> command.fileNames.forEach { File(directory, it).delete() }
             is StorageCommand.Persist -> {
                 command.documentsToDelete.forEach { DownloadFolderStorage.delete(app, Uri.parse(it)) }
@@ -920,6 +963,7 @@ class MeloXDownloadStore private constructor(private val context: Context) {
     private fun playlistArtworkFileName(playlistId: Long): String = "playlist_${playlistId}.jpg"
 
     private sealed interface StorageCommand {
+        data class Repair(val onComplete: (Result<MeloXStorageRepairResult>) -> Unit) : StorageCommand
         data class Delete(val fileNames: Set<String>) : StorageCommand
         data class Persist(
             val snapshot: List<MeloXDownloadedSong>,
@@ -931,6 +975,7 @@ class MeloXDownloadStore private constructor(private val context: Context) {
     }
 
     companion object {
+        private const val TRANSFER_LIMIT = 3
         private const val MAX_AUDIO_DOWNLOAD_BYTES = 512L * 1024L * 1024L
         @SuppressLint("StaticFieldLeak") // The store normalizes its field to applicationContext.
         @Volatile private var instance: MeloXDownloadStore? = null

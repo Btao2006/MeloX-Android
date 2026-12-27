@@ -92,7 +92,11 @@ class PluginIsolatedService : Service() {
                 })
                 null
             })
-            js.evaluate(BOOTSTRAP, "melox-host-v1.js")
+            val catalogOnly = data.getBoolean("catalogOnly")
+            val mutationOnly=data.getBoolean("mutationOnly")
+            val localMutationOnly = data.getBoolean("localMutationOnly")
+            require(listOf(mutationOnly, catalogOnly, localMutationOnly).count { it } <= 1)
+            js.evaluate(when { localMutationOnly -> LOCAL_MUTATION_BOOTSTRAP; mutationOnly -> MUTATION_BOOTSTRAP; catalogOnly -> CATALOG_BOOTSTRAP; else -> BOOTSTRAP }, "melox-host.js")
             js.evaluate(script, "plugin.js")
             val account = data.getString("account") ?: "null"
             require(account.toByteArray(Charsets.UTF_8).size <= 4096)
@@ -100,7 +104,24 @@ class PluginIsolatedService : Service() {
             val accountJson = if (account == "null") "null" else JSONObject(account).toString()
             PluginJson.check(args)
             val argumentsJson = org.json.JSONArray(args).toString()
-            js.evaluate("__invoke(${JSONObject.quote(method)}, $argumentsJson, $accountJson)", "melox-call.js")
+            val localBackgroundScan = data.getBoolean("localBackgroundScan")
+            val qishuiLyrics = data.getBoolean("qishuiLyrics")
+            val qishuiSearch = data.getBoolean("qishuiSearch")
+            val kugouPlaylist = data.getBoolean("kugouPlaylist")
+            val qqOwnedMembers = data.getBoolean("qqOwnedMembers")
+            if (localMutationOnly) {
+                require(method in setOf("createPlaylist","renamePlaylist","deletePlaylist","addTrackToPlaylist","removePlaylistMember","movePlaylistMember") &&
+                    accountJson == "null" && !data.getBoolean("catalogRead"))
+                js.evaluate("__invoke(${JSONObject.quote(method)}, $argumentsJson)","melox-local-playlist-call.js")
+            } else if (mutationOnly) {
+                require(method=="setFavorite" && !data.getBoolean("catalogRead"))
+                val alias=requireNotNull(data.getString("publicAccountAlias"))
+                require(alias.matches(Regex("[A-Za-z][A-Za-z0-9.-]{0,63}")))
+                js.evaluate("__invoke($argumentsJson, ${JSONObject.quote(alias)})","melox-mutation-call.js")
+            } else if (catalogOnly) {
+                val enabled = data.getBoolean("catalogRead")
+                js.evaluate("__invoke(${JSONObject.quote(method)}, $argumentsJson, $enabled)", "melox-catalog-call.js")
+            } else js.evaluate("__invoke(${JSONObject.quote(method)}, $argumentsJson, $accountJson, $localBackgroundScan, $qishuiLyrics, $qishuiSearch, $kugouPlaylist, $qqOwnedMembers)", "melox-call.js")
             while (result == null) {
                 responses.poll()?.let { (id, json) ->
                     require(json.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
@@ -146,10 +167,82 @@ class PluginIsolatedService : Service() {
         const val LOG = 5
         const val CANCEL = 6
         const val MAX_BYTES = 128 * 1024
-        private val BOOTSTRAP = """
+        // No host.storage/localMedia.playlist/HTTP/catalogRead; only the original Local write.
+        private val LOCAL_MUTATION_BOOTSTRAP = """
+            (() => {
+                let seq=0,pending=null;
+                globalThis.__settle=(id,r)=>{if(!pending||id!==seq)return;const p=pending;pending=null;
+                    r.ok?p.resolve(r.value):p.reject({code:'WRITE_OUTCOME_UNKNOWN'});};
+                globalThis.__invoke=(method,args)=>{
+                    const localMedia=Object.freeze({indexMutation:input=>new Promise((resolve,reject)=>{
+                        if(pending||seq>=2||input?.phase!==(seq===0?'prepare':'commit')){
+                            reject({code:'PERMISSION_DENIED'});return;
+                        }
+                        ++seq;pending={resolve,reject};__http(seq,JSON.stringify({operation:'localMedia.indexMutation',input}));
+                    })});
+                    const host=Object.freeze({apiVersion:2,platform:'android',localMedia});
+                    Promise.resolve().then(()=>{
+                        const fn=Object.getOwnPropertyDescriptor(globalThis.meloxPlugin,method)?.value;
+                        if(typeof fn!=='function')throw {code:'UNSUPPORTED_OPERATION'};
+                        return fn(...args,host);
+                    }).then(()=>__finish(false,'null'),()=>__finish(true,'{}'));
+                };
+            })();
+        """.trimIndent()
+        private val MUTATION_BOOTSTRAP = """
+            (() => {
+              let pending, used=false;
+              globalThis.__settle=(id,reply)=>{if(id!==1||!pending)return;const p=pending;pending=null;
+                reply.ok?p.resolve(reply.value):p.reject({code:'WRITE_OUTCOME_UNKNOWN'});};
+              globalThis.__invoke=(args,alias)=>{
+                const host=Object.freeze({apiVersion:2,platform:'android',account:Object.freeze({id:alias}),
+                  catalogMutate:(id,args)=>new Promise((resolve,reject)=>{
+                    if(used){reject({code:'WRITE_OUTCOME_UNKNOWN'});return;}used=true;pending={resolve,reject};
+                    __http(1,JSON.stringify({operation:'catalogMutate',id,args}));
+                  })});
+                Promise.resolve().then(()=>{
+                  const entry=Object.getOwnPropertyDescriptor(globalThis.meloxPlugin,'setFavorite')?.value;
+                  if(typeof entry!=='function')throw {code:'UNSUPPORTED_OPERATION'};
+                  return entry(...args,host);
+                }).then(()=>__finish(false,'null'),()=>__finish(true,'{}'));
+              };
+            })();
+        """.trimIndent()
+        private val CATALOG_BOOTSTRAP = """
+            (() => {
+              let next = 0;
+              const pending = new Map();
+              globalThis.__settle = (id, response) => {
+                const task = pending.get(id); if (!task) return;
+                pending.delete(id); response.ok ? task.resolve(response.value) : task.reject({code:'PERMISSION_DENIED'});
+              };
+              globalThis.__invoke = (method, args, enabled) => {
+                const guest = {apiVersion:2, platform:'android'};
+                if (enabled === true) guest.catalogRead = (id, args) => new Promise((resolve, reject) => {
+                  const call = ++next; pending.set(call, {resolve,reject});
+                  __http(call, JSON.stringify({operation:'catalogRead',id,args}));
+                });
+                Object.freeze(guest);
+                Promise.resolve().then(() => {
+                  const plugin = globalThis.meloxPlugin;
+                  if (!plugin || typeof plugin !== 'object') throw {code:'INVALID_PLUGIN'};
+                  if (method === '__validate') return Object.keys(plugin).filter(k => typeof Object.getOwnPropertyDescriptor(plugin,k)?.value === 'function');
+                  const entry = Object.getOwnPropertyDescriptor(plugin,method)?.value;
+                  if (typeof entry !== 'function') throw {code:'UNSUPPORTED_OPERATION'};
+                  return entry(...args, guest);
+                }).then(value => __finish(false, JSON.stringify(value ?? null)), () => __finish(true, '{"code":"PLUGIN_ERROR"}'));
+              };
+            })();
+        """.trimIndent()
+        internal val BOOTSTRAP = """
             (() => {
               let next = 0;
               let account = null;
+              let localBackgroundScan = false;
+              let qishuiLyrics = false;
+              let qishuiSearch = false;
+              let kugouPlaylist = false;
+              let qqOwnedMembers = false;
               const pending = new Map();
               const callHost = value => new Promise((resolve, reject) => {
                 const id = ++next; pending.set(id, {resolve, reject}); __http(id, JSON.stringify(value));
@@ -158,6 +251,13 @@ class PluginIsolatedService : Service() {
                 apiVersion: 1, platform: 'android',
                 get account() { return account; },
                 http: Object.freeze({request: request => callHost({operation:'http', request})}),
+                nativeCatalog: Object.freeze({library: () => callHost({operation:'nativeCatalog.library'}),
+                  get qqOwnedMembers() { return qqOwnedMembers ? () => callHost({operation:'nativeCatalog.qqOwnedMembers'}) : undefined; },
+                  qqOwnedPlaylist: plan => callHost(plan === undefined ? {operation:'nativeCatalog.qqOwnedPlaylist'} : {operation:'nativeCatalog.qqOwnedPlaylist', plan}),
+                  favorite: plan => callHost({operation:'nativeCatalog.favorite', plan}),
+                  get qishuiLyrics() { return qishuiLyrics ? () => callHost({operation:'nativeCatalog.qishuiLyrics'}) : undefined; },
+                  get qishuiSearch() { return qishuiSearch ? () => callHost({operation:'nativeCatalog.qishuiSearch'}) : undefined; },
+                  get kugouPlaylist() { return kugouPlaylist ? () => callHost({operation:'nativeCatalog.kugouPlaylist'}) : undefined; }}),
                 localMedia: Object.freeze({
                   search: (query, page, pageSize) => callHost({operation:'localMedia.search', query, page, pageSize}),
                   lyrics: id => callHost({operation:'localMedia.lyrics', id}),
@@ -167,9 +267,14 @@ class PluginIsolatedService : Service() {
                   albums: () => callHost({operation:'localMedia.albums'}),
                   artists: () => callHost({operation:'localMedia.artists'}),
                   scan: () => callHost({operation:'localMedia.scan'}),
+                  get scanStart() { return localBackgroundScan ? () => callHost({operation:'localMedia.scanStart'}) : undefined; },
+                  get scanStatus() { return localBackgroundScan ? () => callHost({operation:'localMedia.scanStatus'}) : undefined; },
                   recognize: id => callHost({operation:'localMedia.recognize', id})
                 }),
                 auth: Object.freeze({
+                  pendingLogin: () => callHost({operation:'auth.pendingLogin'}),
+                  setPendingLogin: state => callHost({operation:'auth.setPendingLogin', state}),
+                  loginReady: () => callHost({operation:'auth.loginReady'}),
                   commitSession: spec => callHost({operation:'auth.commitSession', spec}),
                   signOut: () => callHost({operation:'auth.signOut'}),
                   clearJar: () => callHost({operation:'auth.clearJar'})
@@ -194,12 +299,17 @@ class PluginIsolatedService : Service() {
                 const task = pending.get(id); if (!task) return;
                 pending.delete(id); value.ok ? task.resolve(value.value) : task.reject({code:value.error});
               };
-              globalThis.__invoke = (method, args, selectedAccount) => {
+              globalThis.__invoke = (method, args, selectedAccount, approvedLocalScan, approvedQishuiLyrics, approvedQishuiSearch, approvedKugouPlaylist, approvedQQOwnedMembers) => {
+                qqOwnedMembers = approvedQQOwnedMembers === true;
+                kugouPlaylist = approvedKugouPlaylist === true;
+                qishuiSearch = approvedQishuiSearch === true;
+                qishuiLyrics = approvedQishuiLyrics === true;
+                localBackgroundScan = approvedLocalScan === true;
                 account = selectedAccount ? Object.freeze(selectedAccount) : null;
                 Promise.resolve().then(() => {
                   const plugin = globalThis.meloxPlugin;
                   if (!plugin || typeof plugin !== 'object') throw {code:'INVALID_PLUGIN'};
-                  if (method === '__validate') return Object.keys(plugin).filter(key => typeof plugin[key] === 'function');
+                  if (method === '__validate') return Object.keys(plugin).filter(key => typeof Object.getOwnPropertyDescriptor(plugin, key)?.value === 'function');
                   if (!Object.prototype.hasOwnProperty.call(plugin, method) || typeof plugin[method] !== 'function')
                     throw {code:'UNSUPPORTED_OPERATION'};
                   return plugin[method](...args, host);

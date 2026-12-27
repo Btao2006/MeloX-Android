@@ -3,77 +3,125 @@ package com.lladlam.melox.core.network
 import android.content.Context
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.library.NeteaseLibraryClient
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import java.io.IOException
-import java.security.MessageDigest
 
-internal object NeteaseFavoriteSync {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val persistence = Dispatchers.IO.limitedParallelism(1)
-    private val locks = Array(64) { Mutex() }
+/** The inbox establishes tap order off the UI thread; unrelated songs can run concurrently. */
+object NeteaseFavoriteSync {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val locks = Array(128) { Mutex() }
+    private val active = ConcurrentHashMap<Pair<String, Long>, String>()
+    private val inbox = Channel<Submission>(Channel.UNLIMITED)
+    private lateinit var app: Context
+    private data class Submission(val item: FavoriteIntent, val debounce: Boolean, val offline: Boolean,
+        val result: CompletableDeferred<Result<Unit>>)
 
-    internal fun sessionKey(cookie: String): String? {
-        val token = NeteaseSessionStore.parseCookie(cookie)["MUSIC_U"]?.takeIf(String::isNotBlank) ?: return null
-        return MessageDigest.getInstance("SHA-256").digest(token.toByteArray()).joinToString("") { "%02x".format(it) }
-    }
-
-    fun submit(context: Context, songId: Long, liked: Boolean, onResult: (Result<Unit>) -> Unit = {}) {
-        val app = context.applicationContext
-        val cookie = NeteaseSessionStore.readCookie(app)
-        scope.launch { onResult(submitAndWait(app, songId, liked, cookie)) }
-    }
-
-    suspend fun submitAndWait(app: Context, songId: Long, liked: Boolean, cookie: String): Result<Unit> {
-        val key = sessionKey(cookie) ?: return Result.failure(NeteaseRequestException(401, "请先登录网易云音乐"))
-        if (songId <= 0L) return Result.failure(IllegalArgumentException("Invalid song ID"))
-        val intent = NeteaseFavoriteOutbox.Intent(key, songId, liked)
-        if (!withContext(persistence) { NeteaseFavoriteOutbox.enqueue(intent) }) return Result.failure(IOException("Could not save favorite intent"))
-        delay(350)
-        return withContext(Dispatchers.IO) { replay(app, intent) }
-    }
-
-    suspend fun replay(app: Context, intent: NeteaseFavoriteOutbox.Intent): Result<Unit> =
-        locks[(intent.songId % locks.size).toInt()].withLock {
-            if (!NeteaseFavoriteOutbox.current(intent)) return@withLock Result.failure(IllegalStateException("收藏操作已更新"))
-            val cookie = NeteaseSessionStore.readCookie(app)
-            if (sessionKey(cookie) != intent.session) return@withLock Result.failure(NeteaseRequestException(401, "网易云会话已变更"))
-            val currentCookie = {
-                NeteaseSessionStore.readCookie(app).takeIf { sessionKey(it) == intent.session }
-                    ?: throw NeteaseRequestException(401, "网易云会话已变更")
-            }
-            val ops = NeteaseMusicOperationsClient(cookieProvider = currentCookie)
-            try {
-                ops.setSongLiked(intent.songId, intent.liked)
+    internal fun install(context: Context) {
+        app = context.applicationContext
+        scope.launch {
+            for (s in inbox) {
+                val key = s.item.key
                 try {
-                    val userId = NeteaseSearchClient(cookieProvider = { cookie }).accountProfile().userId
-                    val playlistId = NeteaseLibraryClient(cookieProvider = { cookie }).userPlaylistsBlocking(userId)
-                        .firstOrNull { it.specialType == 5 }?.id
-                    if (playlistId != null && NeteaseFavoriteOutbox.current(intent)) {
-                        if (intent.liked) ops.addSongToPlaylist(intent.songId, playlistId)
-                        else ops.removeSongFromPlaylist(intent.songId, playlistId)
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // The like operation is authoritative. Playlist mirroring is best effort.
+                    check(currentOwner() == s.item.owner) { "登录状态已变更" }
+                    active[key] = s.item.revision
+                    journal().put(s.item)
+                } catch (e: Exception) {
+                    active.remove(key, s.item.revision)
+                    s.result.complete(Result.failure(e))
+                    continue
                 }
-                NeteaseFavoriteOutbox.clear(intent)
-                Result.success(Unit)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (error is NeteaseRequestException && error.code in setOf(301, 400, 401, 403)) {
-                    if (sessionKey(NeteaseSessionStore.readCookie(app)) == intent.session) NeteaseFavoriteOutbox.clear(intent)
+                scope.launch {
+                    try {
+                        if (s.debounce) delay(350)
+                        s.result.complete(send(s.item, s.offline, false))
+                    } catch (e: CancellationException) {
+                        s.result.cancel(e); throw e
+                    } catch (e: Exception) {
+                        s.result.complete(Result.failure(e))
+                    } finally { active.remove(key, s.item.revision) }
                 }
-                Result.failure(error)
             }
         }
+    }
+    private fun journal() = checkNotNull(NeteaseFavoriteOutbox.journal)
+    private fun currentOwner() = NeteaseFavoriteOutbox.owner(NeteaseSessionStore.readCookie(app))
+    private fun enqueue(cookie: String, id: Long, liked: Boolean, debounce: Boolean, offline: Boolean): Deferred<Result<Unit>> {
+        val result = CompletableDeferred<Result<Unit>>()
+        val owner = NeteaseFavoriteOutbox.owner(cookie)
+        if (owner == null || id <= 0 || !::app.isInitialized) {
+            result.complete(Result.failure(IllegalStateException("请先登录网易云音乐并选择有效歌曲")))
+        } else {
+            inbox.trySend(Submission(FavoriteIntent(owner, id, liked), debounce, offline, result)).getOrThrow()
+        }
+        return result
+    }
+    fun submit(cookie: String, songId: Long, liked: Boolean, queueOffline: Boolean = true,
+        onResult: (Result<Unit>) -> Unit = {}) {
+        val result = enqueue(cookie, songId, liked, true, queueOffline)
+        scope.launch {
+            val value = result.await()
+            if (value.exceptionOrNull() !is Superseded && NeteaseFavoriteOutbox.owner(cookie) == currentOwner()) onResult(value)
+        }
+    }
+    fun submit(context: Context, songId: Long, liked: Boolean, onResult: (Result<Unit>) -> Unit = {}) =
+        submit(NeteaseSessionStore.readCookie(context), songId, liked, onResult = onResult)
+
+    suspend fun submitAndWait(app: Context, songId: Long, liked: Boolean, cookie: String): Result<Unit> {
+        if (NeteaseFavoriteOutbox.owner(cookie) != NeteaseFavoriteOutbox.owner(NeteaseSessionStore.readCookie(app)))
+            return Result.failure(IllegalStateException("账号已更换"))
+        return enqueue(cookie, songId, liked, false, true).await()
+    }
+    private class Superseded : IllegalStateException("收藏操作已更新")
+    internal suspend fun resume(item: FavoriteIntent) = send(item, true, true)
+    private suspend fun send(item: FavoriteIntent, offline: Boolean, background: Boolean): Result<Unit> =
+        locks[item.key.hashCode() and 127].withLock {
+            val store = journal()
+            fun current(): Boolean {
+                val rev = active[item.key]
+                return (if (background) rev == null else rev == item.revision) && currentOwner() == item.owner
+            }
+            if (!current() || item.pending || !store.contains(item)) return@withLock Result.failure(Superseded())
+            val cookie = NeteaseSessionStore.readCookie(app)
+            fun pinned(): String {
+                if (NeteaseFavoriteOutbox.owner(cookie) != item.owner || !current()) throw Superseded()
+                return cookie
+            }
+            val ops = NeteaseMusicOperationsClient(cookieProvider = ::pinned, context = app)
+            try {
+                val uid = ops.setSongLiked(item.song, item.liked) {
+                    pinned()
+                    store.dispatch(item)
+                    pinned()
+                }
+                store.clear(setOf(item.copy(pending = true)))
+                if (!current()) throw Superseded()
+                // A failed secondary write never restarts the primary like request.
+                try {
+                    val pid = likedPlaylist(item.owner, uid, ::pinned)
+                    if (pid != null && current()) {
+                        if (item.liked) ops.addSongToPlaylist(item.song, pid) else ops.removeSongFromPlaylist(item.song, pid)
+                    }
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { /* server reconciles asynchronously */ }
+                if (!current()) throw Superseded()
+                Result.success(Unit)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (!offline || e is NeteaseRequestException && e.code in setOf(301, 400, 401, 403)) store.clear(setOf(item))
+                Result.failure(if (current()) e else Superseded())
+            }
+        }
+
+    private val playlistLock = Mutex()
+    private var cachedPlaylist: Triple<String, Long, Long>? = null
+    private suspend fun likedPlaylist(owner: String, uid: Long, cookie: () -> String): Long? = playlistLock.withLock {
+        cachedPlaylist?.takeIf { it.first == owner && it.second == uid }?.let { return@withLock it.third }
+        val row = NeteaseLibraryClient(cookieProvider = cookie, context = app).userPlaylistsBlocking(uid)
+            .singleOrNull { it.specialType == 5 && it.creatorUserId == uid && it.id > 0 } ?: return@withLock null
+        cookie()
+        cachedPlaylist = Triple(owner, uid, row.id)
+        row.id
+    }
 }

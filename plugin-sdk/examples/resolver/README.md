@@ -12,7 +12,7 @@ The template calls a UNM-compatible `/match` service:
 node tools/cli.mjs pack examples/resolver/manifest.json examples/resolver/index.ts /tmp/opencode/resolver.melox-plugin
 ```
 
-Install the resulting package in **Settings → Music source plugins**, enable it,
+Install the resulting package in **Settings → Plugins**, enable it,
 then turn on **Third-party music sources**. Resolver-only plugins are not offered
 as a main music source or in catalog search.
 

@@ -9,7 +9,7 @@ import com.lladlam.melox.playback.LegacyPluginPlayback.Binding
 
 internal object LegacySpotifyFavorites {
     val binding = Binding(MusicSource.Spotify, "org.melox.spotify", Regex("[A-Za-z0-9]{22}"),
-        setOf(LegacySpotifySearch.CATALOG_DIGEST), "legacy_favorites")
+        LegacySpotifySearch.catalogArchives, "legacy_favorites")
 
     suspend fun setFavorite(context: Context, track: MusicTrack, favorite: Boolean): Boolean {
         if (track.id.source != MusicSource.Spotify || !binding.accepts(track.id.value)) return false

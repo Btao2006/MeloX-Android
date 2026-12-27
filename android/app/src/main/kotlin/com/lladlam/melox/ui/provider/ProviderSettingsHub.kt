@@ -33,6 +33,7 @@ import com.lladlam.melox.R
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.provider.MusicProviderSelectionStore
+import com.lladlam.melox.core.provider.netease.neteaseManagementAccount
 import com.lladlam.melox.core.music.provider.ProviderAccountManager
 import com.lladlam.melox.core.provider.kugou.KugouLiteProvider
 import com.lladlam.melox.core.provider.kugou.KugouSessionStore
@@ -82,7 +83,7 @@ fun ProviderSettingsHub(
 ) {
     val context = LocalContext.current
     val accountManager = remember(neteaseSession) {
-        ProviderAccountManager(context, neteaseSessionStore = neteaseSession)
+        ProviderAccountManager(context, neteaseManagementAccount(context, neteaseSession))
     }
 
     var showServiceDialog by remember { mutableStateOf(false) }
@@ -466,6 +467,7 @@ fun ProviderSettingsHub(
                 onClick = {
                     scope.launch {
                         val provider = KugouLiteProvider(
+                            context = context,
                             sessionProvider = { KugouSessionStore.readLite(context) },
                             persistAuth = { auth -> KugouSessionStore.updateLiteEntitlements(context, auth = auth) },
                             persistDfid = { dfid -> KugouSessionStore.updateLiteDfid(context, dfid) },

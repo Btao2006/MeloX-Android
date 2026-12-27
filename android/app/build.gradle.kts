@@ -147,7 +147,7 @@ tasks.named("preBuild").configure { dependsOn(downloadOnnxRuntime) }
 android {
     namespace = "com.lladlam.melox"
     compileSdk = 37
-    // Glasmio 0.1.6 is compiled against Android 37.1; keep the runtime
+    // Glasmio 0.1.7 is compiled against Android 37.1; keep the runtime
     // target on 37 while compiling against the matching minor platform.
     compileSdkMinor = 1
 
@@ -161,17 +161,26 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a")
+            if (providers.gradleProperty("meloxEmulator").orNull == "true") {
+                include("x86_64")
+            } else {
+                include("arm64-v8a", "armeabi-v7a")
+            }
             isUniversalApk = false
         }
     }
 
+    val buildRevision = providers.gradleProperty("meloxBuildRev").orElse("1").map { raw ->
+        requireNotNull(raw.toIntOrNull()?.takeIf { it > 0 }) { "meloxBuildRev must be a positive integer" }
+    }
     defaultConfig {
+        buildConfigField("int", "BUILD_REV", buildRevision.get().toString())
         applicationId = "com.lladlam.melox.android"
         minSdk = 24
         targetSdk = 37
-        versionCode = 31
-        versionName = "0.8.0"
+        // 0.8.0 v2 已占用 32；0.8.1 从 33 起，每次重发递增。
+        versionCode = 32 + buildRevision.get()
+        versionName = "0.8.1"
         testInstrumentationRunner = providers.gradleProperty("meloxTestInstrumentationRunner")
             .getOrElse("com.lladlam.melox.core.autosync.AutoSyncDeviceRunner")
         externalNativeBuild {
@@ -364,6 +373,9 @@ android {
         //    实打实占位。改用 legacy packaging 让 AGP 压缩原生库，安装时解压；
         //    代价是启动不再 mmap，冷启略慢。
         jniLibs.useLegacyPackaging = true
+        if (providers.gradleProperty("meloxEmulator").orNull == "true") {
+            dex.useLegacyPackaging = false
+        }
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         resources.excludes += "/google/protobuf/**"
         // Build-time profile source. ART consumes the compiled
@@ -388,6 +400,9 @@ android {
 
     // Feed the authored profile into every variant that ships to a device.
     sourceSets {
+        providers.gradleProperty("meloxMigrationAssets").orNull?.let { root ->
+            getByName("androidTest").assets.srcDir(root)
+        }
         getByName("main") {
             resources.srcDir("src/main/baselineProfiles")
             // Translations live outside `res/` so a contributor can add one folder
@@ -464,6 +479,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
@@ -474,13 +490,18 @@ dependencies {
     // ui/glass are adapted from the project's official LiquidButton and
     // LiquidBottomTabs examples while preserving MeloX's iOS geometry.
     implementation("io.github.kyant0:backdrop:2.0.0")
-    implementation("io.github.kyant0:shapes:1.2.0")
+    implementation("io.github.kyant0:shapes:1.2.1")
     implementation("io.github.kyant0:capsule:2.1.3")
+    implementation("sh.calvin.reorderable:reorderable:3.1.0")
 
-    // Glasmio liquid-glass menus. The AAR declares minSdk 31; the manifest
+    // Glasmio liquid-glass menus. The AARs declare minSdk 31; the manifest
     // override keeps Android 7-11 installable, where MeloX uses its own
-    // dropdown implementation instead of composing Glasmio menus.
-    implementation("io.github.neoruaa.glasmio:glasmio-ui:0.1.6")
+    // dropdown implementation instead of composing Glasmio menus. Local AARs
+    // pin the Compose version and carry the fork's bottom-bar changes.
+    implementation(files("libs/glasmio-glass-0.1.7-release.aar"))
+    implementation(files("libs/glasmio-ui-0.1.7-release.aar"))
+    implementation(files("libs/glasmio-core-0.1.7-release.aar"))
+    implementation(files("libs/glasmio-icons-0.1.7-melox.aar"))
     // Sonify PageGradient / TrackBackdropGradient quantizer (material-color-utilities
     // Java port used by the upstream Sonify project). GPL-3.0-compatible dependency.
     implementation("me.tatarka.google.material:material-color-utilities:0.1.2")
@@ -502,6 +523,7 @@ dependencies {
 
     implementation("io.coil-kt.coil3:coil-compose:3.5.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.5.0")
+    implementation("com.google.code.gson:gson:2.11.0")
     implementation("com.squareup.okhttp3:okhttp:5.3.0")
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.3.0")
     // LX Music-compatible user source scripts run in an isolated QuickJS context.
@@ -525,10 +547,25 @@ dependencies {
     // real hidden interfaces at runtime; this module is never packaged in the APK.
     compileOnly(project(":hidden-api"))
 
+    androidTestImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation(platform("androidx.compose:compose-bom:2026.06.00"))
+    testImplementation("androidx.compose.runtime:runtime")
+    testImplementation("androidx.compose.ui:ui-geometry")
+    testImplementation("androidx.compose.ui:ui-unit")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     baselineProfile(project(":baselineprofile"))
+}
+
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    System.getenv("MELOX_MIGRATION_FIXTURES")?.let { root ->
+        inputs.files(fileTree(root) {
+            include("bundles/*.melox-plugin", "older/*.melox-plugin")
+        })
+    }
 }

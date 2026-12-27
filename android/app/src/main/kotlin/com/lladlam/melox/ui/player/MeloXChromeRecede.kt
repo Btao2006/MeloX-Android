@@ -1,5 +1,6 @@
 package com.lladlam.melox.ui.player
 
+import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
@@ -7,6 +8,7 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.unit.dp
 import com.lladlam.melox.BuildConfig
 import com.lladlam.melox.ui.animation.MeloXPlayerRecede
+import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
 
 /**
  * 背景页「下沉 + 缩小」的变换公式 —— **全仓唯一实现**。
@@ -63,22 +65,51 @@ internal fun meloXRecedeScaleY(f: Float, width: Float, height: Float): Float {
  * ⇒ 卡片底边被推出屏幕 26px，底边与圆角整段硬裁（用户 2026-10-27 报的
  * 「下半页面在打开动画时表现为截断」）。
  *
- * ⇒ 改成**按可缩余量的比例**：`(H/2)(1−sy) × PageSinkRatio × f`。
+ * ⇒ 改成**按可缩余量的比例**：`(H/2)(1−sy) × PageSinkRatio`。
  *   竖屏结果 = 206 × 0.583 = 120.1px（与旧值逐像素等同 ⇒ 竖屏观感零变化）；
  *   横屏 = 93.6 × 0.583 = 54.6px（下黑边 39px，与竖屏同一百分比）。
+ *
+ * ## 🔴🔴 2026-11-09：**不许再乘一个 `f`**（用户报「背景页下沉收回不够丝滑」的真因）
+ *
+ * 本条公式曾经写成 `(H/2)(1−sy) × PageSinkRatio × f`，看起来只是「再乘一次进度」，
+ * 但 `sy` 本身就是 `lerp(1, syFull, f)` ⇒ `(1−sy) = (1−syFull)·f` **已经带一个 f**
+ * ⇒ 位移实际是 **∝ f²**，而缩放与压暗都是 **∝ f**。
+ *
+ * 后果不是「快慢不同」这么轻，而是**卡片在动画里被拉伸**。取 iQOO15 竖屏
+ * （H=3168、syFull=0.87 ⇒ 余量 206.3px、峰值 120.1px），代入上下边沿：
+ *
+ * | f | 上边沿 (206.3f+120.1f²) | 下边沿 (120.1f²−206.3f) |
+ * |---|---|---|
+ * | 1.00 | 326.4 | −86.2 |
+ * | 0.90 | 282.9 | −88.4 |
+ * | 0.80 | 241.9 | −88.1 |
+ * | 0.50 | 133.2 | −73.2 |
+ * | 0.00 | 0 | 0 |
+ *
+ * ① **下边沿在 f∈[1, 0.86] 先向下走 2.2px 再掉头** —— 那正好是关闭起步的头 5~8 帧，
+ *   肉眼就是「按下去先黏一下才往上收」。
+ * ② 上半程上边沿走完 59%、下边沿只走 8% ⇒ 高度被**额外压缩**，卡片读起来像被「挤扁」
+ *   而不是被「整块压下去」。
+ * ⇒ 正确形态是让平移与缩放**同一个 f 的一次函数**：整条变换就是两个矩形之间的线性插值，
+ *   卡片是刚体，上下边沿同速。峰值不变（120.1px），只有中途路径变均匀。
+ *
+ * ⚠ 副作用（刻意接受）：同一时刻的位移比旧值**更大**（f=0.5 时 60px，旧 30px）——
+ *   因为旧值把「中段该走的那一半」欠到了尾段。若嫌整体压得太深，
+ *   **调 [MeloXPlayerRecede.PageSinkRatio]（终点值）**，不要再动这里的 f 次数。
  *
  * ⚠ 页面层与 chrome 层**必须**都走这个函数：一处用旧固定值、另一处用比例值，
  *   底栏就会相对背景页纵向漂移（正是 `meloXChromeRecedeLayer` 要保的那条不变式）。
  *
  * @param height 本层节点高度（= 屏幕高；两层都是满屏节点）
- * @param scaleY 本次 `meloXRecedeScaleY` 的结果 ⇒ 余量与缩放天然同一帧
+ * @param scaleY 本次 `meloXRecedeScaleY` 的结果（**已含 f**）⇒ 余量与缩放天然同一帧
  */
 internal fun meloXRecedeSinkPx(f: Float, height: Float, scaleY: Float): Float {
     if (f == 0f) return 0f
     // 尺寸未知（首帧 measure 前）：给 0，让这一帧维持恒等 —— 下一帧 height 一定有效。
     if (height <= 0f) return 0f
+    // ⚠ `scaleY` 是**当前帧**的插值结果 ⇒ `1−scaleY` 已 ∝ f，**此处不得再乘 f**。
     val available = (height / 2f) * (1f - scaleY)
-    return available * MeloXPlayerRecede.PageSinkRatio * f
+    return available * MeloXPlayerRecede.PageSinkRatio
 }
 
 /**
@@ -120,13 +151,45 @@ internal fun meloXRecedeSinkPx(f: Float, height: Float, scaleY: Float): Float {
  * ⚠ 别再往这一层加任何位移 —— 那等于把导航栏和背景页拆开。
  */
 
-internal fun Modifier.meloXChromeRecedeLayer(fraction: () -> Float): Modifier =
+/**
+ * master 进度 → 下沉进度 `f` 的**唯一映射**。
+ *
+ * 🔴 2026-12-08 R95：本函数存在的理由与数值无关，是**订阅**。
+ *
+ * 旧实现把 `playerRootFraction`（`by` 委托 = 组合期值捕获）闭包进 `recedeFraction`
+ * lambda ⇒ 那个 lambda 里读的是**普通 Float，不订阅任何 State**。于是「f 归零」这件事
+ * 本身不构成失效源：绘制 lambda 会不会重跑，全看旁边有没有别的东西恰好让它失效。
+ * 只要有一次刷新时机错位，某一档 `f`（例如 0.059 ⇒ scale 0.99）就会被永久留在
+ * RenderNode 的 scale 上、或冻结进背板录制纹理里，直到下一次开合碰巧冲掉。
+ * ⇒ 这正是「迷你栏轻微内缩（约 1%）、上拉再回来才正常」，且幅度随历次修复逐渐变小
+ *   却压不干净的根。R90 加写回、R91 改屏幕映射都只治了症状。
+ *
+ * ⇒ 本函数接收 **progress 的当前值**；调用方必须在**绘制期**读
+ *   `playerOpenProgressState.value`（State）再传进来，订阅才建立得起来。
+ * ⚠ 不要把结果缓存回普通变量、也不要在组合期求值后闭包进 lambda —— 那就退回旧病。
+ * ⚠ `graphicsLayer` 的 lambda 内读 State 只让**本图层**更新（改变换），不重绘内容，
+ *   与 2026-12-04 被否决的「drawWithContent 每帧读 State ⇒ 每帧整屏重绘」不是一回事。
+ *
+ * 数值逻辑逐字搬自 `MeloXApp.recedeMasterFraction`，一个数都没改。
+ */
+internal fun meloXRecedeFractionOf(progress: Float): Float {
+    if (MeloXSettingsRuntime.reduceMotion) return 0f
+    // `visualFraction` 目前恒为 NaN（`publishVisualFraction` 无调用点），保留原回退语义。
+    val visual = MeloXShellGeom.visualFraction
+    val base = if (visual.isNaN()) progress else visual
+    val span = (MeloXPlayerRecede.ScaleEnd - MeloXPlayerRecede.ScaleStart).takeIf { it > 0f } ?: 1f
+    // ⚠ 只裁上界：关闭过冲时 f<0（页面缩放 >1、被屏裁掉）必须放行，正是回弹来源。
+    return ((base - MeloXPlayerRecede.ScaleStart) / span).coerceAtMost(1f)
+}
+
+internal fun Modifier.meloXChromeRecedeLayer(progress: State<Float>): Modifier =
     graphicsLayer {
-        // 只喂 draw 期（本 lambda 每帧执行），不进组合 ⇒ 不触发重组、不重排。
-        val f = fraction()
+        // 绘制期读 State（不是闭包捕获的普通 Float）：f 的任何变化——含归零——都必然让
+        // 本图层更新一次 ⇒ 下面的「写回恒等」结构上跑得到，不依赖外部恰好重组。
+        val f = meloXRecedeFractionOf(progress.value)
         if (f == 0f) {
-            // 稳态：恒等变换。显式写回 1/0 是必需的 —— 动画落定后本 lambda 还会再跑，
-            // 不写回就会把最后一帧的非 1 缩放留在 RenderNode 上。
+            // 稳态：恒等变换。显式写回 1/0 是必需的 —— 不写回就会把最后一帧的非 1
+            // 缩放留在 RenderNode 上（旧实现在这里长期残留过 0.969 / 0.99）。
             scaleX = 1f
             scaleY = 1f
             translationY = 0f

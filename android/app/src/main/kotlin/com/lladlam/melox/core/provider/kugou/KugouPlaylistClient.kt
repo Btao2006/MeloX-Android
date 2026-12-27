@@ -8,6 +8,10 @@ import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.model.ProviderTrackMetadata
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,74 +27,96 @@ class KugouPlaylistClient(
         playlist: MusicPlaylistSummary,
         page: Int = 1,
         pageSize: Int = 100,
-    ): MusicPlaylistDetail {
+        expected: KugouSession = sessionProvider(),
+    ): MusicPlaylistDetail = withContext(Dispatchers.IO) {
         require(playlist.id.source == source)
         val safePage = page.coerceAtLeast(1)
         val safeSize = pageSize.coerceIn(1, 200)
-        val session = sessionProvider()
+        val session = expected
+        val coroutine = currentCoroutineContext()
+        fun current() {
+            coroutine.ensureActive()
+            check(sessionProvider() == expected) { "酷狗账号已切换，请刷新" }
+        }
+        current()
 
-        val detail = runCatching {
-            requests.post(
-                path = "/v3/get_list_info",
-                body = JSONObject()
-                    .put(
-                        "data",
-                        JSONArray().put(
-                            JSONObject().put("global_collection_id", playlist.id.value),
-                        ),
-                    )
-                    .put("userid", session.userId)
-                    .put("token", session.token),
-                headers = mapOf("x-router" to "pubsongs.kugou.com"),
-            )
-        }.getOrNull()
+        val accountBound = playlist.privateLibraryScope != null
+        val detail = if (accountBound) {
+            check(expected.isLoggedIn) { "LOGIN_REQUIRED" }
+            check(playlist.privateCollectionId == playlist.id.value) { "NOT_FOUND" }
+            playlistInfo(playlist.id.value, session).also {
+                com.lladlam.melox.core.plugin.ReviewedKugouLibrary.verifyAccount(it, session.userId)
+                com.lladlam.melox.core.plugin.ReviewedKugouLibrary.matchSummary(it, playlist.id.value)
+            }
+        } else runCatching { playlistInfo(playlist.id.value, session) }
+            .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else null }
+        current()
 
         // The wire endpoint accepts at most 50 tracks. Translate the logical page to
         // its exact wire range; do not re-read from page 1 or mistake a partial wire
         // response for the end of a 200-track logical page.
         val wirePageSize = 50
-        val firstWireIndex = (safePage - 1).toLong() * safeSize
+        val firstWireIndex = (safePage - 1L) * safeSize
+        require(firstWireIndex + safeSize <= Int.MAX_VALUE) { "INVALID_ARGUMENT" }
         val wireStartPage = (firstWireIndex / wirePageSize).toInt() + 1
         val wireEndExclusive = (firstWireIndex + safeSize + wirePageSize - 1) / wirePageSize
         val wireEndPage = wireEndExclusive.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        val allTracks = linkedMapOf<String, MusicTrack>()
-        var reportedTotal = -1L
+        val tracks = ArrayList<MusicTrack>(safeSize)
+        var total: Long? = null
+        var hasMore = false
         for (pageNumber in wireStartPage..wireEndPage) {
-            val songsResponse = requests.get(
-                path = "/pubsongs/v2/get_other_list_file_nofilt",
-                params = mapOf(
-                    "area_code" to "1",
-                    "begin_idx" to ((pageNumber - 1) * wirePageSize).toString(),
-                    "plat" to "1",
-                    "type" to "1",
-                    "mode" to "1",
-                    "personal_switch" to "1",
-                    "extend_fields" to "abtags,hot_cmt,popularization",
-                    "pagesize" to wirePageSize.toString(),
-                    "global_collection_id" to playlist.id.value,
-                ),
-            )
-            val pageTracks = flattenObjects(songsResponse)
-                .mapNotNull(::parseTrack)
-                .distinctBy { it.id.value }
-            reportedTotal = maxOf(reportedTotal, findFirstLong(songsResponse, "total", "total_count", "count", "filesize"))
-            val before = allTracks.size
-            pageTracks.forEach { allTracks.putIfAbsent(it.id.value, it) }
-            if (pageTracks.isEmpty() || allTracks.size == before) break
+            current()
+            val offset = (pageNumber - 1L) * wirePageSize
+            val songsResponse = playlistFiles(playlist.id.value, offset, expected)
+            current()
+            val batch = if (accountBound) {
+                com.lladlam.melox.core.plugin.ReviewedKugouLibrary.verifyAccount(songsResponse, session.userId)
+                com.lladlam.melox.core.plugin.ReviewedKugouLibrary.files(songsResponse, playlist.id.value)
+            } else null
+            val pageRows = batch?.rows ?: flattenObjects(songsResponse)
+            val decoded = pageRows.mapNotNull(::parseTrack)
+            val pageTracks = if (accountBound) decoded.also { check(it.size == pageRows.size) { "酷狗歌单分页不完整" } }
+                else decoded.distinctBy { it.id.value }
+            val found = batch?.total ?: if (accountBound) null else
+                findFirstLong(songsResponse, "total", "total_count", "count", "filesize").takeIf { it >= 0 }
+            if (found != null) {
+                if (accountBound) check(total == null || total == found) { "酷狗歌单已变化，请刷新" }
+                total = found
+            }
+            val reported = total
+            if (accountBound && reported != null) check(pageTracks.size.toLong() == (reported - offset).coerceIn(0L, wirePageSize.toLong())) {
+                "酷狗歌单分页不完整"
+            }
+            val shift = (firstWireIndex - offset).coerceAtLeast(0).toInt()
+            tracks += pageTracks.drop(shift).take(safeSize - tracks.size)
+            val end = firstWireIndex + safeSize
+            hasMore = if (reported != null) reported > end else pageTracks.size >= wirePageSize || offset + pageTracks.size > end
+            if (pageTracks.size < wirePageSize || reported != null && offset + wirePageSize >= reported) break
         }
-        val tracks = allTracks.values.toList()
+        current()
         val summary = detail
             ?.let(::flattenObjects)
             ?.mapNotNull(::parseSummary)
-            ?.firstOrNull()
+            ?.firstOrNull { it.id == playlist.id }
+            ?.copy(privateLibraryScope = playlist.privateLibraryScope, privateCollectionId = playlist.privateCollectionId)
             ?: playlist
-        val total = maxOf(reportedTotal, tracks.size.toLong()).takeIf { it >= 0 }
-        return MusicPlaylistDetail(
-            summary = summary,
-            tracks = tracks,
-            total = total,
-        )
+        MusicPlaylistDetail(summary, if (accountBound) tracks else tracks.distinctBy { it.id }, total,
+            hasMore, preservesRepeatedTracks = accountBound)
     }
+
+    internal fun playlistInfo(id: String, expected: KugouSession): JSONObject = requests.post(
+        path = "/v3/get_list_info",
+        body = JSONObject().put("data", JSONArray().put(JSONObject().put("global_collection_id", id)))
+            .put("userid", expected.userId).put("token", expected.token),
+        headers = mapOf("x-router" to "pubsongs.kugou.com"), expected = expected,
+    )
+
+    internal fun playlistFiles(id: String, offset: Long, expected: KugouSession): JSONObject = requests.get(
+        path = "/pubsongs/v2/get_other_list_file_nofilt",
+        params = mapOf("area_code" to "1", "begin_idx" to offset.toString(), "plat" to "1", "type" to "1", "mode" to "1",
+            "personal_switch" to "1", "extend_fields" to "abtags,hot_cmt,popularization", "pagesize" to "50", "global_collection_id" to id),
+        expected = expected,
+    )
 
     private fun parseSummary(item: JSONObject): MusicPlaylistSummary? {
         if (firstString(item, "hash", "Hash", "FileHash").isNotBlank()) return null

@@ -1,5 +1,7 @@
 package com.lladlam.melox.ui.player
 
+import io.github.neoruaa.glasmio.glass.glasmioMenuAnchor
+import io.github.neoruaa.glasmio.glass.rememberGlasmioMenuAnchorState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
@@ -62,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.geometry.Offset
@@ -79,6 +82,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
@@ -100,6 +104,7 @@ import com.lladlam.melox.ui.meloXSelectionHaptic
 import com.lladlam.melox.ui.glass.meloXBackdropBlur
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSymbolIcon
+import com.lladlam.melox.ui.glass.publicdemo.PublicInteractiveHighlight
 import com.lladlam.melox.ui.glass.meloXIconDrawingScale
 import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
 import com.lladlam.melox.ui.animation.meloXContentEnter
@@ -123,20 +128,19 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import com.lladlam.melox.core.account.NeteaseSessionStore
-import com.lladlam.melox.core.library.NeteaseLibraryClient
 import com.lladlam.melox.core.music.model.MusicAlbumRef
 import com.lladlam.melox.core.music.model.MusicArtistRef
 import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.MusicTrack
-import com.lladlam.melox.core.music.model.ProviderTrackMetadata
+import com.lladlam.melox.core.music.provider.legacySongActions
 import com.lladlam.melox.core.music.model.TrackAvailability
+import com.lladlam.melox.core.music.provider.readSourceFavoriteState
 import com.lladlam.melox.core.music.provider.MeloXUnifiedFavorites
 import com.lladlam.melox.core.network.NeteaseFavoriteSync
 import com.lladlam.melox.core.network.NeteaseMusicOperationsClient
 import com.lladlam.melox.core.network.NeteaseRequestException
-import com.lladlam.melox.core.network.NeteaseSearchClient
-import com.lladlam.melox.core.provider.local.LocalMusicRepository
+import com.lladlam.melox.core.music.provider.legacyProviderCatalog
 import com.lladlam.melox.playback.PlaybackTrackIdentity
 
 /**
@@ -225,7 +229,9 @@ internal fun MeloXIOSNowPlayingScene(
     closingPlayer: State<Boolean> = mutableStateOf(false),
     sharedTransitionScope: SharedTransitionScope,
 ) {
-    CompositionLocalProvider(LocalMeloXPlayerCollapse provides onDismiss) {
+    CompositionLocalProvider(
+        LocalMeloXPlayerCollapse provides onDismiss,
+    ) {
     val favorite = rememberTrackFavorite(state)
     // ★ 拖动进度条 → 歌词在对应进度跟随滚动（Apple Music 原版行为）。竖屏 scrubber 写入、
     //   竖屏歌词面板读取，二者同处本 composable 作用域。横屏走各自分支，按需另行接入。
@@ -328,12 +334,16 @@ internal fun MeloXIOSNowPlayingScene(
     //   blend / layer / 文本渲染 pipeline、首次上传封面纹理，全部被推到了
     //   「用户第一次切到这一页」的那一帧。那一刻就是用户感觉到的顿挫。
     //
-    //   ⇒ 落定后让两棵树各以 **1/255 的真实 alpha** 画一帧（再画一帧留余量）：
-    //     1/255 在 8-bit 合成里就是 1 个色阶，深色背景 + 流光背景之上完全不可辨，
-    //     但它让 Skia 走完整条绘制路径，把上面那些「首次」提前付掉。
-    //   ⚠ 只抬这么几帧，之后回到 0 ⇒ 静止在封面页时这两棵仍是**免费**的（不被绘制）。
-    //   ⚠ 不要改成常驻 1/255：那会把本来免费的静止态变成每帧全量绘制，纯亏。
-    val warmupLift = 1f / 255f
+    //   ⇒ 落定后让两棵树各以 **4/255 的真实 alpha** 画一帧（再画一帧留余量）：
+    //     让 Skia 走完整条绘制路径，把上面那些「首次」提前付掉。
+    //
+    //   🔴 2026-11-29（实测修正）：这里原本是 **1/255**，但 trace 证明 1/255 这一档
+    //     **HWUI 会把整层当全透明跳过**，内容根本不执行 ⇒ 首帧栅格化并没有被提前，
+    //     而是照样落在「第一次打开」那一帧（这就是冷启打开 49–57fps、50–116ms 停顿的来源，
+    //     见 `verify/REPORT-mini-open-smoothness.md` §7/§8）。同一个坑在转场玻璃的
+    //     `warmUpOnce` 上也踩到过：alpha 1 → 无效，4 → 有效（trace 里 290ms 管线编译消失）。
+    //     4/255 ≈ 1.6%，在深色背景 + 流光背景之上仍然不可辨。
+    val warmupLift = 4f / 255f
     var warmupTarget by remember { mutableIntStateOf(0) } // 0=无 1=歌词 2=队列
     var warmupDone by remember { mutableStateOf(false) }
     LaunchedEffect(showResidentLayers, showQueueLayers) {
@@ -490,47 +500,63 @@ internal fun MeloXIOSNowPlayingScene(
     //   （alpha / translationY / scaleX / scaleY，零布局影响）⇒ 直接改成绘制期读
     //   `.value` 即可：同一条 spring、同一个数值、同一帧画面，只是不再重建组合树。
     val artworkAlpha = pageTransition.animateFloat(
-        transitionSpec = { spring(dampingRatio = 0.7f, stiffness = 300f) },
+        transitionSpec = { tween(meloXPageSwitchDurationMillis(), easing = FastOutSlowInEasing) },
         label = "scene-artwork-details-alpha",
     ) { if (it == MeloXNowPlayingPage.Artwork) 1f else 0f }
 
     val artworkOffset = pageTransition.animateDp(
-        transitionSpec = { spring(dampingRatio = 0.7f, stiffness = 300f) },
+        transitionSpec = { tween(meloXPageSwitchDurationMillis(), easing = FastOutSlowInEasing) },
         label = "scene-artwork-details-offset",
     ) { if (it == MeloXNowPlayingPage.Artwork) 0.dp else (-300).dp }
 
+    // ★ 2026-12-05（用户「封面飞入时机跟标题尾部回弹绑定、标题到了封面还在路上」→ 选方向 A）：
+    //   封面位移**不再**用 headerAlpha（标题的 spring(0.7,300)，欠阻尼有 ~1s 长尾回弹，
+    //   封面被它拖着：标题感知先到位、封面还在爬）。改用**独立 tween 进度**：
+    //   0=封面态 → 1=顶部态，时长走 meloXPlayerTweenDurationMillis()（与封面缩略图 morph、
+    //   天际封面同源，360ms 级别），FastOutSlowIn 干脆到位、无超调无长尾，不与标题 spring 绑定。
+    //   与 [artworkAlpha] 分离：artworkAlpha 仍被 `coverPageRest` 测量闸门读（:642），
+    //   封面自身 alpha 已改由本进度同拍驱动（`1 - p`，见 :610）——位移+淡出都 360ms 干脆。
+    val artworkPageProgress = pageTransition.animateFloat(
+        transitionSpec = { tween(meloXPageSwitchDurationMillis(), easing = FastOutSlowInEasing) },
+        label = "scene-artwork-page-progress",
+    ) { if (it == MeloXNowPlayingPage.Artwork) 0f else 1f }
+
     val lyricsAlpha = pageTransition.animateFloat(
-        transitionSpec = { spring(dampingRatio = 0.7f, stiffness = 300f) },
+        transitionSpec = { tween(meloXPageSwitchDurationMillis(), easing = FastOutSlowInEasing) },
         label = "scene-lyrics-alpha",
     ) { if (it == MeloXNowPlayingPage.Lyrics) 1f else 0f }
 
     val lyricsOffset = pageTransition.animateDp(
-        transitionSpec = { spring(dampingRatio = 0.7f, stiffness = 300f) },
+        transitionSpec = { tween(meloXPageSwitchDurationMillis(), easing = FastOutSlowInEasing) },
         label = "scene-lyrics-offset",
     ) { if (it == MeloXNowPlayingPage.Artwork) 400.dp else 0.dp }
 
     val lyricsScale = pageTransition.animateFloat(
-        transitionSpec = { spring(dampingRatio = 0.7f, stiffness = 300f) },
+        transitionSpec = { tween(meloXPageSwitchDurationMillis(), easing = FastOutSlowInEasing) },
         label = "scene-lyrics-scale",
     ) { if (it == MeloXNowPlayingPage.Queue) 0.92f else 1f }
 
     val queueAlpha = pageTransition.animateFloat(
-        transitionSpec = { spring(dampingRatio = 0.7f, stiffness = 300f) },
+        transitionSpec = { tween(meloXPageSwitchDurationMillis(), easing = FastOutSlowInEasing) },
         label = "scene-queue-alpha",
     ) { if (it == MeloXNowPlayingPage.Queue) 1f else 0f }
 
     val queueOffset = pageTransition.animateDp(
-        transitionSpec = { spring(dampingRatio = 0.7f, stiffness = 300f) },
+        transitionSpec = { tween(meloXPageSwitchDurationMillis(), easing = FastOutSlowInEasing) },
         label = "scene-queue-offset",
     ) { if (it == MeloXNowPlayingPage.Artwork) 400.dp else 0.dp }
 
     val queueScale = pageTransition.animateFloat(
-        transitionSpec = { spring(dampingRatio = 0.7f, stiffness = 300f) },
+        transitionSpec = { tween(meloXPageSwitchDurationMillis(), easing = FastOutSlowInEasing) },
         label = "scene-queue-scale",
     ) { if (it == MeloXNowPlayingPage.Lyrics) 0.92f else 1f }
 
     val headerAlpha = pageTransition.animateFloat(
-        transitionSpec = { spring(dampingRatio = 0.7f, stiffness = 300f) },
+        // ★ 2026-12-05（用户「封面移动学 meilox」）：标题飞行**不再**用 spring(0.7,300)
+        //   （欠阻尼 ~1s 长尾，且墙钟被系统缩放放大），改用 meloXPlayerTweenDurationMillis()
+        //   ——与封面图片缩放（SharedHost headerProgress）同 spec 同 target 同帧启动 =
+        //   封面+标题单一时钟严格同步（meilox 单一 fraction 逻辑）。FastOutSlowIn 无过冲无回弹。
+        transitionSpec = { tween(meloXPlayerTweenDurationMillis(), easing = FastOutSlowInEasing) },
         label = "scene-song-header-alpha",
     ) { if (it == MeloXNowPlayingPage.Artwork) 0f else 1f }
 
@@ -538,6 +564,26 @@ internal fun MeloXIOSNowPlayingScene(
         transitionSpec = { spring(dampingRatio = 0.7f, stiffness = 300f) },
         label = "scene-song-header-offset",
     ) { if (it == MeloXNowPlayingPage.Artwork) 40.dp else 0.dp }
+
+    // ★ 甲2-step1（2026-12-05 第二次实现，按首次自查否决的 4 条重写）：
+    //   顶部标题栏要从「封面下方」一路飞到「顶部」⇒ 必须知道这段纵向距离。距离 = 封面标题行
+    //   与顶部 header 各自在**窗口**里的纵向中心之差，只能运行时量（artworkSize 随屏高变 +
+    //   外层 weight spacer，算不出来）。
+    //   🔴 关键（首次实现踩的三个坑，这次全部规避）：
+    //     ① 两个 `onGloballyPositioned` 都挂在**各自 `graphicsLayer` 的外层** —— 若挂在内层，
+    //        `boundsInWindow()` 会把 graphicsLayer 的平移算进测量值 ⇒ 反馈环，实测收敛到半程；
+    //     ② 封面标题的测量值**冻结**：它住在 `artworkOffset` 容器里，切页时该容器去 -300dp，
+    //        Row 仍在组合中、Y 会跟着漂 ⇒ 只在封面态静止（artworkAlpha≈1）时才更新；
+    //     ③ 这两个 State **只在 `graphicsLayer{}` 里读**（绘制期）⇒ 零重组。绝不在 body 读。
+    var coverTitleWindowY by remember { mutableStateOf(0f) }
+    // ★ 2026-12-05 修复（用户「返回播放页标题直接往上飞」）：是否已量过一次封面标题位置。
+    //   从歌词/队列页杀进程重进（顶部态启动）时 coverPageRest 恒 false、coverTitleWindowY 停在 0f，
+    //   返回播放页用 (0 - titleRowCenterY) 算飞行距离为负 ⇒ 标题往上飞。加此标志：首次无条件量一次。
+    var coverTitleMeasured by remember { mutableStateOf(false) }
+    val titleDensity = LocalDensity.current
+    // ★ 甲2 单实体化：覆盖层（单实体标题行）自己的**未平移**窗口中心。
+    //   挂在覆盖层 graphicsLayer **外层**量测 ⇒ 与飞行位移无关（同旧 topHeaderWindowY 手法）。
+    var titleRowCenterY by remember { mutableStateOf(0f) }
 
     // ★ 2026-10-23：整页「用户正在操作」嗅探（见 `meloXUserActivityPing`）。
     //   挂在**场景根节点**而不是逐个按钮/列表：命中路径上祖先必然在链，
@@ -572,8 +618,16 @@ internal fun MeloXIOSNowPlayingScene(
                     .fillMaxSize()
                     .zIndex(if (artworkVisible) 2f else 0f)
                     .graphicsLayer {
-                        alpha = artworkAlpha.value
-                        translationY = artworkOffset.value.toPx()
+                        // ★ 2026-12-05 改（用户「封面太脱了/还是慢」→ 第三版）：
+                        //   封面 alpha **不再**用 artworkAlpha（spring(0.7,300) ~1s 慢淡出，
+                        //   位移 tween 360ms 到位后残影还拖 ~600ms ⇒ 用户判「封面还是慢」）。
+                        //   改 `1 - p`：跟位移同一 tween 进度 [artworkPageProgress] **同拍**，
+                        //   位移+淡出都 360ms 干脆到位、无残影拖。
+                        //   封面态 p=0 → alpha=1（正常显示）；顶部态 p=1 → alpha=0（正常隐藏）。
+                        //   coverPageRest 闸门仍读 artworkAlpha（不改），测量时序不变。
+                        val p = artworkPageProgress.value.coerceIn(0f, 1f)
+                        alpha = 1f - p
+                        translationY = (-300).dp.toPx() * p
                     },
             ) {
                 ArtworkDetailsWithoutArtwork(
@@ -583,11 +637,39 @@ internal fun MeloXIOSNowPlayingScene(
                     onOpenQueue = { onPageChanged(MeloXNowPlayingPage.Queue) },
                     // 封面页的标题在这里（而非顶部那条 alpha=0 的 header）⇒ 转屏时
                     // 由它跟横屏 LandscapeSongHeader 配对形变。
-                    headerMorphModifier = if (page == MeloXNowPlayingPage.Artwork) {
-                        Modifier.then(sharedTransitionScope.npMorphElement("np-header", avScope))
-                    } else {
-                        Modifier
+                    // 🔴 2026-11-28（首页静止转屏漏出播放页控件）：与 `np-controls`(:825)
+                    //   同构，收起态（closingPlayer=true，即首页）不挂共享元素 ——
+                    //   否则转屏竖横两套同场时 np-header 被提升到 SharedTransitionLayout
+                    //   overlay，不吃 PlayerSheetRenderer 的 alpha=0 ⇒ 歌名栏/收藏/更多
+                    //   画在首页之上。展开态照常配对，转屏形变不受影响。
+                    // ★ 甲2 单实体化：np-header key 已迁到覆盖层，封面标题不再挂（否则同 key 重复）。
+                    headerMorphModifier = Modifier,
+                    // ★ 甲2-step1：飞行距离靠这两个回调喂给顶部标题栏。
+                    //   `coverPageRest` 读的是 State（在测量回调里读，不参与组合）⇒ 封面态静止
+                    //   （artworkAlpha≈1，即封面容器没有 -300dp 位移、也没在淡出）时才更新测量值。
+                    onTitleRowMeasured = { measured ->
+                        // ★ 2026-12-05 修复（用户「返回播放页标题直接往上飞」）：
+                        //   封面标题行的实测窗口中心**含封面容器的 graphicsLayer 位移**（-300dp*p，
+                        //   boundsInWindow 含 graphicsLayer 平移，项目已有实测证据 :544）。
+                        //   推回封面静止位置 = 实测 + 300dp*p。旧实现只在封面静止（artworkAlpha>0.995）
+                        //   时更新 ⇒ 顶部态启动恒 0 ⇒ 标题往上飞。
+                        // ★ 2026-12-05 修复（用户「收回时标题抽搐」）：位移修正的进度源必须跟
+                        //   封面容器实际位移**同源**（artworkPageProgress，tween 360ms），不能再用
+                        //   headerAlpha（spring ~1s）——第三版把封面位移改成独立 tween 后，封面
+                        //   容器由 artworkPageProgress 移动，但修正还读 headerAlpha（spring 慢起步），
+                        //   动画途中量测 ⇒ 修正错位 ⇒ coverTitleWindowY 被污染 ⇒ 标题飞行目标跳变抽搐。
+                        //   改用 artworkPageProgress 后：容器位移=-300dp×p、实测=封面静止-300dp×p、
+                        //   修正=+300dp×p ⇒ coverTitleWindowY 恒等于封面静止位置（数学恒等）。
+                        val p = artworkPageProgress.value.coerceIn(0f, 1f)
+                        coverTitleWindowY = measured + with(titleDensity) { 300.dp.toPx() } * p
+                        coverTitleMeasured = true
                     },
+                    // ★ 2026-12-05 修复（同上）：封面「静止」判据也要跟封面位移同轴 —— 只有
+                    //   artworkPageProgress≈0（封面位移进度 0）时容器位移才≈0，量测才可信。
+                    //   旧用 artworkAlpha（spring ~1s）慢判据，动画头 100-200ms 仍 >0.995 且容器已在动
+                    //   ⇒ 容器移动中量测 ⇒ coverTitleWindowY 错位 ⇒ 标题抽搐。
+                    coverPageRest = { artworkPageProgress.value < 0.005f },
+                    coverTitleMeasured = { coverTitleMeasured },
                 )
             }
 
@@ -595,9 +677,61 @@ internal fun MeloXIOSNowPlayingScene(
             //   **Box / npMorphElement 节点本身保留** —— 空 Box 不绘制、也不占测量成本，
             //   共享元素配对关系（与迷你栏、与队列页）都不受影响；被推后的只有那棵 LazyColumn。
             if (showResidentLayers) {
+                // ★★★ 2026-12-15 定案（用户选定：「歌词铺到屏幕最底，小白条那一条渐隐收掉」）：
+                //   根 Column 挂着 `meloXPlayerNavigationBarsPadding()`（见 `:604` 附近）⇒
+                //   歌词面板能拿到的高度**天然止步于小白条上沿**。所以这里只把歌词层的
+                //   **测量高度**下探一个导航条高度（取值与根 padding 同源，含手势区兜底），
+                //   **声明高度仍等于父高** ⇒ 只有绘制延伸到小白条那一带，Column 的布局
+                //   （控件条、grabber、其它页位置）逐像素不变。
+                //   小白条那一条**不做硬切**：由 `edgeFadeBottom`（32dp）在它上沿之前把字
+                //   渐隐收干净，小白条区域本身 alpha = 0（见下方 `edgeFadeBottomTerminal`）。
+                val lyricNavBarPx = meloXPlayerNavigationBottomPx(LocalView.current)
+                val lyricNavBarBottom = with(LocalDensity.current) { lyricNavBarPx.toDp() }
+                // ★★ 2026-12-15（用户第二次澄清：「我说的是手机底部…现在那里有一部分区域
+                //   不显示歌词，我要它显示歌词，但上滑呼出的控件区底部不受影响」）：
+                //   之前无论控件条显隐，底部渐隐带都盖住屏幕最底那一段（≈导航条 24dp），
+                //   结果屏幕最底那一条**永远没有歌词**——这就是用户说的「有一部分区域不显示」。
+                //   ⇒ 渐隐带与归零点**只在控件条显示时存在**：
+                //     · 控件条隐藏（看歌词的常态）→ 渐隐带 0dp、归零点 0
+                //       ⇒ 歌词一直画到**屏幕物理最底**。屏幕边缘本身就是画面边界，
+                //         不需要渐隐也不会出现「半截字断面」（字被屏幕边缘裁掉是正常的）。
+                //     · 控件条显示 → 渐隐带 32dp、归零点 = 控件条顶沿（279dp + 导航条高）
+                //       ⇒ 控件条底板覆盖区内没有歌词透出、顶沿也没有半截字。
+                //   两端都是 tween 220ms（与控件条自身显隐动画同拍），不跳变。
+                val lyricsFadeBottom by animateDpAsState(
+                    targetValue = if (showsLyricsControls) MeloXPortraitLyricsFadeBottom else 0.dp,
+                    animationSpec = tween(durationMillis = 220),
+                    label = "lyricsFadeBottom",
+                )
+                val lyricsFadeTerminal by animateDpAsState(
+                    targetValue = lyricNavBarBottom +
+                        if (showsLyricsControls) MeloXNowPlayingControlsHeight.dp else 0.dp,
+                    animationSpec = tween(durationMillis = 220),
+                    label = "lyricsFadeTerminal",
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        // 🔴 2026-12-02 定案：对齐 meilox `AppleMusicPlayer.kt:485-490` 的
+                        //   「measure 但不 place」。封面页（不可见）且非预热期时，这棵常驻
+                        //   歌词树只测量、不 place ⇒ 不进 display list ⇒ `recordPlayerContent`
+                        //   的 layer.record{} 不会把它录进 fullContent，转场重放那层就轻。
+                        //   ⚠ 预热期（warmupTarget==1）仍 place，保证首帧栅格化提前付掉；
+                        //   非封面页（lyricsAlpha>0）照常 place。共享元素配对不受影响。
+                        //   atrace 实测：配合去逐行 blur，flush layers 再降 22.71→14.27ms。
+                        .layout { measurable, constraints ->
+                            val extra = if (constraints.hasBoundedHeight) lyricNavBarPx else 0
+                            val placeable = measurable.measure(
+                                constraints.copy(maxHeight = constraints.maxHeight + extra),
+                            )
+                            // 声明高度 = 父高（不撑大 Column），绘制则多出 navBarPx ⇒
+                            // 歌词视口底 = 屏幕底（含小白条那一段）。
+                            layout(placeable.width, constraints.maxHeight) {
+                                if (!artworkVisible || warmupTarget == 1 || lyricsAlpha.value > 0f) {
+                                    placeable.place(0, 0)
+                                }
+                            }
+                        }
                         .then(sharedTransitionScope.npMorphElement("np-lyrics", avScope))
                         .zIndex(if (lyricsVisible) 2f else 0f)
                         .graphicsLayer {
@@ -610,42 +744,38 @@ internal fun MeloXIOSNowPlayingScene(
                         }
                         .padding(top = 88.dp),
                 ) {
-                    // 竖屏歌词底部渐隐的**归零点**：随底部控件条的显隐在「控件条顶沿(279dp) ↔
-                    // 视口底(0)」之间过渡。控件条显示时上移以防白色歌词从 8% 黑模糊底板渗出；
-                    // 控件条自动隐藏（沉浸）时归零，把整块空间还给歌词。tween 平滑避免跳变。
-                    val lyricsFadeTerminal by animateDpAsState(
-                        targetValue = if (showsLyricsControls) MeloXNowPlayingControlsHeight.dp else 0.dp,
-                        animationSpec = tween(durationMillis = 220),
-                        label = "portraitLyricsFadeTerminal",
-                    )
+                    // ★★ 2026-12-15（用户选定方案）：歌词**铺满到屏幕最底**（含小白条那一段，
+                    //   靠上面 `layout` 的测量下探实现），底部**不做让位、不做挖空**，只保留
+                    //   一条 32dp 的底部渐隐 —— 小白条那一条里的字在抵达屏幕底之前就溶解掉，
+                    //   不会出现「半截字被切」的断面（这就是用户报的「小白条还漏」）。
+                    //   ⛔ 上一版的「分区让位」（`padding(bottom = 279dp + 导航条)`）已删除：
+                    //   可视区大幅缩小，且小白条那一段变成没有歌词的空白。
                     MeloXIOSLyricsPanel(
                         state = state,
                         modifier = Modifier.fillMaxSize(),
                         isInterfaceHidden = !showsLyricsControls,
                         onInterfaceInteraction = { setLyricsControlsVisible(true) },
                         onInterfaceVisibilityChange = { setLyricsControlsVisible(it) },
+                        // ★★ 2026-11-29（用户：「上滑歌词，下半控件区自动隐藏，下滑又能呼出，
+                        //   要有动画而不是跳变」「你直接参考 meilox，至于这么麻烦吗」）。
+                        //   显隐判据在面板侧：照 meilox `LyricScreen.kt` 的 onPreScroll
+                        //   **单帧方向**（±10px）直接切，动画由下面控件条自己的
+                        //   `AnimatedVisibility`（fade + slide）负责 —— 状态一翻就平滑过渡。
                         active = lyricsActive,
                         // ★ 拖动进度条时，让歌词在对应进度跟随滚动（Apple Music 原版行为）。
                         scrubPositionMs = scrubPreviewState.previewPositionMs,
-                        // ★ 底部渐隐（同横屏的 Apple container edge fade，取代"靠遮挡"）。
-                        //   竖屏歌词面板铺满到 Column 底、**没有底部让位**，那一截由底部控件条
-                        //   盖住；但控件条只有 `meloXBackdropBlur`（`Black 8%` + 24dp 模糊），
-                        //   白色高亮歌词会透出（真机截图：进度条一带能看到下层 `(4665,777)`
-                        //   虚影、三控件下方还有整行）——即用户报的「本该被下半操作区遮挡的
-                        //   歌词出现了」，转屏后遮挡层重建的那几帧尤其明显。
-                        //   ⇒ 归零点抬到控件条**顶沿**（两侧都按屏幕底量，故正好 = 控件条高），
-                        //   控件条区域内歌词恒透明 ⇒ 不再依赖那层模糊底板去挡。
-                        //   ⚠⚠ 但控件条 3 秒无操作会**自动隐藏**（沉浸模式）。若归零点恒钉在
-                        //   顶沿，隐藏后下方 279dp（占视口 ~40%）就成了"既没控件、也没歌词"的
-                        //   空白（用户报的「控件隐藏了，下面的歌词不出来，白白浪费下面的空间」）。
-                        //   ⇒ 归零点**跟随控件条显隐**：显示 → 顶沿（防渗出）；隐藏 → 0（把空间
-                        //   还给歌词）。用 tween 平滑，避免控件条淡出瞬间歌词"跳"出来。
-                        //   `edgeBlurMax = 0.dp`：竖屏只要渐隐、不要边缘模糊。
                         // ★ 顶部渐隐（2026-10-18 加）：面板从 88dp 起、自身 clipToBounds，
                         //   以前最上面那行是**被视口顶沿硬切**的。与底部同手法补一条渐隐带，
                         //   半行在抵达顶沿前就溶解掉，没有断面。
                         edgeFadeTop = MeloXPortraitLyricsFadeTop,
-                        edgeFadeBottom = MeloXPortraitLyricsFadeBottom,
+                        // ★★ 2026-12-15（用户第二次澄清）：底部渐隐**只在控件条显示时存在**
+                        //   （见上面 `lyricsFadeBottom` / `lyricsFadeTerminal` 的注释）。
+                        //   控件条隐藏时两者都归 0 ⇒ 歌词画到屏幕物理最底，最底那一条
+                        //   （导航条/小白条所在区域）也有歌词，不再是一条空白。
+                        //   控件条显示时归零点钉在它的顶沿 ⇒ 底板覆盖区内无歌词透出、
+                        //   顶沿也没有半截字。
+                        //   `edgeBlurMax = 0.dp`：竖屏只要渐隐、不要边缘模糊。
+                        edgeFadeBottom = lyricsFadeBottom,
                         edgeFadeBottomTerminal = lyricsFadeTerminal,
                         controlsRevealHeight = MeloXNowPlayingControlsHeight.dp,
 
@@ -719,7 +849,13 @@ internal fun MeloXIOSNowPlayingScene(
                                     constraints.copy(maxHeight = constraints.maxHeight + navSafePx),
                                 )
                             }
-                            layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                            // 🔴 2026-12-02 定案：同歌词层的「measure 但不 place」（对齐 meilox）。
+                            //   封面页且非预热期只测量不 place，避免常驻队列树被录进 fullContent。
+                            layout(placeable.width, placeable.height) {
+                                if (!artworkVisible || warmupTarget == 2 || queueAlpha.value > 0f) {
+                                    placeable.place(0, 0)
+                                }
+                            }
                         },
                 ) {
                     MeloXQueuePanel(
@@ -749,18 +885,19 @@ internal fun MeloXIOSNowPlayingScene(
 
             Row(
                 modifier = Modifier
+                    // 2026-12-05（用户 5 条调优延续）：这条 header 的**右缘**（收藏星 / 更多三点键）
+                    //   往外扩到 28dp，与封面页歌名行右缘对齐 ⇒ 转页 morph 时两页星/⋯ 不再横移 8dp。
+                    //   只外扩右侧（end=8dp），**左缘不动**（行首 84dp 要给 72dp 共享缩略图让位）。
+                    //   32(外层 Column) − 8 = 右缘 24dp，再叠加下方 end=4dp ⇒ 内容右缘 28dp。
+                    // 🔴 踩坑：不能用负 padding —— 本项目 Compose 的 `PaddingElement.<init>` 对
+                    //   **所有** padding 重载一律 `require` 非负，负值运行时直接闪退（真机 iQOO 连崩两次）。
+                    //   outset 是自定义布局修饰符，非 padding、非平移、真放宽约束变宽。
+                    .meloXOutsetHorizontal(start = 0.dp, end = 8.dp)
                     .fillMaxWidth()
+                    .padding(top = 10.dp)
                     .height(72.dp)
-                    .then(
-                        // 封面页这条 header 是 alpha=0 的（标题改由封面下方那条画），
-                        // 该页不挂 key，避免与 ArtworkDetails 里的同 key 节点重复。
-                        if (page == MeloXNowPlayingPage.Artwork) Modifier
-                        else sharedTransitionScope.npMorphElement("np-header", avScope),
-                    )
-                    .zIndex(3f)
                     .graphicsLayer {
-                        alpha = headerAlpha.value
-                        translationY = headerOffset.value.toPx()
+                        alpha = 0f
                     }
                     // ⚠ 队列页这条 header **不挂任何底板**（2026-10-18 用户否掉「黑框」）：
                     //   曲名/封面直接浮在背景上，观感与下方四个胶囊键一致。
@@ -770,45 +907,131 @@ internal fun MeloXIOSNowPlayingScene(
                     //   `SharedArtworkDestination` 会把封面缩到 72dp、贴在 x = 32dp / top = 本行 top
                     //   （即 32..104dp）。所以标题要退到 32 + 84 = 116dp，否则缩略图会盖住歌名头部
                     //   与整条歌手行（曾出现"歌词页只看得见『更爱美人』"）。
-                    //   84dp = 72dp 缩略图 + 12dp 间隙（与上游一致）；右侧 32 + 8 = 40dp 不动，
-                    //   保证收藏/菜单按钮右缘在两页同位置。
-                    .padding(start = 84.dp, end = 8.dp),
+                    //   84dp = 72dp 缩略图 + 12dp 间隙（与上游一致）；右侧经上方 outset(end=8dp)
+                    //   外扩后内容右缘 = 32 − 8 + 4 = 28dp，与封面页歌名行对齐。
+                    //   ★ 甲2-step1：左内缩改成**随封面 alpha 连续插值**（布局期读 State、零重组）：
+                    //     alpha=1（顶部态）⇒ +84dp（给 72dp 缩略图让位）；
+                    //     alpha=0（封面态）⇒ −4dp（与封面歌名行的 outset(4,4) **左缘逐像素一致**，
+                    //                         即 32 − 4 = 28dp）；
+                    //     飞行中段连续过渡 ⇒ 标题不必在起始处横向跳 88dp，重合更干净。
+                    .padding(end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // ⚠ 歌词/列表页这条 header 的曲名比封面页（`ArtworkDetailsWithoutArtwork`
-                //   那条仍是 20sp）小一号：行首被 72dp 缩略图占掉 84dp，
-                //   曲名可用宽度只剩 ~116dp，小一号能少截一个字。
-                MeloXPlaybackTitleMenu(
-                    state = state,
-                    onOpenQueue = { onPageChanged(MeloXNowPlayingPage.Queue) },
-                    modifier = Modifier.weight(1f),
-                    titleSize = 19.sp,
-                    titleLineHeight = 23.sp,
-                    artistSize = 18.sp,
-                    artistLineHeight = 22.sp,
-                    showHeartModeLabel = true,
-                )
-                MeloXCircleIconButton(onClick = favorite.toggle, hapticOnClick = false) {
-                    MeloXAnimatedFavoriteStar(
-                        liked = favorite.liked == true,
-                        modifier = Modifier.size(18.dp),
-                        color = Color.White,
-                    )
-                }
-                MeloXCircleIconButton(onClick = onShowActions, recordAnchor = true) {
-                    MeloXSymbolIcon(
-                        MeloXSymbol.Ellipsis,
-                        modifier = Modifier.size(18.dp),
-                        color = Color.White,
-                        iconSize = 16.sp,
-                    )
-                }
+                // 🔴 2026-12-11（用户：「顶部多了一条标题栏 / 收藏标题不对」）：这条 alpha=0f 的
+                //   header 必须是**空占位**（HEAD 原样）。它挂了 npMorphElement("np-header") 共享
+                //   转场，转场期内容会被提升到 SharedTransitionLayout overlay 绘制，而 overlay
+                //   **不吃父级 graphicsLayer{alpha=0}** ⇒ 这里一旦填入歌名/收藏星/更多，就会在
+                //   封面态漏到顶部显示（顶部多一条栏、收藏星/标题不对）。真实可见的歌名行是下方
+                //   「单实体覆盖层」（headerAlpha 驱动飞行），这条只保留布局高度占位、不画内容。
             }
         }
 
         }
 
+        // ★ 甲2 单实体化（2026-12-05，用户「能看出不是同一个、有交接过程」→ 完整一镜到底）：
+        //   把「歌名 + 收藏星 + 菜单三点键」做成**唯一一个实体**（悬浮覆盖层），取代
+        //   「封面标题(20sp) + 顶部 header(19sp)」的双实体 alpha 交接（那正是「交接感」的来源）。
+        //   位置由 p = headerAlpha 驱动：0=封面态（中心落在封面标题处）→ 1=顶部态（自身自然位）。
+        //   ✅ 全程 alpha=1（不淡出不淡入）——「同一个」的关键，现状交接正是 header 淡入引起。
+        //   ✅ 字号全程 20sp 统一 —— 消除「不是同一个」的字号证据（封面态无回归；顶部态 19→20）。
+        //   ✅ 纵向 / 横向都随 p 连续插值 —— 飞行轨迹无跳变。
+        //   ✅ 绘制期读 headerAlpha（graphicsLayer）+ 布局期读（dynamicStartInset）⇒ 零重组。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .meloXPlayerStatusBarsPadding()
+                // ★ 2026-12-05 修复（用户「内容紧贴顶部」）：单实体化把标题行搬进覆盖层
+                //   （外层 Box 的 TopCenter 子项），丢了原 Box(weight 1f) 里 SceneGrabber(22dp)
+                //   的向下让位 ⇒ 标题行上移贴顶。补回 SceneGrabber 高度，顶部态标题回到
+                //   状态栏下方 ~32dp（与单实体化前一致）。
+                .padding(top = 22.dp)
+                .padding(horizontal = 32.dp)
+                .meloXOutsetHorizontal(start = 0.dp, end = 8.dp)
+                .padding(top = 10.dp)
+                .height(72.dp)
+                .then(
+                    // 竖屏分支唯一的 np-header：转屏时由它跟横屏 LandscapeSongHeader 配对。
+                    // 🔴 收起态（首页）不挂 —— 同原 header 闸门，防首页静止转屏进 overlay 漏出。
+                    if (!closingPlayer.value) {
+                        sharedTransitionScope.npMorphElement("np-header", avScope)
+                    } else Modifier
+                )
+                // 量自身**未平移**窗口中心（挂 graphicsLayer 外层 ⇒ 与飞行位移无关）。
+                .onGloballyPositioned { coords ->
+                    titleRowCenterY = coords.boundsInWindow().center.y
+                }
+                .zIndex(4f)
+                .graphicsLayer {
+                    val p = headerAlpha.value.coerceIn(0f, 1f)
+                    // 纵向：0=封面态（中心在封面标题处）→ 1=顶部态（中心回自身自然位）。
+                    // ★ 2026-12-06（用户「关音量条时标题也要下移一点」）：
+                    //   只在**顶部态**按 p 权重叠加 [MeloXHiddenVolumeBarContentShift]（关音量条时
+                    //   = 控件块内容的下移量；开音量条时为 0）。
+                    //   · p=0（封面态）位移为 0 ⇒ 封面标题位置不动；
+                    //   · **不改 padding/布局** ⇒ titleRowCenterY 不变，飞行公式
+                    //     `(coverTitleWindowY - titleRowCenterY)` 完全不受影响 ⇒ 切页一镜到底保持；
+                    //   · 缩略图侧 compactFrameTop 同步加同值（SharedHost），「缩略图与标题同 top」不破。
+                    val titleDropPx = if (MeloXSettingsRuntime.showVolumeSlider) {
+                        0f
+                    } else {
+                        MeloXHiddenVolumeBarContentShift.toPx()
+                    }
+                    translationY = (coverTitleWindowY - titleRowCenterY) * (1f - p) + titleDropPx * p
+                }
+                // 横向左内缩：0=封面态(−4dp，与封面歌名行左缘对齐) → 1=顶部态(+84dp，给 72dp 缩略图让位)。
+                // ★ 2026-12-05（用户「切页标题行左右滑、右边的按钮正常」→ 选 B 只去回弹）：
+                //   这里读的是**未钳制**的 headerAlpha（spring 0.7/300 欠阻尼）⇒ 歌名左缘随
+                //   88dp 行程 spring 过冲回弹（滑过头再弹回）；而纵向飞行（translationY :897）
+                //   已经 `coerceIn(0,1)` 钳制 ⇒ 纵向不回弹。两者不对称就是用户看到的
+                //   「左右回弹」。同样钳制后横向不再弹（歌名仍平滑滑 28↔116dp，按钮不动）。
+                .meloXDynamicStartInset {
+                    val p = headerAlpha.value.coerceIn(0f, 1f)
+                    MeloXHeaderThumbSlot * p -
+                        MeloXHeaderCoverLeftOutset * (1f - p)
+                }
+                .padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            MeloXPlaybackTitleMenu(
+                state = state,
+                onOpenQueue = { onPageChanged(MeloXNowPlayingPage.Queue) },
+                modifier = Modifier.weight(1f),
+                titleSize = 20.sp,
+                titleLineHeight = 24.sp,
+                artistSize = 20.sp,
+                artistLineHeight = 24.sp,
+                showHeartModeLabel = true,
+            )
+            MeloXCircleIconButton(onClick = favorite.toggle) {
+                MeloXAnimatedFavoriteStar(
+                    liked = favorite.liked == true,
+                    modifier = Modifier.size(18.dp),
+                    color = Color.White,
+                )
+            }
+            // 🔴 2026-12-11（用户：「三点菜单没有出现」）：必须 `recordAnchor = true` ——
+            //   `MeloXSongActionsOverlay` 靠 `LocalMeloXSongActionsAnchor` 取到的
+            //   按钮窗口坐标做锚点定位；漏了它锚点为 null ⇒ `showActions` 确实置 true、
+            //   overlay 也进入了 composition，但没有任何有效锚点 ⇒ 菜单画不出来
+            //   （表现就是「点了完全没反应」）。横屏与另外两处宿主机位一直带着这个参数，
+            //   只有竖屏单实体覆盖层这一处被合并丢失。
+            MeloXCircleIconButton(onClick = onShowActions, recordAnchor = true) {
+                MeloXSymbolIcon(
+                    MeloXSymbol.Ellipsis,
+                    modifier = Modifier.size(18.dp),
+                    color = Color.White,
+                    iconSize = 16.sp,
+                )
+            }
+        }
+
+        // ★★ 2026-11-29（照 meilox）：控件条显隐就是**一个布尔** `bottomControlsVisible`，
+        //   动画全交给 `AnimatedVisibility` 自己的 fade + slide（220/260、180/220）。
+        //   这样"上滑收起 / 下滑呼出 / 静置自动隐藏 / 点按唤出"四条路走的是同一套动画，
+        //   不会出现「两套通道打架、松手闪一帧」的问题。
         AnimatedVisibility(
             visible = bottomControlsVisible,
             modifier = Modifier
@@ -819,41 +1042,20 @@ internal fun MeloXIOSNowPlayingScene(
             exit = fadeOut(tween(180, easing = FastOutSlowInEasing)) +
                 slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 8 },
         ) {
-            val controlsSurface = if (page != MeloXNowPlayingPage.Artwork) {
-                Modifier
-                    .fillMaxWidth()
-                    .height(MeloXNowPlayingControlsHeight.dp)
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .height(MeloXNowPlayingControlsHeight.dp)
-            }
+            val controlsSurface = Modifier.fillMaxWidth().height(MeloXNowPlayingControlsHeight.dp)
             // ★ 2026-10-25：塌缩期间不挂 `np-controls` 形变 —— 避免它与「迷你栏↔全屏」的收起
             //   morph 抢同一个共享元素键、被中途取消后吊在 overlay 里（控件飞走/消失）。
             Box(modifier = controlsSurface.then(if (closingPlayer.value) Modifier else sharedTransitionScope.npMorphElement("np-controls", avScope))) {
-                if (page != MeloXNowPlayingPage.Artwork) {
+                if (page != MeloXNowPlayingPage.Artwork || pageAnimating) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .graphicsLayer { alpha = artworkPageProgress.value.coerceIn(0f, 1f) }
                             .meloXBackdropBlur(
                                 shape = RectangleShape,
-                                // ★ 2026-10-22（用户：「歌单进入动画还是卡，尤其是底栏在歌单封面的
-                                //   上面时最卡」）：这块面板是**全屏宽 × 279dp**，24dp 高斯每帧都在
-                                //   整块面积上跑一遍 —— 它是整个播放页里唯一一块这个量级的实时模糊，
-                                //   也是用户把"卡"指认到「底栏」的直接原因。
-                                //
-                                //   运动期间模糊降档：转屏期间彻底关到 0dp（整屏在转、控制栏在淡入淡出，
-                                //   0dp 与满档完全看不出），页间切换降到 10dp；落定立刻回到 24dp。
-                                //   那段运动里人眼锁的是移动中的封面 / 队列行 / 翻转的布局，
-                                //   模糊档位差看不出来，但高斯离屏 pass 直接省掉；转屏时这份收益**乘二**
-                                //   （两块同场）。静止态一个像素都不变 —— 这条只吃布尔判据
-                                //   （`orientationAnimating` / `pageAnimating`），不动任何曲线、时长与几何。
-                                // 转屏期间彻底关模糊(0dp)：整屏在转、控制栏在淡入淡出，0dp 与降档值
-                                // 完全看不出；落定瞬时回 24dp(与既有降档→满档突变等价)。削掉这块
-                                // 全屏玻璃的离屏高斯 pass —— 转屏时竖横两套同场，收益乘二。
+                                // Keep one blur kernel; blend it with the same clock as the artwork.
                                 blurRadius = when {
-                                    orientationAnimating -> 0.dp
-                                    pageAnimating -> MeloXControlsBlurRadiusWhilePaging
+                                    orientationAnimating || shellTransitioning.value -> 0.dp
                                     else -> MeloXControlsBlurRadius
                                 },
                             )
@@ -875,14 +1077,26 @@ internal fun MeloXIOSNowPlayingScene(
                     useVectorGlyphs = true,
                     // ★ 拖动进度条 → 歌词跟随（Apple Music 原版行为）。
                     scrubPreviewState = scrubPreviewState,
+                    // ★ 2026-12-04（用户 5 条调优第 5 条）：音量条 + 底部三键一起上移 7dp。
+                    volumeGapOverride = 24.dp,
+                    // 2026-12-05（用户 5 条调优延续）：进度条 / 音量条往外扩到 28dp，与歌名行对齐。
+                    //   🔴 踩坑：之前用 barsInset=-4dp / 负 padding 都运行时闪退 —— 本项目 Compose
+                    //   的 `PaddingElement.<init>` 对所有 padding 重载一律 require 非负（真机连崩两次）。
+                    //   现改走 barsOutset（内部是自定义 `meloXOutsetHorizontal` 布局修饰符，非 padding、
+                    //   非平移、真放宽约束变宽）⇒ 两条 bar 越出 32dp 留白到 28dp；底部三键 / 页面选择器
+                    //   不吃 barsOutset，仍 32dp 不动（用户 (a) 要求）。
+                    barsOutset = 4.dp,
                     onPageSelected = { destination ->
                         setLyricsControlsVisible(true)
                         onPageChanged(
                             if (page == destination) MeloXNowPlayingPage.Artwork else destination,
                         )
                     },
+                    // 🔴 2026-11-28：同 np-header / np-controls —— 收起态不挂共享元素，
+                    //   防止首页静止转屏时 np-selector 进 overlay 漏出底部三按钮。
                     selectorModifier = Modifier.then(
-                        sharedTransitionScope.npMorphElement("np-selector", avScope),
+                        if (closingPlayer.value) Modifier
+                        else sharedTransitionScope.npMorphElement("np-selector", avScope),
                     ),
                 )
                 }
@@ -974,6 +1188,33 @@ private fun SharedTransitionScope.npMorphElement(
  */
 private val MeloXLandscapeLyricsStartInset =
     MeloXCompactPageSelectorHPadding - MeloXLyricLineHorizontalPadding
+
+/**
+ * 竖屏切页时顶部曲名栏（np-header）的**切入滑动距离**（2026-12-05 甲1 最小切片）。
+ *
+ * 用户反馈「切页时曲名栏中间消失、只有始末，不是一镜到底」。根因：封面态标题在**封面下方**、
+ * 歌词/队列态标题在**顶部**，两态靠 alpha 此消彼长切换（`artworkAlpha` / `headerAlpha` 已天然
+ * 互补），但两条标题**位置相距几百 dp**，切换时眼睛看到「下方那个淡出、顶部这个原地浮现」，
+ * 中间距离没有东西在移动 ⇒「只有始末」。
+ *
+ * 本值让顶部标题**从封面方向那侧（下方）滑上来**：用 `(1 - headerAlpha)` 把滑距从满值收敛到 0，
+ * 落定时位移归零（不破坏既有布局），切入瞬间从下方滑入。先真机验证「切入有滑动」方向对不对，
+ * 再投甲2（单实体 progress 驱动两锚点位移）大手术。
+ */
+private val MeloXHeaderSlideInDistance = 120.dp
+
+/**
+ * 顶部标题栏「缩略图让位」的左内缩量（顶部态 = 84dp）。
+ * 72dp 共享封面缩略图 + 12dp 间隙（与上游一致）。见 [meloXDynamicStartInset] 使用处。
+ */
+private val MeloXHeaderThumbSlot = 84.dp
+
+/**
+ * 封面页歌名行的左外扩量（4dp）：`32 − 4 = 28dp`。
+ * 顶部标题栏在封面态（alpha=0）时左内缩取 **−4dp**，与这条歌名行左缘逐像素对齐，
+ * 保证「标题从封面下方起飞」时横向没有 88dp 的跳变。
+ */
+private val MeloXHeaderCoverLeftOutset = 4.dp
 
 /**
  * 横屏底部三键浮层的**下移量**（真机量测：42dp 触控行内图标垂直居中会让图标底高出封面底
@@ -1518,8 +1759,8 @@ private fun MeloXIOSLandscapeNowPlayingScene(
         modifier = Modifier
             .fillMaxSize()
             .meloXPlayerStatusBarsPadding()
-            // 机型适配：横屏挖孔摄像头所在的那一侧短边留白，内容不挡摄像头。
-            .meloXPlayerDisplayCutoutPadding()
+            // ★ 2026-12-05 去掉挖孔避让（用户口径：「天际歌词没有封面，可以去除相关的东西」）：
+            //   与 SharedHost 同步删除，横屏内容区只保留 20dp 常规边距。
             .padding(horizontal = 20.dp)
             .alpha(landscapeContentAlpha)
             .meloXUserActivityPing(
@@ -1656,10 +1897,14 @@ private fun MeloXIOSLandscapeNowPlayingScene(
                                     compact = true,
                                     useVectorGlyphs = true,
                                     carHeadUnit = true,
-                                    selectorModifier = sharedTransitionScope.npMorphElement(
-                                        "np-selector",
-                                        animatedVisibilityScope,
-                                    ),
+                                    // 🔴 2026-11-28：收起态不挂 np-selector（同手机横屏侧），
+                                    //   防止首页转屏时车机/平板这套三键进 overlay 漏出。
+                                    selectorModifier = if (npControlsMorphEnabled) {
+                                        sharedTransitionScope.npMorphElement(
+                                            "np-selector",
+                                            animatedVisibilityScope,
+                                        )
+                                    } else Modifier,
                                 )
                             }
                         } else if (tabletLayout != null) {
@@ -1892,8 +2137,14 @@ private fun MeloXIOSLandscapeNowPlayingScene(
                             Box(
                                 Modifier
                                     .align(Alignment.TopStart)
+                                    // 🔴 2026-11-28：收起态不挂 np-header 共享元素，防止首页
+                                    //   静止转屏时它进 overlay 漏出横屏曲名栏（同竖屏侧）。
+                                    //   横屏这套没有 closingPlayer 形参，用同源的
+                                    //   npControlsMorphEnabled（= !closingPlayer.value，:941）。
                                     .then(
-                                        sharedTransitionScope.npMorphElement("np-header", animatedVisibilityScope),
+                                        if (npControlsMorphEnabled) sharedTransitionScope.npMorphElement(
+                                            "np-header", animatedVisibilityScope,
+                                        ) else Modifier,
                                     ),
                             ) {
                                 // 曲名栏保持裸浮层（同上游原版）：下方由歌词的上下边缘渐隐 / 队列的
@@ -1940,8 +2191,13 @@ private fun MeloXIOSLandscapeNowPlayingScene(
                                     page = page,
                                     onPageSelected = ::select,
                                     compact = true,
+                                    // 🔴 2026-11-28：收起态不挂 np-selector 共享元素，防止
+                                    //   首页静止转屏时它进 overlay 漏出底部三按钮（同竖屏侧）。
+                                    //   npControlsMorphEnabled = !closingPlayer.value（:941）。
                                     modifier = Modifier.then(
-                                        sharedTransitionScope.npMorphElement("np-selector", animatedVisibilityScope),
+                                        if (npControlsMorphEnabled) sharedTransitionScope.npMorphElement(
+                                            "np-selector", animatedVisibilityScope,
+                                        ) else Modifier,
                                     ),
                                 )
                             }
@@ -2139,40 +2395,12 @@ private fun rememberTrackFavorite(state: MeloXPlaybackUiState): MeloXTrackFavori
                 artworkUrl = state.artworkUrl,
                 durationMs = state.durationMs.takeIf { it > 0L },
                 availability = TrackAvailability.Playable,
-                providerMetadata = when (id.sourceId.builtIn) {
-                    MusicSource.Netease -> ProviderTrackMetadata.Netease(
-                        numericId = id.value.toLongOrNull() ?: 0L,
-                    )
-                    MusicSource.QQMusic -> ProviderTrackMetadata.QQMusic(songMid = id.value)
-                    MusicSource.Kugou, MusicSource.KugouLite ->
-                        ProviderTrackMetadata.Kugou(hash = id.value)
-                    MusicSource.Kuwo -> ProviderTrackMetadata.Kuwo(
-                        mid = id.value.toLongOrNull() ?: 0L,
-                    )
-                    MusicSource.AppleMusic -> ProviderTrackMetadata.AppleMusic(
-                        catalogId = id.value,
-                        storefront = "us",
-                    )
-                    MusicSource.Bilibili -> com.lladlam.melox.core.provider.bilibili.BilibiliProvider
-                        .parseIdentity(id.value)
-                        ?.let { (bvid, cid) -> ProviderTrackMetadata.Bilibili(bvid, cid) }
-                        ?: ProviderTrackMetadata.Empty
-                    MusicSource.Spotify -> ProviderTrackMetadata.Spotify(trackId = id.value)
-                    MusicSource.YouTubeMusic -> ProviderTrackMetadata.YouTube(videoId = id.value)
-                    MusicSource.Local -> ProviderTrackMetadata.Local(
-                        contentUri = LocalMusicRepository(app).track(id.value)?.contentUri.orEmpty(),
-                        fileKey = id.value,
-                    )
-                    MusicSource.Jellyfin, MusicSource.Qishui -> ProviderTrackMetadata.Empty
-                    null -> ProviderTrackMetadata.Empty
+                providerMetadata = legacySongActions.favoriteMetadata(id) {
+                    legacyProviderCatalog.indexedFavoriteUri(app, id)
                 },
             )
         }
     }
-    val cookieProvider = remember(app) { { NeteaseSessionStore.readCookie(app) } }
-    val library = remember(app) { NeteaseLibraryClient(cookieProvider = cookieProvider) }
-    val ops = remember(app) { NeteaseMusicOperationsClient(cookieProvider = cookieProvider) }
-    val account = remember(app) { NeteaseSearchClient(cookieProvider = cookieProvider) }
     val scope = rememberCoroutineScope()
 
     // ★ 用显式 State 而不是 `var by remember { mutableStateOf(...) }` 委托 —— 委托属性
@@ -2188,6 +2416,8 @@ private fun rememberTrackFavorite(state: MeloXPlaybackUiState): MeloXTrackFavori
     //   放在 State 里以便 LaunchedEffect（拉取服务器真值）也能读，用于「查询期间用户
     //   已 tap 过就不再覆盖」这一判断。
     val seqState = remember { mutableIntStateOf(0) }
+    // ★ 同步任务句柄：连点时取消上一次「待发的网络请求」，等用户停手后再发最终状态。
+    val syncJobState = remember(mediaId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     // ★ 同步任务句柄已移除：防抖/重试统一由 `NeteaseFavoriteSync` 承担，不再依赖
     //   这个 Composable 的协程（关掉播放页即取消 = 服务端没写入）。
@@ -2203,8 +2433,7 @@ private fun rememberTrackFavorite(state: MeloXPlaybackUiState): MeloXTrackFavori
             ?.value?.toLongOrNull() ?: return@LaunchedEffect
         val querySeqAtStart = seqState.value
         runCatching {
-            val profile = account.accountProfile()
-            withContext(Dispatchers.IO) { library.likedSongIdsBlocking(profile.userId) }.contains(id)
+            readSourceFavoriteState(app, MusicResourceId(MusicSource.Netease, id.toString()))
         }.onSuccess {
             // 查询期间若用户已 tap 过（seq 变了），结果作废 —— 不能让「服务器旧值」
             //   抹掉「用户刚点的乐观状态」，这是「点了几次之后按钮没反应」的核心根因。
@@ -2219,14 +2448,24 @@ private fun rememberTrackFavorite(state: MeloXPlaybackUiState): MeloXTrackFavori
         {
             haptic(HapticFeedbackType.Confirm)
             if (unifiedFavoritesEnabled) {
-                // 本地统一歌单与所属音源必须同时改：只写本地的话，下一次资料库刷新
-                // 会以服务端值覆盖，红心视觉上就掉了。
+                // Local unified playlist + the owning provider must both change;
+                // writing only locally let the next library refresh restore the
+                // server value and visually drop the favorite.
+                // ★ 2026-11-29：网易端写入走 NeteaseFavoriteSync（应用级协程 + 补写队列），
+                //   关播放页/退后台不再取消这次写库。
+                val desired = likedState.value != true
                 track?.let { likedState.value = MeloXUnifiedFavorites.toggle(app, it) }
                 val neteaseId = identity?.takeIf { it.sourceId.builtIn == MusicSource.Netease }
                     ?.value?.toLongOrNull()
                 if (neteaseId != null) {
-                    // ⚠ 用 toggle 之后的**最终状态**，不要用切换前的旧值。
-                    NeteaseFavoriteSync.submit(app, neteaseId, likedState.value == true)
+                    // ⚠ 以本地翻完后的最终状态为准（likedState 已被 toggle 更新），
+                    //   而不是闭包里的 desired（那样会把用户的第二次点击冲掉）。
+                    com.lladlam.melox.core.network.NeteaseFavoriteSync.submit(
+                        cookie = NeteaseSessionStore.readCookie(app),
+                        songId = neteaseId,
+                        liked = likedState.value == true,
+                        queueOffline = true,
+                    )
                 }
                 return@remember
             }
@@ -2236,21 +2475,36 @@ private fun rememberTrackFavorite(state: MeloXPlaybackUiState): MeloXTrackFavori
             //   这是「点多几次按钮没反应」彻底消失的根本——点击一定有可见反馈。
             val desired = likedState.value != true
             likedState.value = desired
-            seqState.value++
-            // 写入统一交给应用级写库：350ms 合并同歌连点、失败重试并落补写队列，
-            // 不再依赖这个 Composable 的 scope（关掉播放页就取消 = 服务端没写入）。
-            NeteaseFavoriteSync.submit(app, id, desired) { result ->
-                result.onFailure { error ->
-                    // 只有「未登录 / 被明确拒绝」才提示；网络抖动已进补写队列，不必打扰用户。
-                    if (error is NeteaseRequestException && error.code in setOf(301, 400, 401, 403)) {
-                        scope.launch {
-                            MeloXPlaybackNotice.show(
-                                context,
-                                error.message.orEmpty().ifBlank { "收藏失败，请稍后重试" },
-                            )
-                        }
-                    }
+            val mine = ++seqState.value
+            // 取消上一次尚未发出的同步（含其退避重试），用本次意图整体覆盖。
+            syncJobState.value?.cancel()
+            syncJobState.value = scope.launch {
+                // ★ 防抖：连点时只等用户停手（350ms）发一次最终请求，从源头避开
+                //   网易云「操作频繁，请稍后」限流——连点 5 下 = 1 次网络请求。
+                //   350ms 后交给 NeteaseFavoriteSync（它自带同样的合并窗口 + 补写队列）。
+                try {
+                    delay(350)
+                } catch (_: CancellationException) {
+                    return@launch // 被更新的 tap 取代，作废
                 }
+                if (seqState.value != mine) return@launch // 期间又 tap 过，本请求作废
+                com.lladlam.melox.core.network.NeteaseFavoriteSync.submit(
+                    cookie = NeteaseSessionStore.readCookie(app),
+                    songId = id,
+                    liked = desired,
+                    queueOffline = true,
+                    onResult = { result ->
+                        result.onFailure { e ->
+                            val msg = e.message ?: ""
+                            val rateLimited = msg.contains("操作频繁", ignoreCase = true) ||
+                                msg.contains("稍候") || msg.contains("稍后")
+                            // 非限流错误（如未登录）：保持乐观状态**不回滚**，仅轻提示。
+                            if (!rateLimited) {
+                                MeloXPlaybackNotice.show(context, msg.ifBlank { "收藏失败，请稍后重试" })
+                            }
+                        }
+                    },
+                )
             }
         }
     }
@@ -2272,26 +2526,88 @@ private fun MeloXCircleIconButton(
 ) {
     val haptic = meloXHaptic()
     val anchorState = if (recordAnchor) LocalMeloXSongActionsAnchor.current else null
-    val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    // 🔴🔴 2026-12-15（用户：「把定位错误的bug修了」）：
+    //   这里原本存的是 `LayoutCoordinates`，`onClick` 里再 `boundsInWindow()`。
+    //   而 **`boundsInWindow()` 会应用本节点的 `graphicsLayer` 变换**（scale/translation）。
+    //   本按钮现在按下会 vanish 到 `scale = 0`（= glasmio 的 anchor 消失）⇒ 点击那一帧
+    //   取到的是**零尺寸矩形** ⇒ 菜单拿到的锚点退化成 (0,0) ⇒ 菜单被顶到屏幕左上角
+    //   （截图实证：菜单压住状态栏、水平也没对齐按钮）。
+    //   ⇒ 改成**只缓存非退化的布局矩形**：按下前的真实 30dp 矩形，之后一直用它。
+    val anchorBoundsHolder = remember { arrayOfNulls<androidx.compose.ui.geometry.Rect>(1) }
+    // 🔴 2026-12-11（用户：「三点菜单没有出现」）：GlasmioMenu 的 source portal。
+    //   `MeloXGlasmioQuickMenu` 把 `menuAnchorState = LocalGlasmioActionsAnchor.current`
+    //   直接交给库；该 local 在本仓**从未被 provide**（fork / 合并前 / 上游三边都没有）
+    //   ⇒ 恒 null ⇒ 库拿不到 source 与定位 rect ⇒ Popup 根本不渲染，表现就是
+    //   「showActions 已是 true、日志也打出来了，但屏幕上看不到任何菜单」。
+    //   修法：每枚按钮自持一枚 anchor（连续 bind 真实坐标），点击时把自己
+    //   `select` 成活动 anchor；宿主侧再把同一个 state provide 给菜单子树。
+    val glasmioAnchor = rememberGlasmioMenuAnchorState()
+    val glasmioAnchorController = LocalActionsAnchorController.current ?: MeloXQuickMenuAnchorController
+    // 🔴🔴 2026-12-15（用户：「不要自研，这个在 glasmio 里本来就有的」）：
+    //   这个按钮**不做任何自写形变**。
+    //   那个「按下 → 按钮缩小 / 模糊 / 下移 → 被吸进菜单」是库自己做的：
+    //     · `Modifier.glasmioMenuAnchor` 给按钮建立 source portal；
+    //     · 菜单侧 `GlasmioMenu(menuAnchorState = <本按钮 anchor>)` 拿到 source 后，
+    //       `LiquidMenuMorphSurface.drawSourceForeground` 把按钮像素当作 source
+    //       参与液体形变（模糊 + 缩放 + 下移）。
+    //   ⇒ 本按钮只负责：① 挂 `glasmioMenuAnchor`；② 点击时 `select` 自己为活动 anchor；
+    //     ③ 记录锚点 rect。形变与消失全部由库完成。
+    //   ⛔ 此前三版（0.90 等比 / 0.86+下沉 / 缩到 0）都是自研，已全部删除。
+    //   ⚠ 唯一保留的视觉是库原生按压高光（`PublicInteractiveHighlight` = 库
+    //     `InteractiveHighlight` 的本地适配），它不改尺寸、不影响锚点。
+    //   ⚠ `indication = null`：iOS 没有 ripple。
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressAnimationScope = rememberCoroutineScope()
+    val pressHighlight = remember(pressAnimationScope) {
+        PublicInteractiveHighlight(
+            animationScope = pressAnimationScope,
+            panelGlowAlpha = 0.06f,
+            focusGlowAlpha = 0.12f,
+            // 30dp 小宿主：1.5 会让整个按钮落在光斑平顶里（= 看不出跟手），按迷你栏口径收到 0.5。
+            focusGlowRadiusRatio = 0.5f,
+            focusGlowPlateau = 0.42f,
+            softwareFocusGlow = true,
+        )
+    }
     Box(
         modifier = modifier
             .size(30.dp)
+            // ⛔ 不挂 graphicsLayer：尺寸/透明度变化由库的 source preview 负责。
+            //   自己缩会被库再缩一次（双重形变），也是用户明令禁止的「自研」。
+            .glasmioMenuAnchor(glasmioAnchor)
             .then(
                 if (recordAnchor) {
-                    Modifier.onGloballyPositioned { coordsHolder[0] = it }
+                    Modifier.onGloballyPositioned { coords ->
+                        // 只认非退化的矩形（vanish 期间读到的是 0×0，会污染锚点）。
+                        val bounds = coords.boundsInWindow()
+                        if (bounds.width > 1f && bounds.height > 1f) {
+                            anchorBoundsHolder[0] = bounds
+                        }
+                    }
                 } else {
                     Modifier
                 },
             )
             .background(Color.White.copy(alpha = 0.10f), CircleShape)
             .clip(CircleShape)
-            .clickable(enabled = enabled, onClick = {
-                if (recordAnchor) {
-                    anchorState?.value = coordsHolder[0]?.takeIf { it.isAttached }?.boundsInWindow()
-                }
-                if (hapticOnClick) meloXSelectionHaptic(haptic)
-                onClick()
-            }),
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    glasmioAnchorController?.select(glasmioAnchor)
+                    if (recordAnchor) {
+                        // ⚠ 用按下前缓存的布局矩形，不要现算 —— 此刻按钮已 vanish 到 0。
+                        anchorBoundsHolder[0]?.let { anchorState?.value = it }
+                    }
+                    if (hapticOnClick) meloXSelectionHaptic(haptic)
+                    onClick()
+                },
+            )
+            // 高光画在 `background`/`clip` 之内、图标之下 ⇒ 光斑被裁成圆，30dp 小宿主上
+            // 不会溢出成方角白斑（与迷你栏两颗圆钮同一口径）。
+            .then(if (enabled) pressHighlight.modifier else Modifier)
+            .then(if (enabled) pressHighlight.gestureModifier else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         content()
@@ -2657,7 +2973,7 @@ private fun SceneGrabber(
     ) {
         Box(
             modifier = Modifier
-                .padding(top = 5.dp)
+                .padding(top = 15.dp)
                 .size(width = 72.dp, height = 4.dp)
                 .graphicsLayer {
                     scaleX = scale
@@ -2676,46 +2992,91 @@ private fun ArtworkDetailsWithoutArtwork(
     onShowActions: () -> Unit,
     onOpenQueue: () -> Unit,
     headerMorphModifier: Modifier = Modifier,
+    // ★ 甲2-step1：把封面歌名行的**窗口纵向中心**回报给外层（顶部标题栏要用它算飞行距离）。
+    //   封面标题的 Y 是动态的（artworkSize 随屏高变 + weight spacer），只能运行时量。
+    onTitleRowMeasured: (Float) -> Unit = {},
+    // ★ 甲2-step1：是否处于「封面态静止」（artworkAlpha ≈ 1）。只有此时回报的测量值才可信 ——
+    //   本行住在 `artworkOffset` 容器里，切页时该容器会去 -300dp，若继续回报就会把飞行目标
+    //   带跑偏（首次实现踩过）。由调用方读 artworkAlpha 的 State 决定。
+    coverPageRest: () -> Boolean = { false },
+    // ★ 2026-12-05 修复（用户「返回播放页标题直接往上飞」）：是否已量过一次封面标题位置。
+    //   首次（含从歌词/队列页启动的顶部态）无条件量测，量过后仍只走 coverPageRest 守卫，
+    //   避免切页期间每帧量测。
+    coverTitleMeasured: () -> Boolean = { false },
 ) {
-    // 先为底部控制条留足高度，再把曲名栏贴在它上方。
-    // ⚠ 这里**不要**再加 [MeloXPortraitArtworkRaise]：歌名栏要保持在原位（贴控制条上方），
-    //   上移只作用于**封面**（见 `SharedArtworkDestination` 的 portraitY）⇒ 只有封面往上走，
-    //   歌名栏不动。（两端同加会让歌名栏一起上移，用户已否决。）
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(bottom = (MeloXNowPlayingControlsHeight + 8).dp),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(headerMorphModifier)
-                // 与顶部 header 同参：32 + 8 = 40dp 两侧对称，且封面页↔歌词/列表
-                // 页切换时收藏/菜单按钮不跳位。
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+    // ★★ 2026-12-11 恢复 HEAD（fork）占位实现 —— 合并把本函数弄坏成「真实可见行」：
+    //   症状：① 顶部多一条标题栏（覆盖层被推上屏外/压状态栏）；② 收藏标题不对（按钮嵌套重复）。
+    //   根因：合并版丢了 `.onGloballyPositioned` 的 coverTitleWindowY 量测 ⇒ 覆盖层
+    //   `translationY = (0 - titleRowCenterY)` 为负、被推上屏外；同时丢了 `alpha=0` 占位 ⇒
+    //   本行变成真实可见行、与覆盖层重复；收藏按钮里还嵌套了第二颗星 + 省略号。
+    //   ⇒ 恢复 fork 原设计：本行只做**透明占位**（真实标题由上方覆盖层画）+ 量测回报 + 拦截点击。
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val artworkSize = maxOf(
+            170.dp,
+            minOf(maxWidth, maxHeight - 92.dp),
+        )
+
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            MeloXPlaybackTitleMenu(
-                state = state,
-                onOpenQueue = onOpenQueue,
-                modifier = Modifier.weight(1f),
-                titleSize = 20.sp,
-                titleLineHeight = 24.sp,
-                artistSize = 20.sp,
-                artistLineHeight = 24.sp,
-            )
-            MeloXCircleIconButton(onClick = favorite.toggle, hapticOnClick = false) {
-                MeloXAnimatedFavoriteStar(
-                    liked = favorite.liked == true,
-                    modifier = Modifier.size(18.dp),
-                    color = Color.White,
-                )
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.size(artworkSize))
+            Spacer(Modifier.height(20.dp))
+
+            Row(
+                modifier = Modifier
+                    // 2026-12-05（用户 5 条调优延续）：歌名 / 收藏星 / 更多 三点键整体往外扩到
+                    // 28dp，与进度条 / 音量条对齐。外层竖屏 Column 已给 32dp（见 :553），
+                    // 这里用 [meloXOutsetHorizontal] 再往外推 4dp ⇒ 32 - 4 = 28dp（对称，中心不变）。
+                    // 🔴 踩坑：不能用 -4dp 负 padding —— 本项目 Compose 的 `PaddingElement.<init>`
+                    //   对**所有** padding 重载一律 `require` 非负，负值运行时直接闪退（真机 iQOO
+                    //   连崩两次）。outset 是自定义布局修饰符，非 padding、非平移、真放宽约束变宽。
+                    //   原来那层 `padding(horizontal = 4.dp)`（36dp）已并入这里的 outset ⇒ 净外扩 8dp。
+                    .meloXOutsetHorizontal(start = 4.dp, end = 4.dp)
+                    .fillMaxWidth()
+                    .then(headerMorphModifier)
+                    // ★ 甲2-step1：回报本行**窗口纵向中心**，供覆盖层算飞行目标。
+                    //   只有封面态静止时才更新（`coverPageRest`）—— 本行住在 `artworkOffset`
+                    //   容器里，切页瞬间容器整体去 -300dp，若继续回报会把飞行目标带跑偏。
+                    .onGloballyPositioned { coords ->
+                        // ★ 2026-12-05 修复（用户「返回播放页标题直接往上飞」）：旧闸门只在封面静止时
+                        //   量测，从歌词/队列页启动（顶部态）coverPageRest 恒 false ⇒ coverTitleWindowY
+                        //   停在 0f ⇒ 返回播放页标题往上飞。改为「静止 或 尚未量过」都量：
+                        //   首次无条件量一次（调用方做位移修正推回封面静止位置），量过后仍只走
+                        //   coverPageRest 守卫，避免切页期间每帧量测。
+                        if (coverPageRest() || !coverTitleMeasured()) {
+                            onTitleRowMeasured(coords.boundsInWindow().center.y)
+                        }
+                    }
+                    // ★ 甲2 单实体化：本行内容恒透明占位（标题由覆盖层画），只保留布局高度。
+                    //
+                    // 🔴 2026-12-11（用户：「菜单和歌名按了都没有反应」）——原实现这里挂了
+                    //   `.pointerInput { Initial pass 全消费 }`，注释假设「zIndex 覆盖层(4) >
+                    //   本容器(2) ⇒ 点击先到覆盖层」。**这个假设是错的**：`zIndex` 只在同一
+                    //   父布局内比较，而覆盖层与本容器分属两棵子树，命中顺序由声明顺序决定，
+                    //   本容器在后 ⇒ 先命中 ⇒ Initial 消费把覆盖层的点击整个吃掉。
+                    //   叠加里面的 `MeloXCircleIconButton(onClick = {})` 自身也会消费 ⇒
+                    //   歌名 / 收藏星 / ⋯ 三处全部「点了没反应」。
+                    //   ⇒ 现在改为**纯 Box 占位**：无 clickable、无 pointerInput，不参与命中测试，
+                    //     点击直接穿透到覆盖层（真实可点的那一条）。代价是丢掉「防双重按钮」，
+                    //     但双击穿透在视觉上不可见，远小于「完全点不动」。
+                    .graphicsLayer { alpha = 0f },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                // 与覆盖层同尺寸的纯布局占位：标题两行 24sp + 24sp = 48dp、两个 18dp 按钮、间距 14dp。
+                // 不挂任何交互 modifier ⇒ hit test 跳过本行。
+                Box(Modifier.weight(1f).height(48.dp))
+                Box(Modifier.size(18.dp))
+                Box(Modifier.size(18.dp))
             }
-            MeloXCircleIconButton(onClick = onShowActions, recordAnchor = true) {
-                MeloXSymbolIcon(MeloXSymbol.Ellipsis, Modifier.size(18.dp), Color.White, iconSize = 16.sp)
-            }
+
+            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MeloXNowPlayingControlsHeight.dp))
+            // ⚠ 这里**不要**再加 [MeloXPortraitArtworkRaise]：歌名栏要保持在原位（贴控制条上方），
+            //   上移只作用于**封面**（见 `SharedArtworkDestination` 的 portraitY）⇒ 只有封面往上走，
+            //   歌名栏不动。（两端同加会让歌名栏一起上移，用户已否决。）
         }
     }
 }
@@ -2728,16 +3089,6 @@ private fun ArtworkDetailsWithoutArtwork(
  * 静止态观感 —— 只有「页间切换运动期间」才允许临时降档，见下一项。
  */
 private val MeloXControlsBlurRadius = 24.dp
-
-/**
- * 底栏控制区背景模糊的**页间切换运动档**（2026-10-22）。
- *
- * 只在 `pageTransition.isRunning` 期间生效，落定立刻回到 [MeloXControlsBlurRadius]。
- * 依据：那三条页面过渡是 `spring(0.7, 300)`（欠阻尼），实际运动跨度约 1s，
- * 期间这块 279dp 的全宽模糊要每帧重算一整秒。运动画面上 10dp 与 24dp 是同一块
- * 磨砂，但高斯降采样链少一级。
- */
-private val MeloXControlsBlurRadiusWhilePaging = 10.dp
 
 private fun isDirectLyricsQueueTransition(
     source: MeloXNowPlayingPage,

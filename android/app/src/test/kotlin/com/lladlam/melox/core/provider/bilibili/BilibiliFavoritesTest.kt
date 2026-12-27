@@ -107,5 +107,23 @@ class BilibiliFavoritesTest {
         assertEquals(3, detail.tracks.size)
     }
 
+    @Test fun changingAccountDuringCreatedFoldersDoesNotQueryCollectedFolders() = runBlocking {
+        var active = session
+        var revision = 0L
+        val paths = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            paths.add(request.url.encodedPath)
+            assertEquals(session.cookie, request.header("Cookie"))
+            active = session.copy(cookie = "SESSDATA=other; bili_jct=csrf; DedeUserID=456", sessData = "other", userId = "456")
+            revision++
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(ok(JSONObject().put("list", JSONArray())).toString().toResponseBody()).build()
+        }.build()
+        val provider = BilibiliProvider({ active }, client, sessionRevisionProvider = { revision })
+        assertTrue(runCatching { provider.userPlaylists(1, 20) }.isFailure)
+        assertEquals(listOf("/x/v3/fav/folder/created/list-all"), paths)
+    }
+
     private fun JSONObject.removeCid(): JSONObject = apply { remove("ugc"); remove("cid") }
 }

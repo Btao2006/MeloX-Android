@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -85,6 +86,11 @@ import com.lladlam.melox.ui.glass.MeloXSymbolIcon
 import com.lladlam.melox.ui.glass.MeloXShapes
 import com.lladlam.melox.ui.glass.MeloXTypography
 import com.lladlam.melox.ui.glass.MeloXIosTopBar
+import com.lladlam.melox.ui.glass.glasmio.MeloXGlasmioBackButton
+import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop as rememberGlasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
 import com.lladlam.melox.ui.legal.MeloXLegalLinks
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -482,7 +488,22 @@ fun NeteaseQrLoginScreen(
         }
     }
 
+    // 🔴 2026-12-17：返回键统一成液态圆钮（与设置页同款）；毛玻璃档退回 MeloXGlassIconButton。
+    val liquidBackdrop = rememberGlasmioLayerBackdrop()
+    val useLiquidBack = !MeloXSettingsRuntime.frostedGlassEnabled
     Box(modifier = Modifier.fillMaxSize()) {
+        // 🔴🔴 录制层**只含纯底色**。⛔ 绝不能把整页内容（尤其含液态返回键的顶栏）录进背板：
+        //   按钮采样背板、背板又录到按钮 ⇒ 渲染节点自引用，libhwui `prepareTreeImpl`
+        //   无限递归 → 原生栈溢出（SIGSEGV），实测表现就是「点扫码登录/网页登录直接退出页面」。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .glasmioLayerBackdrop(liquidBackdrop)
+                .glasmioTrackBackdropPosition(liquidBackdrop),
+        ) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -498,11 +519,18 @@ fun NeteaseQrLoginScreen(
                 navigation = {
                     // 与全站返回键统一：液态玻璃圆钮（艺人详情 / 置顶页同款），
                     // 不再自己排 44dp 靶 + 28dp 图标。
-                    MeloXGlassIconButton(
-                        symbol = MeloXSymbol.ChevronLeft,
-                        onClick = onDismiss,
-                        contentDescription = stringResource(R.string.player_back),
-                    )
+                    if (useLiquidBack) {
+                        MeloXGlasmioBackButton(onClick = onDismiss, backdrop = liquidBackdrop)
+                    } else {
+                        MeloXGlassIconButton(
+                            symbol = MeloXSymbol.ChevronLeft,
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(com.lladlam.melox.ui.glass.MeloXTopBarButtonSize)
+                                .offset(y = -com.lladlam.melox.ui.glass.MeloXTopBarButtonLift),
+                            contentDescription = stringResource(R.string.player_back),
+                        )
+                    }
                 },
             )
 

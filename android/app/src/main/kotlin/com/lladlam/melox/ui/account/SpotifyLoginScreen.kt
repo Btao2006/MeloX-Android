@@ -30,6 +30,7 @@ import com.lladlam.melox.core.provider.spotify.SpotifyClientConfig
 import com.lladlam.melox.core.provider.spotify.SpotifyOAuth
 import com.lladlam.melox.core.provider.spotify.SpotifySessionStore
 import com.lladlam.melox.core.remoteconfig.MeloXRemoteConfigPolicy
+import com.lladlam.melox.ui.glass.MeloXLoginPageScaffold
 import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
 import com.lladlam.melox.ui.glass.MeloXGlassTextField
@@ -43,12 +44,10 @@ fun SpotifyLoginScreen(onDismiss: () -> Unit, onLoggedIn: () -> Unit) {
     val context = activityContext.applicationContext
     if (!MeloXRemoteConfigPolicy.capabilityEnabled(context, "spotify_oauth")) {
         BackHandler(onBack = onDismiss)
-        Column(
-            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-                .statusBarsPadding().padding(horizontal = 20.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        MeloXLoginPageScaffold(
+            title = stringResource(R.string.account_login_spotify),
+            onNavigateBack = onDismiss,
         ) {
-            MeloXGlassButton(onClick = onDismiss, style = MeloXGlassButtonStyle.Plain) { Text(stringResource(R.string.action_close)) }
             Text(stringResource(R.string.account_spotify_unavailable), fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Text(
                 stringResource(R.string.account_spotify_disabled),
@@ -67,18 +66,11 @@ fun SpotifyLoginScreen(onDismiss: () -> Unit, onLoggedIn: () -> Unit) {
 
     BackHandler(onBack = onDismiss)
 
-    Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding().padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+    // 🔴 2026-12-17：统一登录页外壳 —— 液态返回键 + 真正居中标题（原来靠 Spacer 挤，偏右）。
+    MeloXLoginPageScaffold(
+        title = stringResource(R.string.account_login_spotify),
+        onNavigateBack = onDismiss,
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            MeloXGlassButton(onClick = onDismiss, style = MeloXGlassButtonStyle.Plain) {
-                Text(stringResource(R.string.action_cancel), color = MeloXSystemColors.Red)
-            }
-            Text(stringResource(R.string.account_login_spotify), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier)
-        }
         Text(
             stringResource(R.string.account_spotify_hint),
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = .62f),

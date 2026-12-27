@@ -62,6 +62,11 @@ object ProviderPlaybackCommands {
             MeloXPlaybackNotice.show(appContext, MeloXPlaybackNotice.EMPTY_QUEUE)
             return
         }
+        // 心动模式是网易云队列专属（非网易云源连 ♥ 档都没有，见 MeloXPlayerUi.heartModeAvailable）。
+        // 换到 QQ / 酷狗 / B站 等源播放即视为离开心动队列，档位同步退出。
+        // 部分页面（资料库本地/云端、搜索结果）直接走本入口、不经 PlaybackCommands.playQueue，
+        // 所以这里必须单独清一次（重复调用是幂等的）。
+        MeloXPlaybackModePreferences.exitHeartMode(appContext)
         val originalSelection = selectedIndex?.let { it.takeIf { index -> index in tracks.indices } ?: 0 }
         val playableTracks = if (tracks.any { it.id.sourceId.builtIn == null }) {
             ProviderPlaybackRuntime.initialize(appContext)
@@ -233,6 +238,7 @@ object ProviderPlaybackCommands {
                 if (neteaseId != null) {
                     NeteasePlaybackResolver.uriForSong(
                         songId = neteaseId,
+                        entryId = extras.getString(PlaybackCommands.QUEUE_ENTRY_ID_KEY),
                         quality = neteaseQuality,
                         title = title,
                         artist = artistText,

@@ -19,7 +19,8 @@
 - 歌曲／歌词／播放：`/luna/h5/seo_track`，读取原文 LRC 与服务端提供的播放变体。
 - 登录后优先请求 `/luna/media-player` 的当前账号播放信息；无可用明文播放变体时回退 H5，仍按时长识别试听。
 - 账号：`/passport/web/get_qrcode/` 与 `/passport/web/check_qrconnect/`，随后用 `/luna/pc/me` 校验。
-  二维码创建阶段的 Cookie 仅用于本次轮询。依参考仓库当前说明，需使用已登录的抖音 App 扫码。
+  请使用已登录的汽水音乐手机客户端扫码。二维码使用汽水音乐的 `light/invoke/scan_login` 页面，抖音二维码指向的旧页面已返回 404。
+  每次扫码使用独立的 Cookie，确认后读取汽水 API 的回调，账号校验通过后才保存会话。
 - 音乐库：`/luna/pc/me/playlist`；当前接口一次返回列表，Android 本地分页，不反复展示同一批歌单。
 - 登录信息独立加密保存于 `melox_qishui_session`；退出登录保留设备身份，不影响其他音乐源。
 - 播放解析缓存将汽水会话变化纳入认证指纹；CDN 播放请求不携带账号 Cookie。

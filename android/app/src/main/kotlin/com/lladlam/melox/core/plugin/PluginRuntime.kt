@@ -24,10 +24,118 @@ fun interface PluginInvoker {
 }
 
 class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Package) : Closeable, PluginInvoker {
+    // A new runtime is dormant while its archive is being inspected. Only PluginManager
+    // publishes its installation. The checker does not take the lifecycle lock: update()
+    // can be holding that lock while preparing a different runtime on the worker gate.
+    private val publication = AtomicReference<(() -> Boolean)?>(null)
+    @Volatile private var catalogAdmission: PluginCatalogAdmission? = null
+    internal fun publishInstallation(archive: String, admission: PluginCatalogAdmission? = null, current: () -> Boolean) {
+        require(archive == plugin.archiveSha256)
+        check(publication.compareAndSet(null, current)) { "runtime already published" }
+        catalogAdmission = admission
+    }
+    private fun published() = !closed.get() && publication.get()?.invoke() == true
+    private fun publishedV1() = plugin.manifest.apiVersion == 1 && published()
     private val app = context.applicationContext
     private val lan = PluginLan(app, plugin.manifest)
-    private val localMedia by lazy { PluginLocalMedia(app) }
-    internal fun localPlayback(id: String) = if (!closed.get() && PluginCapability.LocalMedia in plugin.manifest.capabilities) localMedia.playbackUri(id) else null
+    private val qishuiSearch by lazy { ReviewedQishuiSearch(app, plugin.manifest, plugin.archiveSha256) }
+    private val qishuiLyrics by lazy { ReviewedQishuiLyrics(app, plugin.manifest, plugin.archiveSha256) }
+    private val qishuiLibrary by lazy { ReviewedQishuiLibrary(app, plugin.manifest, plugin.archiveSha256) { publishedV1() } }
+    private val localMediaDelegate = lazy { PluginLocalMedia(app) }
+    private val localMedia by localMediaDelegate
+    internal fun localPlayback(id: String) = if (publishedV1() && PluginCapability.LocalMedia in plugin.manifest.capabilities) localMedia.playbackUri(id) else null
+    internal fun localPlaybackLease(id: String): Pair<android.net.Uri, () -> Boolean>? {
+        if (!publishedV1() || PluginCapability.LocalMedia !in plugin.manifest.capabilities) return null
+        val (uri, current) = localMedia.playbackLease(id) ?: return null
+        return uri to { publishedV1() && current() }
+    }
+    internal suspend fun captureSpotifyMedia(method: String, stillCurrent: (() -> Boolean)?): ReviewedSpotifyMedia.Pin? {
+        if (!publishedV1() || method !in setOf("resolvePlayback", "resolveDownload") || plugin.manifest.sourceId != ReviewedSpotifyMedia.binding.source ||
+            !ReviewedSpotifyMedia.trusted(plugin.manifest, plugin.archiveSha256)) return null
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val gate = ReviewedSpotifyMedia.binding
+            gate.initialize(app)
+            if (!gate.approved(plugin.archiveSha256)) return@withContext null
+            if (stillCurrent == null) accounts?.prepareLinkedAccount(plugin.archiveSha256, plugin.manifest.authentication) {
+                publishedV1() && gate.approved(plugin.archiveSha256)
+            }
+            ReviewedSpotifyMedia.capture(app, plugin.manifest, plugin.archiveSha256) {
+                publishedV1() && stillCurrent?.invoke() != false
+            }
+        }
+    }
+
+    internal suspend fun spotifyMedia(track: com.lladlam.melox.core.music.model.MusicTrack,
+        quality: com.lladlam.melox.core.music.model.AudioQualityTier, pin: ReviewedSpotifyMedia.Pin) =
+        ReviewedSpotifyMedia.resolve(app, track, quality, pin)
+
+    internal data class NeteaseMediaPin(val maxQuality: String?, val current: () -> Boolean)
+
+    internal suspend fun captureNeteaseMedia(method: String): NeteaseMediaPin? {
+        if (!publishedV1() || method !in setOf("resolvePlayback", "resolveDownload") || plugin.manifest.sourceId.value != "plugin:org.melox.netease") return null
+        val policy = plugin.manifest.authentication ?: return null
+        if (LegacyAccountLink.approved(plugin.manifest.sourceId, plugin.archiveSha256, policy) !=
+            com.lladlam.melox.core.music.model.MusicSource.Netease) return null
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val vault = checkNotNull(accounts)
+            val stamp = vault.sessionStamp()
+            val lease = vault.lease(plugin.archiveSha256)
+            if (!stamp?.substringBefore('\n').isNullOrBlank()) {
+                check(lease != null && lease.policy == policy && lease.selectionStamp == stamp && lease.current()) { "LOGIN_REQUIRED" }
+            }
+            val compat = com.lladlam.melox.core.remoteconfig.MeloXHotStrategies.neteaseCompatMode()
+            fun current() = publishedV1() && vault.sessionStamp() == stamp && lease?.current?.invoke() != false &&
+                lease?.expiresAt?.let { it > System.currentTimeMillis() } != false &&
+                com.lladlam.melox.core.remoteconfig.MeloXHotStrategies.neteaseCompatMode() == compat
+            check(current()) { "CANCELLED" }
+            NeteaseMediaPin("high".takeIf { compat }, ::current)
+        }
+    }
+
+    internal suspend fun captureBilibiliMedia(method: String, track: com.lladlam.melox.core.music.model.MusicTrack): ReviewedBilibiliMedia.Pin? {
+        if (!publishedV1() || method !in setOf("resolvePlayback", "resolveDownload") || !ReviewedBilibiliMedia.trusted(plugin.manifest, plugin.archiveSha256)) return null
+        require(track.id.sourceId == plugin.manifest.sourceId) { "INVALID_ARGUMENT" }
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val stamp = accounts?.sessionStamp()
+            val lease = accounts?.lease(plugin.archiveSha256)
+            if (!stamp?.substringBefore('\n').isNullOrBlank()) {
+                check(lease != null && lease.selectionStamp == stamp && lease.policy == plugin.manifest.authentication) { "LOGIN_REQUIRED" }
+            }
+            ReviewedBilibiliMedia.pin(app, track) {
+                publishedV1() && accounts?.sessionStamp() == stamp && lease?.current?.invoke() != false &&
+                    lease?.expiresAt?.let { it > System.currentTimeMillis() } != false
+            }
+        }
+    }
+
+    internal suspend fun captureNativeMediaSession(method: String): (() -> Boolean)? {
+        if (!publishedV1() || method !in setOf("resolvePlayback", "resolveDownload")) return null
+        val car = ReviewedQishuiMedia.authorized(plugin.manifest, plugin.archiveSha256)
+        if (!car && ReviewedKugouMedia.source(plugin.manifest, plugin.archiveSha256) == null) return null
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val stamp = accounts?.sessionStamp()
+            val ticket = if (car) ReviewedQishuiMedia.activeSession(app, accounts?.selected()) else null
+            val kugou = if (car) null else accounts?.lease(plugin.archiveSha256)
+            val guard: () -> Boolean = {
+                publishedV1() && accounts?.sessionStamp() == stamp &&
+                    (if (car) ticket != null && ReviewedQishuiMedia.activeSession(app, accounts?.selected()) == ticket
+                    else kugou != null && kugou.current() && kugou.expiresAt?.let { it > System.currentTimeMillis() } != false)
+            }
+            guard
+        }
+    }
+    internal suspend fun nativeAccountMedia(track: com.lladlam.melox.core.music.model.MusicTrack,
+        quality: com.lladlam.melox.core.music.model.AudioQualityTier, download: Boolean, current: (() -> Boolean)?):
+        com.lladlam.melox.core.music.model.PlaybackResolution {
+        fun active() = publishedV1() && current?.invoke() != false
+        fun allowUrl(uri: String) = runCatching {
+            PluginMediaFormats.check(uri)
+            PluginHttpBroker(plugin.manifest, use = if (download) PluginBrokerUse.Download else PluginBrokerUse.Playback).use { it.authorizeMediaUrl(uri) }
+        }.isSuccess
+        return if (ReviewedQishuiMedia.authorized(plugin.manifest, plugin.archiveSha256)) {
+            ReviewedQishuiMedia.resolve(app, plugin.manifest, plugin.archiveSha256, track, quality, download, ::active, ::allowUrl)
+        } else ReviewedKugouMedia.resolve(app, plugin.manifest, plugin.archiveSha256, track, quality, download, ::active, ::allowUrl)
+    }
     internal fun lanOrigin() = lan.origin()
     private val closed = AtomicBoolean()
     private val active = AtomicReference<PluginHttpBroker?>()
@@ -35,8 +143,9 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
     private val refreshRequested = AtomicBoolean()
     private val pendingAccountRefresh = AtomicBoolean()
     // Ephemeral login cookie jar kept strictly in host memory for interactive UI login handshakes.
-    private val loginJarLock = Any()
     private val loginJar = LinkedHashMap<String, String>()
+    private val loginJarLock = loginJar
+    private var pendingLogin: String? = null
     private var loginJarCreatedAt = 0L
 
     private val media = java.util.Collections.newSetFromMap(java.util.WeakHashMap<PluginHttpBroker, Boolean>())
@@ -50,30 +159,94 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
     internal fun requestAuthorizationRefresh() {
         if (!closed.get() && plugin.manifest.authentication?.type == "oauth2Pkce") refreshRequested.set(true)
     }
+    internal fun qqPlaylistScope(method: String = "addTrackToPlaylist"): String? {
+        val gate = ReviewedQQPlaylistWrite.gate(method)
+        if (closed.get() || !ReviewedQQPlaylistWrite.trusted(plugin.manifest, plugin.archiveSha256, method)) return null
+        gate.initialize(app)
+        if (!gate.approved(plugin.archiveSha256)) return null
+        val vault = accounts ?: return null
+        val lease = runCatching { vault.lease(plugin.archiveSha256) }.getOrNull() ?: return null
+        val stamp = lease.selectionStamp ?: return null
+        if (lease.policy != plugin.manifest.authentication ||
+            (ReviewedQQPlaylistWrite.requiresLinkedAccount(method) && lease.linkedFingerprint == null) || vault.sessionStamp() != stamp || !lease.current() ||
+            lease.expiresAt?.let { it <= System.currentTimeMillis() } == true) return null
+        return PluginPackageTrust.sha256(listOf(plugin.manifest.sourceId.value, plugin.archiveSha256, stamp,
+            lease.fields["uin"].orEmpty(), lease.fields["qm_keyst"].orEmpty()).joinToString("\u0000").toByteArray())
+    }
+
+    /** A generic playlist transfer cannot substitute a store/anonymous login for a bound
+     * upstream identity. Each invocation also uses this lease as its broker guard. */
+    internal fun transferWriteSession(): (() -> Boolean)? {
+        if (closed.get() || plugin.archiveSha256.isBlank()) return null
+        val policy = plugin.manifest.authentication
+        val vault = accounts
+        val expected = vault?.sessionStamp()
+        val lease = vault?.lease(plugin.archiveSha256)
+        val local = PluginCapability.LocalMedia in plugin.manifest.capabilities &&
+            plugin.manifest.networkDomains.isEmpty() && !plugin.manifest.usesLan && policy == null
+        val lanStamp = if (plugin.manifest.usesLan) lan.stamp() else null
+        val origin = lanStamp?.first
+        val lanToken = origin?.let(lan::credentialValue)
+        if (plugin.manifest.usesLan && (origin == null || lanStamp?.second.isNullOrBlank() || lanToken.isNullOrBlank())) return null
+        if (!local && !plugin.manifest.usesLan && policy == null) return null
+        if (policy != null && (lease == null || lease.policy != policy || expected.isNullOrBlank() ||
+                lease.selectionStamp != expected)) return null
+        fun active() = !closed.get() && vault?.sessionStamp() == expected && lease?.current?.invoke() != false &&
+            lease?.expiresAt?.let { it > System.currentTimeMillis() } != false &&
+            (lanStamp == null || lan.stamp() == lanStamp && origin != null && lan.credentialValue(origin) == lanToken)
+        return (::active).takeIf { active() }
+    }
+
+    internal fun usesKugouPrivateLibrary(): Boolean = ReviewedKugouMedia.source(plugin.manifest, plugin.archiveSha256) != null &&
+        PluginCapability.Playlists in plugin.manifest.capabilities && PluginCapability.UserLibrary in plugin.manifest.capabilities
+
+    internal fun kugouLibraryScope(): String? {
+        if (closed.get() || !usesKugouPrivateLibrary()) return null
+        val vault = accounts ?: return null
+        val lease = runCatching { vault.lease(plugin.archiveSha256) }.getOrNull() ?: return null
+        val stamp = lease.selectionStamp ?: return null
+        if (lease.policy != plugin.manifest.authentication || lease.expiresAt?.let { it <= System.currentTimeMillis() } == true ||
+            !lease.current() || vault.sessionStamp() != stamp) return null
+        return PluginPackageTrust.sha256(listOf(plugin.manifest.sourceId.value, plugin.archiveSha256, stamp,
+            lease.fields["userid"].orEmpty(), lease.fields["token"].orEmpty(), lease.fields["mid"].orEmpty(), lease.fields["dfid"].orEmpty())
+            .joinToString("\u0000").toByteArray())
+    }
+
     internal fun downloadResumeScope(): String? {
         if (closed.get() || plugin.archiveSha256.isEmpty()) return null
+        val car = ReviewedQishuiMedia.taskIdentity(app, plugin.manifest, plugin.archiveSha256, accounts?.selected())
         return PluginPackageTrust.sha256((plugin.manifest.sourceId.value + "\n" + plugin.archiveSha256 + "\n" +
-            accounts?.sessionStamp().orEmpty() + (if (plugin.manifest.usesLan) lan.stamp().toString() else "")).toByteArray(Charsets.UTF_8))
+            accounts?.sessionStamp().orEmpty() + (car?.let { "\ncar:$it" } ?: "") +
+            (if (plugin.manifest.usesLan) lan.stamp().toString() else "")).toByteArray(Charsets.UTF_8))
     }
-    internal fun mediaBroker(expectedAccountScope: String? = null, stillCurrent: () -> Boolean = { true }): PluginHttpBroker {
-        check(!closed.get()) { "plugin runtime is closed" }
+    internal fun mediaBroker(use: PluginBrokerUse, expectedAccountScope: String? = null, stillCurrent: () -> Boolean = { true }): PluginHttpBroker {
+        check(publishedV1()) { "legacy media runtime unavailable" }
+        require(use in setOf(PluginBrokerUse.Playback, PluginBrokerUse.Download, PluginBrokerUse.Artwork))
+        // Public artwork is anonymous: do not even open a credential lease.
+        if (use == PluginBrokerUse.Artwork && !plugin.manifest.usesLan) {
+            return trackBroker(PluginHttpBroker(plugin.manifest, use = use) { published() && stillCurrent() })
+        }
         val scopeVault = if (expectedAccountScope != null) accounts ?: PluginAccountVault(app, plugin.manifest.sourceId) else accounts
         val selected = scopeVault?.sessionStamp()
         if (expectedAccountScope != null) {
             val scope = PluginPackageTrust.sha256((plugin.manifest.sourceId.value + "\n" + selected?.substringBefore('\n').orEmpty()).toByteArray(Charsets.UTF_8))
             check(scope == expectedAccountScope) { "DOWNLOAD_ACCOUNT_CHANGED" }
         }
-        val lease = runCatching { accounts?.lease() }.getOrNull()
+        val lease = runCatching { accounts?.lease(plugin.archiveSha256) }.getOrNull()
         check(scopeVault?.sessionStamp() == selected) { "DOWNLOAD_ACCOUNT_CHANGED" }
         val lanStamp = if (plugin.manifest.usesLan) lan.stamp() else null
         val origin = lanStamp?.first
         val lanCredential = origin?.let { runCatching { lan.credentialValue(it) }.getOrNull() }
         check(stillCurrent()) { "CANCELLED" }
-        val broker = PluginHttpBroker(plugin.manifest, lease, origin, lanCredential, null) {
-            !closed.get() && scopeVault?.sessionStamp() == selected && (lanStamp == null || lan.stamp() == lanStamp) && stillCurrent()
+        val broker = PluginHttpBroker(plugin.manifest, lease, origin, lanCredential, null, use) {
+            published() && lease?.current?.invoke() != false && scopeVault?.sessionStamp() == selected && (lanStamp == null || lan.stamp() == lanStamp) && stillCurrent()
         }
+        return trackBroker(broker)
+    }
+
+    private fun trackBroker(broker: PluginHttpBroker): PluginHttpBroker {
         synchronized(media) {
-            if (closed.get()) { broker.close(); error("CANCELLED") }
+            if (!published()) { broker.close(); error("CANCELLED") }
             media.add(broker)
         }
         return broker
@@ -83,20 +256,39 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
     override suspend fun invoke(method: String, args: JSONArray): String = invokeGuarded(method, args)
 
     // The gate also serializes plugin UI actions that can change the LAN profile.
-    internal suspend fun invokeGuarded(method: String, args: JSONArray, stillCurrent: (() -> Boolean)? = null): String = runInterruptible(Dispatchers.IO) {
-        gate.lockInterruptibly()
-        val started = android.os.SystemClock.elapsedRealtime()
-        var outcome = "OK"
-        try {
-            check(!closed.get()) { "plugin runtime is closed" }
-            check(stillCurrent?.invoke() != false) { "CANCELLED" }
-            invokeBlocking(method, args, stillCurrent)
-        } catch (failure: Throwable) {
-            outcome = PluginErrors.code(failure)
-            throw failure
-        } finally {
-            try { runCatching { diagnostics.record(method, outcome, android.os.SystemClock.elapsedRealtime() - started) } }
-            finally { gate.unlock() }
+    internal suspend fun invokeGuarded(method: String, args: JSONArray, stillCurrent: (() -> Boolean)? = null,
+        kugouScope: String? = null, capability: PluginCapability? = null): String {
+        val validation = method == "__validate"
+        fun current() = (if (validation) !closed.get() else published()) && stillCurrent?.invoke() != false
+        val dispatch = PluginDispatch.capture(plugin, method, args, capability, ::current)
+        if (plugin.manifest.apiVersion != 1) {
+            require(plugin.manifest.apiVersion == 2)
+            // A separate catalog dispatcher cannot fall through to V1 account preparation, refresh or IPC.
+            val catalog = if (validation) null else checkNotNull(catalogAdmission) { "PERMISSION_DENIED" }.open(plugin, dispatch)
+            return runInterruptible(Dispatchers.IO) {
+                withWorkerGate { PluginCatalogWorker.run(app, plugin.script, dispatch, catalog, interruptCall) }
+            }
+        }
+        if (!validation && stillCurrent == null && kugouScope == null && accounts != null) {
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                accounts.prepareLinkedAccount(plugin.archiveSha256, plugin.manifest.authentication) { current() }
+            }
+        }
+        return runInterruptible(Dispatchers.IO) {
+            gate.lockInterruptibly()
+            val started = android.os.SystemClock.elapsedRealtime()
+            var outcome = "OK"
+            try {
+                check(!closed.get()) { "plugin runtime is closed" }
+                check(current()) { "CANCELLED" }
+                invokeBlocking(dispatch, stillCurrent, kugouScope).also { check(current()) { "CANCELLED" } }
+            } catch (failure: Throwable) {
+                outcome = PluginErrors.code(failure)
+                throw failure
+            } finally {
+                try { runCatching { diagnostics.record(method, outcome, android.os.SystemClock.elapsedRealtime() - started) } }
+                finally { gate.unlock() }
+            }
         }
     }
 
@@ -105,10 +297,11 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
         if (plugin.manifest.authentication?.type !in setOf("apiToken", "session")) return null
         synchronized(loginJarLock) {
             val now = System.currentTimeMillis()
-            if (loginJar.isNotEmpty() && now - loginJarCreatedAt > 10 * 60_000L) {
+            if (now - loginJarCreatedAt !in 0L..600_000L) {
                 loginJar.clear()
+                pendingLogin = null
             }
-            if (loginJar.isEmpty()) loginJarCreatedAt = now
+            if (loginJar.isEmpty() && pendingLogin == null) loginJarCreatedAt = now
             return loginJar
         }
     }
@@ -116,29 +309,78 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
     private fun clearJar() {
         synchronized(loginJarLock) {
             loginJar.clear()
-            loginJarCreatedAt = 0L
+            pendingLogin = null
+            loginJarCreatedAt = System.currentTimeMillis()
         }
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun invokeBlocking(method: String, args: JSONArray, stillCurrent: (() -> Boolean)?): String {
-        require(PluginIpcPolicy.methodAllowed(plugin.manifest, method)) { "UNSUPPORTED_OPERATION" }
+    private fun invokeBlocking(dispatch: PluginDispatch, stillCurrent: (() -> Boolean)?, kugouScope: String?): String {
+        val method = dispatch.method
+        val args = dispatch.arguments()
+        val operationCurrent = dispatch::isCurrent
         require(plugin.script.toByteArray(Charsets.UTF_8).size <= PluginIsolatedService.MAX_BYTES) { "script too large" }
-        require(args.toString().toByteArray(Charsets.UTF_8).size <= PluginIsolatedService.MAX_BYTES) { "arguments too large" }
-        var selectedSession = accounts?.sessionStamp()
+        val validating = dispatch.validating
+        val invocationAccounts = if (validating) null else accounts
+        val offline = method in PluginCapability.SessionAdapter.methods || method in PluginCapability.LibraryMutation.methods ||
+            method in PluginCapability.MediaSelection.methods || method in PluginCapability.LyricLookup.methods ||
+            method in PluginCapability.RecognitionRanking.methods || method in PluginCapability.PrivateMessageRead.methods
+        if (offline) require(stillCurrent != null) { "PERMISSION_DENIED" }
+        var selectedSession = invocationAccounts?.sessionStamp()
+        val youtubeBinding = com.lladlam.melox.core.provider.youtubemusic.LegacyYouTubeLibrary.binding
+        val youtubePin = if (!validating && plugin.manifest.sourceId == youtubeBinding.source) {
+            youtubeBinding.initialize(app)
+            com.lladlam.melox.core.provider.youtubemusic.YouTubeSessionStore.catalogPin(app)
+        } else null
+        val youtubePrivateDetail = method == "playlistDetail" && youtubePin?.session?.isLoggedIn == true &&
+            plugin.manifest.authentication == null && youtubeBinding.approved(plugin.archiveSha256)
+        val youtubeLibrary = com.lladlam.melox.core.provider.youtubemusic.LegacyYouTubeLibrary
+            .isNativeLibraryMethod(plugin.manifest, method, youtubePrivateDetail)
+        val carLibraryPin = if (method in ReviewedQishuiLibrary.methods && plugin.manifest.sourceId == ReviewedQishuiLibrary.binding.source)
+            qishuiLibrary.pin(method) else null
+        if (plugin.manifest.sourceId == ReviewedQishuiLibrary.binding.source && method in ReviewedQishuiLibrary.favoriteMethods) {
+            check(carLibraryPin != null) { "LOGIN_REQUIRED" }
+        }
+        val carLyrics = method == "lyrics" && plugin.manifest.sourceId == ReviewedQishuiLyrics.binding.source && qishuiLyrics.approved()
+        val reviewedCarSearch = method == "search" && plugin.manifest.sourceId == ReviewedQishuiSearch.binding.source && qishuiSearch.trusted()
+        val carSearch = reviewedCarSearch && qishuiSearch.approved()
+        val carSearchRevision = if (reviewedCarSearch) com.lladlam.melox.core.provider.qishui.QishuiSessionStore.carRevision() else null
+        if (carSearchRevision != null) qishuiSearch.start(args, carSearch, selectedSession, carSearchRevision)
+        fun carSearchCurrent() = carSearchRevision != null && (!carSearch || qishuiSearch.approved()) &&
+            com.lladlam.melox.core.provider.qishui.QishuiSessionStore.carRevision() == carSearchRevision
+        val kugouPrivate = kugouScope?.let { scope ->
+            check(method == "playlistDetail" && scope == kugouLibraryScope()) { "CANCELLED" }
+            ReviewedKugouLibrary.request(args)
+        }
+        val qqSource = plugin.manifest.sourceId == ReviewedQQPlaylistWrite.binding.source
+        val qqWrite = qqSource && method in ReviewedQQPlaylistWrite.methods
+        val qqDetail = qqSource && method == "playlistDetail"
+        val qqScope = when {
+            qqWrite -> checkNotNull(qqPlaylistScope(method)) { "LOGIN_REQUIRED" }
+            qqDetail -> qqPlaylistScope(method)
+            else -> null
+        }
+        val nativeLibrary = youtubeLibrary || carLibraryPin != null
+        fun libraryCurrent() = when {
+            carLibraryPin != null -> qishuiLibrary.pin(method) == carLibraryPin
+            youtubeLibrary && youtubePin != null -> com.lladlam.melox.core.provider.youtubemusic.YouTubeSessionStore.current(app, youtubePin)
+            else -> true
+        }
+        val nativeLibraryResult = AtomicReference<String?>()
         val selectedAccount = selectedSession?.substringBefore('\n')?.takeIf(String::isNotEmpty)
         val storage = PluginStorage(app, plugin.manifest.sourceId, selectedAccount)
-        var lease = runCatching { accounts?.lease() }.getOrNull()
+        var lease = if (offline || carLyrics || carSearch) null else runCatching { invocationAccounts?.lease(plugin.archiveSha256) }.getOrNull()
+        if (kugouPrivate != null) check(lease != null && lease.selectionStamp == selectedSession && lease.current()) { "LOGIN_REQUIRED" }
         val currentLease = lease
-        val forceRefresh = refreshRequested.getAndSet(false)
+        val forceRefresh = !validating && !offline && !carLyrics && !carSearch && refreshRequested.getAndSet(false)
         if (method != "__validate" && currentLease != null && currentLease.policy == plugin.manifest.authentication &&
             plugin.manifest.authentication?.type == "oauth2Pkce" &&
             (forceRefresh || currentLease.expiresAt?.let { it <= System.currentTimeMillis() + 30_000 } == true)) {
-            PluginHttpBroker(plugin.manifest, currentLease) { !closed.get() && accounts?.sessionStamp() == selectedSession }.use { refreshBroker ->
+            PluginHttpBroker(plugin.manifest, currentLease, use = PluginBrokerUse.OAuthRefresh) { operationCurrent() && invocationAccounts?.sessionStamp() == selectedSession }.use { refreshBroker ->
                 active.set(refreshBroker)
                 try {
                     val tokens = PluginOAuth.refresh(plugin.manifest, currentLease, refreshBroker)
-                    lease = accounts?.replaceTokens(currentLease, tokens)
+                    lease = invocationAccounts?.replaceTokens(currentLease, tokens)
                     selectedSession = lease?.selectionStamp
                 } catch (_: Exception) {
                     // Retain the expired account for reauthorization; credential requests fail explicitly.
@@ -146,13 +388,15 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
             }
         }
         if (method == "authenticationStatus" && plugin.manifest.authentication != null) {
-            check(!closed.get() && accounts?.sessionStamp() == selectedSession) { "CANCELLED" }
-            if (selectedAccount == null) return JSONObject().put("type", "signedOut").toString()
-            val usable = lease?.let { it.policy == plugin.manifest.authentication &&
-                (it.expiresAt == null || it.expiresAt > System.currentTimeMillis()) } == true
-            if (!usable) return JSONObject().put("type", "expired").put("accountId", selectedAccount).toString()
+            check(operationCurrent() && invocationAccounts?.sessionStamp() == selectedSession) { "CANCELLED" }
+            if (selectedAccount == null && carLibraryPin == null) return JSONObject().put("type", "signedOut").toString()
+            if (carLibraryPin == null) {
+                val usable = lease?.let { it.policy == plugin.manifest.authentication &&
+                    (it.expiresAt == null || it.expiresAt > System.currentTimeMillis()) } == true
+                if (!usable) return JSONObject().put("type", "expired").put("accountId", selectedAccount).toString()
+            }
         }
-        val lanStamp = if (plugin.manifest.usesLan) lan.stamp() else null
+        val lanStamp = if (!validating && plugin.manifest.usesLan) lan.stamp() else null
         val origin = lanStamp?.first
         val lanCredential = origin?.let { runCatching { lan.credentialValue(it) }.getOrNull() }
         check(stillCurrent?.invoke() != false) { "CANCELLED" }
@@ -160,9 +404,14 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
         val http = Executors.newSingleThreadExecutor()
         val sessionJar = activeLoginJar(method)
         val sessionTokenAtStart = selectedSession
-        val broker = PluginHttpBroker(plugin.manifest, lease, origin, lanCredential, sessionJar) {
-            !closed.get() && (pendingAccountRefresh.get() || accounts?.sessionStamp() == sessionTokenAtStart) &&
-                (lanStamp == null || lan.stamp() == lanStamp) && stillCurrent?.invoke() != false
+        val use = when {
+            validating -> PluginBrokerUse.Validation
+            method == "resolvePlayback" || method == "resolveDownload" -> PluginBrokerUse.ResolvingHttp
+            else -> PluginBrokerUse.Http
+        }
+        val broker = PluginHttpBroker(plugin.manifest, lease, origin, lanCredential, sessionJar, use) {
+            operationCurrent() && currentLease?.current?.invoke() != false && (pendingAccountRefresh.get() || invocationAccounts?.sessionStamp() == sessionTokenAtStart) &&
+                (lanStamp == null || lan.stamp() == lanStamp) && (!carLyrics || qishuiLyrics.approved()) && stillCurrent?.invoke() != false
         }
         active.set(broker)
         val done = CountDownLatch(1)
@@ -178,6 +427,14 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
         var durationProbes = 0
         var localPlaylistDispatched = false
         var localCatalogDispatched = false
+        var localScanDispatched = false
+        var nativeLibraryDispatched = false
+        var nativeLyricsDispatched = false
+        var nativeSearchDispatched = false
+        val kugouPrivateDispatched = AtomicBoolean(false)
+        val qqWriteDispatched = AtomicBoolean(false)
+        val qqWriteResult = AtomicReference<String?>()
+        val qqMemberProof = AtomicReference<JSONObject?>()
         val reply = Messenger(Handler(handlerThread.looper) { message ->
             try {
             if (!accepting.get() || !PluginIpcPolicy.validToken(invocationId, message.data.getString("invocation")) ||
@@ -204,13 +461,91 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
                     }
                     if (!http.isShutdown) runCatching { http.execute {
                         val response = try {
-                            check(accepting.get() && !closed.get() &&
-                                (pendingAccountRefresh.get() || accounts?.sessionStamp() == selectedSession)) { "plugin session revoked" }
+                            check(accepting.get() && operationCurrent() &&
+                                (pendingAccountRefresh.get() || invocationAccounts?.sessionStamp() == selectedSession)) { "plugin session revoked" }
+                            require(!validating && !offline) { "PERMISSION_DENIED" }
                             PluginJson.check(request, 48 * 1024)
                             val input = JSONObject(request)
                             require(input.opt("operation") is String) { "invalid host operation" }
                             val operation = input.getString("operation")
-                            val value: Any = if (operation == "http") JSONObject(broker.request(input.getJSONObject("request").toString()))
+                            val value: Any = if (nativeLibrary) {
+                                val carWrite = carLibraryPin != null && method == "setFavorite"
+                                val expectedOperation = if (carWrite) {
+                                    operation == "nativeCatalog.favorite" && input.length() == 2 && input.optJSONObject("plan") != null
+                                } else operation == "nativeCatalog.library" && input.length() == 1
+                                require(!nativeLibraryDispatched && expectedOperation) { "PERMISSION_DENIED" }
+                                nativeLibraryDispatched = true
+                                fun current() = accepting.get() && operationCurrent() && libraryCurrent() && stillCurrent?.invoke() != false
+                                runBlocking {
+                                    kotlinx.coroutines.withTimeout(10_000) {
+                                        if (carLibraryPin != null) qishuiLibrary.serve(carLibraryPin, method, args, input.optJSONObject("plan"), ::current)
+                                        else com.lladlam.melox.core.provider.youtubemusic.LegacyYouTubeLibrary.serve(app,
+                                            plugin.manifest, plugin.archiveSha256, method, args, ::current)
+                                    }
+                                }.let { response ->
+                                    val worker = if (youtubePrivateDetail) com.lladlam.melox.core.provider.youtubemusic.LegacyYouTubeLibrary
+                                        .workerProjection(method, response as JSONObject) else response
+                                    nativeLibraryResult.set(if (youtubePrivateDetail && stillCurrent == null) worker.toString() else response.toString())
+                                    worker
+                                }
+                            } else if (qqWrite) {
+                                val writing = ReviewedQQPlaylistWrite.requiresIntent(method)
+                                val intent = input.optJSONObject("plan")
+                                require(operation == "nativeCatalog.qqOwnedPlaylist" && input.length() == (if (writing) 2 else 1) &&
+                                    (!writing || intent != null) && qqWriteDispatched.compareAndSet(false, true)) { "PERMISSION_DENIED" }
+                                fun current() = accepting.get() && operationCurrent() && invocationAccounts?.sessionStamp() == sessionTokenAtStart &&
+                                    qqPlaylistScope(method) == qqScope && stillCurrent?.invoke() != false
+                                runBlocking {
+                                    kotlinx.coroutines.withTimeout(10_000) {
+                                        ReviewedQQPlaylistWrite.serve(plugin.manifest, plugin.archiveSha256, method, args, intent,
+                                            checkNotNull(currentLease) { "LOGIN_REQUIRED" }, checkNotNull(qqScope), ::current)
+                                    }
+                                }.also { qqWriteResult.set(it.toString()) }
+                            } else if (operation == "nativeCatalog.qqOwnedMembers") {
+                                require(qqDetail && qqScope != null && input.length() == 1 &&
+                                    qqWriteDispatched.compareAndSet(false, true)) { "PERMISSION_DENIED" }
+                                fun current() = accepting.get() && operationCurrent() && invocationAccounts?.sessionStamp() == sessionTokenAtStart &&
+                                    qqPlaylistScope(method) == qqScope && stillCurrent?.invoke() != false
+                                val scope = checkNotNull(qqScope)
+                                val proof = runBlocking {
+                                    kotlinx.coroutines.withTimeoutOrNull(8_000) {
+                                        ReviewedQQPlaylistWrite.serve(plugin.manifest, plugin.archiveSha256, method, args, null,
+                                            checkNotNull(currentLease) { "LOGIN_REQUIRED" }, scope, ::current)
+                                    }
+                                }
+                                check(current()) { "CANCELLED" }
+                                qqMemberProof.set(proof as? JSONObject)
+                                proof ?: JSONObject.NULL
+                            } else if (kugouPrivate != null) {
+                                require(operation == "nativeCatalog.kugouPlaylist" && input.length() == 1 &&
+                                    kugouPrivateDispatched.compareAndSet(false, true)) { "PERMISSION_DENIED" }
+                                fun current() = accepting.get() && operationCurrent() && invocationAccounts?.sessionStamp() == sessionTokenAtStart &&
+                                    kugouLibraryScope() == kugouScope && stillCurrent?.invoke() != false
+                                runBlocking {
+                                    kotlinx.coroutines.withTimeout(10_000) {
+                                        ReviewedKugouLibrary.read(app, plugin.manifest, plugin.archiveSha256, kugouPrivate,
+                                            requireNotNull(currentLease), ::current)
+                                    }
+                                }
+                            } else if (carSearch) {
+                                require(operation == "nativeCatalog.qishuiSearch" && input.length() == 1 && !nativeSearchDispatched) { "PERMISSION_DENIED" }
+                                nativeSearchDispatched = true
+                                fun current() = accepting.get() && operationCurrent() && invocationAccounts?.sessionStamp() == sessionTokenAtStart &&
+                                    carSearchCurrent() && stillCurrent?.invoke() != false
+                                runBlocking {
+                                    kotlinx.coroutines.withTimeout(10_000) {
+                                        qishuiSearch.run(args, sessionTokenAtStart to requireNotNull(carSearchRevision), ::current)
+                                    }
+                                }
+                            } else if (operation == "nativeCatalog.qishuiLyrics") {
+                                require(carLyrics && input.length() == 1 && !nativeLyricsDispatched) { "PERMISSION_DENIED" }
+                                nativeLyricsDispatched = true
+                                fun current() = accepting.get() && operationCurrent() && invocationAccounts?.sessionStamp() == sessionTokenAtStart &&
+                                    qishuiLyrics.approved() && stillCurrent?.invoke() != false
+                                runBlocking {
+                                    kotlinx.coroutines.withTimeout(10_000) { qishuiLyrics.raw(args, ::current) }
+                                } ?: JSONObject.NULL
+                            } else if (operation == "http") JSONObject(broker.request(input.getJSONObject("request").toString()))
                                 else if (operation == "localMedia.search") {
                                     require(method == "search" && PluginCapability.LocalMedia in plugin.manifest.capabilities) { "PERMISSION_DENIED" }
                                     localMedia.search(input)
@@ -246,10 +581,22 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
                                         method in PluginLocalMedia.artistMethods && !localCatalogDispatched) { "PERMISSION_DENIED" }
                                     localCatalogDispatched = true
                                     localMedia.artists(method, args)
-                                } else if (operation == "localMedia.scan") {
-                                    require(PluginCapability.LocalMedia in plugin.manifest.capabilities &&
-                                        method == "uiAction") { "PERMISSION_DENIED" }
-                                    runBlocking { localMedia.scan() }
+                                } else if (operation in setOf("localMedia.scan", "localMedia.scanStart", "localMedia.scanStatus")) {
+                                    val requestScope = args.optJSONObject(0) ?: error("PERMISSION_DENIED")
+                                    val scanPage = localScanPageAllowed(plugin.manifest, requestScope)
+                                    val scanAction = method == "uiAction" && requestScope.optString("control") == "do_scan"
+                                    require(PluginCapability.LocalMedia in plugin.manifest.capabilities && scanPage && input.length() == 1 &&
+                                        !localScanDispatched && (if (operation == "localMedia.scanStatus") method == "uiPage" else scanAction)) {
+                                        "PERMISSION_DENIED"
+                                    }
+                                    localScanDispatched = true
+                                    if (operation != "localMedia.scan") require(com.lladlam.melox.core.provider.local.LegacyLocalPlugin
+                                        .supportsBackgroundScan(plugin.manifest.sourceId, plugin.archiveSha256)) { "PERMISSION_DENIED" }
+                                    when (operation) {
+                                        "localMedia.scanStart" -> localMedia.startScan { published() }
+                                        "localMedia.scanStatus" -> localMedia.scanStatus()
+                                        else -> runBlocking { localMedia.scan { accepting.get() && operationCurrent() && stillCurrent?.invoke() != false } }
+                                    }
                                 } else if (operation == "localMedia.recognize") {
                                     require(PluginCapability.LocalMedia in plugin.manifest.capabilities &&
                                         method == "uiAction") { "PERMISSION_DENIED" }
@@ -257,7 +604,7 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
                                     require(scope?.optString("type") == "track" && input.opt("id") == scope.optString("id")) { "PERMISSION_DENIED" }
                                     runBlocking { localMedia.recognize(scope.getString("id")) }
                                 } else if (operation == "media.durationMs") {
-                                    require(method == "resolvePlayback" && ++durationProbes <= 2) { "PERMISSION_DENIED" }
+                                    require((method == "resolvePlayback" || method == "resolveDownload") && ++durationProbes <= 2) { "PERMISSION_DENIED" }
                                     val url = input.opt("url") as? String ?: error("INVALID_ARGUMENT")
                                     PluginResultValidator.validateUrlSyntax(url)
                                     PluginMediaFormats.check(url)
@@ -287,6 +634,21 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
                                     val auth = plugin.manifest.authentication ?: error("PERMISSION_DENIED")
                                     require(auth.type in setOf("apiToken", "session")) { "PERMISSION_DENIED" }
                                     when (operation) {
+                                        "auth.pendingLogin" -> {
+                                            require(sessionJar != null) { "PERMISSION_DENIED" }
+                                            synchronized(loginJarLock) { pendingLogin ?: JSONObject.NULL }
+                                        }
+                                        "auth.setPendingLogin" -> {
+                                            require(method == "uiAction" && sessionJar != null) { "PERMISSION_DENIED" }
+                                            val state = input.opt("state") as? String ?: error("INVALID_ARGUMENT")
+                                            require(state.toByteArray().size in 1..4096) { "INVALID_ARGUMENT" }
+                                            synchronized(loginJarLock) { check(operationCurrent()); pendingLogin = state }
+                                            JSONObject.NULL
+                                        }
+                                        "auth.loginReady" -> {
+                                            require(method == "uiAction" && auth.type == "apiToken" && auth.header.equals("Cookie", true))
+                                            synchronized(loginJarLock) { !loginJar[auth.prefix.removeSuffix("=")].isNullOrBlank() }
+                                        }
                                         "auth.clearJar" -> {
                                             require(method in setOf("uiPage", "uiAction")) { "PERMISSION_DENIED" }
                                             clearJar()
@@ -294,7 +656,7 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
                                         }
                                         "auth.signOut" -> {
                                             require(method == "uiAction") { "PERMISSION_DENIED" }
-                                            accounts?.activate(null)
+                                            invocationAccounts?.activate(null)
                                             clearJar()
                                             pendingAccountRefresh.set(true)
                                             JSONObject.NULL
@@ -375,7 +737,7 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
                 try {
                     val messenger = Messenger(binder)
                     remote.set(messenger)
-                    check(!closed.get()) { "CANCELLED" }
+                    check(operationCurrent()) { "CANCELLED" }
                     messenger.send(Message.obtain(null, PluginIsolatedService.INVOKE).apply {
                         replyTo = reply
                         data = Bundle().apply {
@@ -383,10 +745,23 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
                             putString("method", method)
                             putString("args", args.toString())
                             putString("invocation", invocationId)
+                            putBoolean("qishuiLyrics", carLyrics)
+                            putBoolean("qishuiSearch", carSearch)
+                            putBoolean("kugouPlaylist", kugouPrivate != null)
+                            putBoolean("qqOwnedMembers", qqDetail && qqScope != null)
+                            putBoolean("localBackgroundScan", PluginCapability.LocalMedia in plugin.manifest.capabilities &&
+                                com.lladlam.melox.core.provider.local.LegacyLocalPlugin.supportsBackgroundScan(plugin.manifest.sourceId, plugin.archiveSha256))
+                            val carAccount = if (lease == null && (carLibraryPin != null || method in setOf("resolvePlayback", "resolveDownload") &&
+                                ReviewedQishuiMedia.authorized(plugin.manifest, plugin.archiveSha256) &&
+                                ReviewedQishuiMedia.activeSession(app, invocationAccounts?.selected()) != null)) {
+                                JSONObject().put("id", "qishui-car").put("displayName", "汽水车机").toString()
+                            } else null
+                            val youtubeAccount = if (youtubePrivateDetail) JSONObject().put("id", "youtube-channel")
+                                .put("displayName", "YouTube Music").toString() else null
                             putString("account", lease?.account?.let {
                                 JSONObject().put("id", it.id).put("displayName", it.displayName)
                                     .apply { it.accountId?.let { ext -> put("accountId", ext) } }.toString()
-                            } ?: "null")
+                            } ?: carAccount ?: youtubeAccount ?: "null")
                         }
                     })
                 } catch (error: Exception) { failure.set(error); done.countDown() }
@@ -413,15 +788,35 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
         }
         interruptCall.set(cancel)
         try {
-            check(!closed.get()) { "CANCELLED" }
+            check(operationCurrent()) { "CANCELLED" }
             bound = app.bindService(Intent(app, PluginIsolatedService::class.java), connection, Context.BIND_AUTO_CREATE)
             check(bound) { "cannot bind isolated plugin worker" }
             check(done.await(12, TimeUnit.SECONDS)) { "plugin call timed out" }
-            check(!closed.get()) { "plugin runtime is closed" }
-            check(pendingAccountRefresh.get() || accounts?.sessionStamp() == selectedSession) { "plugin account changed" }
+            check(operationCurrent()) { "plugin runtime is closed" }
+            check(currentLease?.current?.invoke() != false) { "plugin linked account changed" }
+            check(pendingAccountRefresh.get() || invocationAccounts?.sessionStamp() == selectedSession) { "plugin account changed" }
             check(stillCurrent?.invoke() != false) { "CANCELLED" }
             failure.get()?.let { throw it }
-            return (result.get() ?: error("plugin returned no result")).also { PluginJson.check(it) }
+            val payload = (result.get() ?: error("plugin returned no result")).also { PluginJson.check(it) }
+            if (carLyrics) check(qishuiLyrics.approved()) { "CANCELLED" }
+            if (carSearchRevision != null) {
+                check(carSearchCurrent()) { "CANCELLED" }
+                qishuiSearch.finish(args, carSearch, selectedSession, carSearchRevision)
+            }
+            if (kugouPrivate != null) check(kugouPrivateDispatched.get() && kugouLibraryScope() == kugouScope) { "CANCELLED" }
+            if (qqWrite) {
+                check(qqPlaylistScope(method) == qqScope) { "CANCELLED" }
+                return checkNotNull(qqWriteResult.get()) { "PERMISSION_DENIED" }.also { PluginJson.check(it) }
+            }
+            if (qqDetail) {
+                if (qqScope != null) check(qqPlaylistScope(method) == qqScope) { "CANCELLED" }
+                return ReviewedQQPlaylistWrite.verifyDetail(payload, qqMemberProof.get(), args).also { PluginJson.check(it) }
+            }
+            if (!nativeLibrary) return payload
+            check(libraryCurrent() && (!youtubeLibrary ||
+                com.lladlam.melox.core.provider.youtubemusic.LegacyYouTubeLibrary.binding.approved(plugin.archiveSha256))) { "CANCELLED" }
+            // Account rows and editability are facts from the native response, not worker assertions.
+            return requireNotNull(nativeLibraryResult.get()) { "PERMISSION_DENIED" }.also { PluginJson.check(it) }
         } finally {
             interruptCall.compareAndSet(cancel, null)
             accepting.set(false)
@@ -435,6 +830,7 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        if (localMediaDelegate.isInitialized()) localMedia.close()
         clearJar()
         interruptCall.getAndSet(null)?.invoke()
         active.getAndSet(null)?.let { runCatching { it.close() } }

@@ -16,7 +16,7 @@ data class PluginUiEntry(val id: String, val title: String, val slot: PluginUiSl
 internal object PluginUiContract {
     val templates = setOf("settings", "connection", "collection", "detail", "search", "status")
     private val idPattern = Regex("[a-zA-Z0-9_-]{1,64}")
-    private val kinds = setOf("toggle", "singleChoice", "multiChoice", "slider", "number", "text", "secret", "url", "button", "link", "status", "qr")
+    private val kinds = setOf("toggle", "singleChoice", "multiChoice", "slider", "number", "text", "secret", "url", "button", "link", "status", "qr", "nativeSignIn")
 
     fun entries(values: JSONArray): List<PluginUiEntry> {
         require(values.length() in 1..32)
@@ -52,6 +52,7 @@ internal object PluginUiContract {
                 "toggle" -> require(row.opt("value") is Boolean)
                 "text", "url", "status" -> text(row, "value", 2048, blank = true)
                 "secret" -> require(!row.has("value"))
+                "nativeSignIn" -> require(text(row, "value", 32) in PluginNativeSignIn.Mode.entries.map { it.wire })
                 "qr" -> text(row, "value", 512)
                 "number" -> number(row, "value")
                 "slider" -> {

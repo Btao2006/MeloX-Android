@@ -1,6 +1,9 @@
 package com.lladlam.melox.core.provider.jellyfin
 
 import android.content.Context
+import com.lladlam.melox.core.lyrics.LyricsDocument
+import com.lladlam.melox.core.lyrics.withoutPlaceholderLyrics
+import com.lladlam.melox.core.music.provider.LyricsCapability
 import com.lladlam.melox.core.music.model.AudioQualityTier
 import com.lladlam.melox.core.music.model.audioQualityForBitrate
 import com.lladlam.melox.core.music.model.MusicAlbumRef
@@ -17,17 +20,21 @@ import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.model.PlaybackResolution
 import com.lladlam.melox.core.music.model.TrackAvailability
-import com.lladlam.melox.core.music.model.rank
 import com.lladlam.melox.core.music.provider.MusicCapability
 import com.lladlam.melox.core.music.provider.MusicProvider
 import com.lladlam.melox.core.music.provider.PlaybackCapability
 import com.lladlam.melox.core.music.provider.SearchCapability
 import com.lladlam.melox.core.music.provider.CatalogSearchCapability
-import com.lladlam.melox.core.music.provider.AlbumCapability
-import com.lladlam.melox.core.music.provider.ArtistCapability
-import com.lladlam.melox.core.music.provider.PlaylistCapability
+import com.lladlam.melox.core.music.provider.ScopedCatalogTrackCollectionCapability
+import com.lladlam.melox.core.music.provider.ScopedPlaylistCollectionCapability
+import com.lladlam.melox.core.music.provider.collectAlbumTracks
+import com.lladlam.melox.core.music.provider.collectArtistTracks
+import com.lladlam.melox.core.music.provider.collectPlaylistPages
+import com.lladlam.melox.core.plugin.PluginMusicProvider
 import com.lladlam.melox.core.music.provider.UserLibraryCapability
 import com.lladlam.melox.core.music.provider.FavoriteStateCapability
+import com.lladlam.melox.core.music.provider.FavoriteToggleCapability
+import com.lladlam.melox.core.music.provider.FavoriteTracksCapability
 import com.lladlam.melox.core.music.provider.PlaylistWriteCapability
 import com.lladlam.melox.core.music.provider.PlaylistSyncCapability
 import com.lladlam.melox.core.music.provider.PlaylistRemoveMemberCapability
@@ -41,8 +48,8 @@ class JellyfinProvider(
     private val sessionProvider: () -> JellyfinSession,
     httpClient: OkHttpClient,
     private val context: Context? = null,
-) : MusicProvider, SearchCapability, PlaybackCapability, CatalogSearchCapability,
-    AlbumCapability, ArtistCapability, PlaylistCapability, UserLibraryCapability, FavoriteStateCapability,
+) : com.lladlam.melox.core.music.provider.PlaylistTransferDestination, MusicProvider, SearchCapability, PlaybackCapability, LyricsCapability, CatalogSearchCapability,
+    ScopedCatalogTrackCollectionCapability, ScopedPlaylistCollectionCapability, UserLibraryCapability, FavoriteStateCapability, FavoriteToggleCapability, FavoriteTracksCapability,
     PlaylistWriteCapability, PlaylistSyncCapability, PlaylistRemoveMemberCapability, PlaylistReorderCapability {
     private val api = JellyfinApiClient(httpClient)
 
@@ -51,6 +58,7 @@ class JellyfinProvider(
     override val capabilities = setOf(
         MusicCapability.Search,
         MusicCapability.Playback,
+        MusicCapability.Lyrics,
         MusicCapability.Library,
         MusicCapability.Albums,
         MusicCapability.Artists,
@@ -59,8 +67,8 @@ class JellyfinProvider(
     )
 
     override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> =
-        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Search) { plugin ->
-            val result = plugin.searchSongs(query, page.coerceAtLeast(1), pageSize.coerceIn(1, 100))
+        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Search) { plugin, current ->
+            val result = plugin.searchSongs(query, page.coerceAtLeast(1), pageSize.coerceIn(1, 100), current)
             result.copy(items = result.items.map(LegacyJellyfinSearch::legacyTrack))
         } ?: withContext(Dispatchers.IO) {
             val session = requireSession()
@@ -87,32 +95,31 @@ class JellyfinProvider(
     override suspend fun resolvePlayback(track: MusicTrack, quality: AudioQualityTier): PlaybackResolution =
         withContext(Dispatchers.IO) {
             require(track.id.source == source) { "只能播放 Jellyfin 曲目" }
+            val app = context
+            val snapshot = app?.let(JellyfinSessionStore::snapshot)
             val session = requireSession()
-            // Ask the server to transcode down when the user selected a lower tier.
-            // Lossless and above are left uncapped because the Jellyfin library may
-            // contain hi-res masters that would otherwise be needlessly transcoded.
-            val bitrateCap = when (quality) {
-                AudioQualityTier.Standard -> 128_000
-                AudioQualityTier.High -> 320_000
-                else -> null
+            val current = if (app != null) {
+                { JellyfinSessionStore.snapshot(app) == snapshot }
+            } else {
+                { sessionProvider() == session }
             }
-            val url = buildString {
-                append("${session.baseUrl}/Audio/${track.id.value}/universal")
-                if (bitrateCap != null) append("?MaxStreamingBitrate=$bitrateCap")
-            }
-            val actual = listOfNotNull(track.bestQuality, quality).minBy { it.rank() }
-            PlaybackResolution.Playable(
-                url = url,
-                requestHeaders = mapOf("X-Emby-Token" to session.accessToken),
-                requestedQuality = quality,
-                actualQuality = actual,
-                format = "audio",
-            )
+            resolveJellyfinNativePlayback(track, quality, session, current)
         }
 
+    override suspend fun lyrics(track: MusicTrack): LyricsDocument {
+        val route = LegacyJellyfinSearch.lyrics
+        if (track.id.sourceId.builtIn != source || !route.accepts(track.id.value)) return LyricsDocument(emptyList())
+        return withContext(Dispatchers.IO) {
+            LegacyJellyfinSearch.readScoped(context, route, sessionProvider, MusicCapability.Lyrics) { plugin, stillCurrent ->
+                val mapped = track.copy(id = LegacyJellyfinSearch.pluginId(track.id))
+                plugin.lyrics(mapped, stillCurrent).withoutPlaceholderLyrics().takeIf { it.lines.isNotEmpty() }
+            } ?: LyricsDocument(emptyList())
+        }
+    }
+
     override suspend fun searchAlbums(query: String, page: Int, pageSize: Int): MusicPage<MusicAlbumSummary> =
-        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Albums) { plugin ->
-            val result = plugin.searchAlbums(query, page.coerceAtLeast(1), pageSize.coerceIn(1, 100))
+        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Albums) { plugin, current ->
+            val result = plugin.searchAlbums(query, page.coerceAtLeast(1), pageSize.coerceIn(1, 100), current)
             result.copy(items = result.items.map { row ->
                 row.copy(
                     id = LegacyJellyfinSearch.legacyId(row.id),
@@ -122,16 +129,16 @@ class JellyfinProvider(
         } ?: withContext(Dispatchers.IO) { itemPage("MusicAlbum", query, page, pageSize) { toAlbum(it) } }
 
     override suspend fun searchArtists(query: String, page: Int, pageSize: Int): MusicPage<MusicArtistSummary> =
-        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Artists) { plugin ->
-            val result = plugin.searchArtists(query, page.coerceAtLeast(1), pageSize.coerceIn(1, 100))
+        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Artists) { plugin, current ->
+            val result = plugin.searchArtists(query, page.coerceAtLeast(1), pageSize.coerceIn(1, 100), current)
             result.copy(items = result.items.map { row ->
                 row.copy(id = LegacyJellyfinSearch.legacyId(row.id))
             })
         } ?: withContext(Dispatchers.IO) { itemPage("MusicArtist", query, page, pageSize) { toArtist(it) } }
 
     override suspend fun searchPlaylists(query: String, page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
-        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Playlists) { plugin ->
-            val result = plugin.searchPlaylists(query, page.coerceAtLeast(1), pageSize.coerceIn(1, 100))
+        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Playlists) { plugin, current ->
+            val result = plugin.searchPlaylists(query, page.coerceAtLeast(1), pageSize.coerceIn(1, 100), current)
             result.copy(items = result.items.map { row ->
                 row.copy(id = LegacyJellyfinSearch.legacyId(row.id), isEditable = null)
             })
@@ -142,125 +149,233 @@ class JellyfinProvider(
     }
 
     override suspend fun userPlaylists(page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
-        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Library) { plugin ->
-            val result = plugin.userPlaylists(page.coerceAtLeast(1), pageSize.coerceIn(1, 100))
+        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Library) { plugin, current ->
+            val result = plugin.userPlaylists(page.coerceAtLeast(1), pageSize.coerceIn(1, 100), current)
             result.copy(items = result.items.map { row ->
                 row.copy(id = LegacyJellyfinSearch.legacyId(row.id))
             })
         } ?: withContext(Dispatchers.IO) { itemPage("Playlist", "", page, pageSize) { toPlaylist(it) } }
 
     override suspend fun playlistDetail(playlist: MusicPlaylistSummary, page: Int, pageSize: Int): MusicPlaylistDetail =
-        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Playlists) { plugin ->
-            val target = playlist.copy(id = LegacyJellyfinSearch.pluginId(playlist.id))
-            val (pages, size) = LegacyJellyfinSearch.detailWindow(page.coerceAtLeast(1), pageSize)
-            val tracks = mutableListOf<MusicTrack>()
-            val members = mutableListOf<String>()
-            var total: Long? = null
-            var summary = playlist
-            var hasMore = false
-            for (index in pages) {
-                val detail = plugin.playlistDetail(target, index, size)
-                require(total == null || detail.total == total)
-                total = detail.total
-                summary = playlist.copy(
-                    artworkUrl = detail.summary.artworkUrl ?: playlist.artworkUrl,
-                    isEditable = detail.summary.isEditable ?: playlist.isEditable,
-                )
-                tracks += detail.tracks.map(LegacyJellyfinSearch::legacyTrack)
-                members += detail.memberIds.orEmpty()
-                hasMore = detail.hasMore == true
-                if (!hasMore) break
-                require(detail.tracks.size == size)
-            }
-            MusicPlaylistDetail(summary, tracks, total, hasMore,
-                members.takeIf { it.size == tracks.size && it.toSet().size == it.size })
-        } ?: withContext(Dispatchers.IO) {
-            val session = requireSession()
-            val json = api.get(session, "/Playlists/${playlist.id.value}/Items", mapOf(
-                "UserId" to session.userId,
-                "StartIndex" to ((page - 1).coerceAtLeast(0) * pageSize).toString(),
-                "Limit" to pageSize.toString(),
-            ))
-            val items = json.optJSONArray("Items")?.let { array ->
-                (0 until array.length()).mapNotNull(array::optJSONObject)
-            }.orEmpty()
-            val tracks = items.map(::toTrack)
-            val members = items.map { it.optString("PlaylistItemId") }
-            val total = json.optLong("TotalRecordCount", -1L).takeIf { it >= 0L }
-            val hasMore = total?.let { page.coerceAtLeast(1).toLong() * pageSize < it }
-                ?: (items.size >= pageSize)
-            MusicPlaylistDetail(
-                playlist, tracks, total, hasMore,
-                memberIds = members.takeIf {
-                    it.all(LegacyJellyfinSearch.playlistWrites::accepts) && it.toSet().size == it.size
-                },
-            )
+        withPlaylistPages(playlist, pageSize) { load -> load(page.coerceAtLeast(1)) }
+
+    override suspend fun playlistCollection(playlist: MusicPlaylistSummary, pageSize: Int): MusicPlaylistDetail =
+        withPlaylistPages(playlist, pageSize.coerceIn(1, 200)) { load ->
+            // A fresh validator per attempt lets an obsolete plugin pass be discarded wholesale.
+            val validator = JellyfinPlaylistConsistency()
+            collectPlaylistPages(playlist) { page -> load(page).also(validator::checkPage) }
         }
 
+    private suspend fun <T : Any> withPlaylistPages(
+        playlist: MusicPlaylistSummary, pageSize: Int, collect: suspend (suspend (Int) -> MusicPlaylistDetail) -> T,
+    ): T {
+        require(playlist.id.sourceId.builtIn == source && pageSize in 1..200)
+        return withJellyfinPages(MusicCapability.Playlists, collect,
+            pluginPage = { plugin, current, page -> pluginPlaylistPage(plugin, current, playlist, page, pageSize) },
+            nativePage = { session, page -> nativePlaylistPage(session, playlist, page, pageSize) },
+        )
+    }
+
+    private suspend fun pluginPlaylistPage(
+        plugin: PluginMusicProvider, current: () -> Boolean, playlist: MusicPlaylistSummary, page: Int, pageSize: Int,
+    ): MusicPlaylistDetail {
+        val target = playlist.copy(id = LegacyJellyfinSearch.pluginId(playlist.id))
+        val window = LegacyJellyfinSearch.detailWindow(page.coerceAtLeast(1), pageSize)
+        val rows = mutableListOf<Pair<MusicTrack, String?>>()
+        var total: Long? = null
+        var summary = playlist
+        var hasMore = false
+        for (index in window.pages) {
+            val detail = plugin.playlistDetail(target, index, window.width, current)
+            require(detail.total == null || total == null || detail.total == total) { "Jellyfin 歌单已变化，请刷新" }
+            total = detail.total ?: total
+            if (index == window.pages.first) summary = detail.summary.copy(id = playlist.id,
+                artworkUrl = detail.summary.artworkUrl ?: playlist.artworkUrl)
+            else require(summary.isEditable == detail.summary.isEditable) { "Jellyfin 歌单权限已变化，请刷新" }
+            rows += detail.tracks.mapIndexed { offset, track ->
+                LegacyJellyfinSearch.legacyTrack(track) to detail.memberIds?.get(offset)
+            }
+            hasMore = detail.hasMore == true
+            if (!hasMore) break
+            require(detail.tracks.size == window.width) { "Jellyfin 歌单分页不完整" }
+        }
+        val selected = rows.drop(window.skip).take(window.take)
+        val members = selected.mapNotNull { it.second }
+        return MusicPlaylistDetail(summary, selected.map { it.first }, total, hasMore || rows.size > window.skip + window.take,
+            members.takeIf { it.size == selected.size && it.all(LegacyJellyfinSearch.playlistWrites::accepts) && it.toSet().size == it.size }, preservesRepeatedTracks = true)
+    }
+
+    private fun nativePlaylistPage(
+        session: JellyfinSession, playlist: MusicPlaylistSummary, page: Int, pageSize: Int,
+    ): MusicPlaylistDetail {
+        val json = api.get(session, "/Playlists/${playlist.id.value}/Items", mapOf(
+            "UserId" to session.userId,
+            "StartIndex" to ((page.coerceAtLeast(1) - 1L) * pageSize).toString(),
+            "Limit" to pageSize.toString(),
+        ))
+        val items = json.optJSONArray("Items")?.let { array ->
+            (0 until array.length()).mapNotNull(array::optJSONObject)
+        }.orEmpty()
+        val tracks = items.map { toTrack(it, session) }
+        val members = items.map { it.optString("PlaylistItemId") }
+        val total = json.optLong("TotalRecordCount", -1L).takeIf { it >= 0L }
+        val hasMore = total?.let { page.coerceAtLeast(1).toLong() * pageSize < it }
+            ?: (items.size >= pageSize)
+        return MusicPlaylistDetail(
+            playlist, tracks, total, hasMore,
+            memberIds = members.takeIf {
+                it.all(LegacyJellyfinSearch.playlistWrites::accepts) && it.toSet().size == it.size
+            },
+            preservesRepeatedTracks = true,
+        )
+    }
+
     override suspend fun albumDetail(album: MusicAlbumSummary, page: Int, pageSize: Int): MusicAlbumDetail =
-        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Albums) { plugin ->
+        withAlbumPages(album, pageSize.coerceIn(1, 100)) { load -> load(page.coerceAtLeast(1)) }
+
+    override suspend fun albumCollection(album: MusicAlbumSummary, pageSize: Int): MusicAlbumDetail {
+        val size = pageSize.coerceIn(1, 100)
+        return withAlbumPages(album, size) { load -> collectAlbumTracks(size, load) }
+    }
+
+    private suspend fun <R : Any> withAlbumPages(
+        album: MusicAlbumSummary, size: Int, collect: suspend (suspend (Int) -> MusicAlbumDetail) -> R,
+    ): R = withJellyfinPages(MusicCapability.Albums, collect,
+        pluginPage = { plugin, current, page ->
             val target = album.copy(id = LegacyJellyfinSearch.pluginId(album.id))
-            val detail = plugin.albumDetail(target, page.coerceAtLeast(1), pageSize.coerceIn(1, 100))
+            val detail = plugin.albumDetail(target, page, size, current)
             detail.copy(
                 summary = album.copy(artworkUrl = detail.summary.artworkUrl ?: album.artworkUrl),
                 tracks = detail.tracks.map(LegacyJellyfinSearch::legacyTrack),
             )
-        } ?: withContext(Dispatchers.IO) {
-            val result = queryTracks(mapOf("ParentId" to album.id.value), page, pageSize)
+        },
+        nativePage = { session, page ->
+            val result = queryTracks(session, mapOf("ParentId" to album.id.value), page, size)
             MusicAlbumDetail(album, result.items, result.total)
-        }
+        },
+    )
 
     override suspend fun artistDetail(artist: MusicArtistSummary, page: Int, pageSize: Int): MusicArtistDetail =
-        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.Artists) { plugin ->
+        withArtistPages(artist, pageSize.coerceIn(1, 100)) { load -> load(page.coerceAtLeast(1)) }
+
+    override suspend fun artistCollection(artist: MusicArtistSummary, pageSize: Int): MusicArtistDetail {
+        val size = pageSize.coerceIn(1, 100)
+        return withArtistPages(artist, size) { load -> collectArtistTracks(size, load) }
+    }
+
+    private suspend fun <R : Any> withArtistPages(
+        artist: MusicArtistSummary, size: Int, collect: suspend (suspend (Int) -> MusicArtistDetail) -> R,
+    ): R = withJellyfinPages(MusicCapability.Artists, collect,
+        pluginPage = { plugin, current, page ->
             val target = artist.copy(id = LegacyJellyfinSearch.pluginId(artist.id))
-            val detail = plugin.artistDetail(target, page.coerceAtLeast(1), pageSize.coerceIn(1, 100))
+            val detail = plugin.artistDetail(target, page, size, current)
             detail.copy(
                 summary = artist.copy(artworkUrl = detail.summary.artworkUrl ?: artist.artworkUrl),
                 tracks = detail.tracks.map(LegacyJellyfinSearch::legacyTrack),
             )
-        } ?: withContext(Dispatchers.IO) {
-            val result = queryTracks(mapOf("ArtistIds" to artist.id.value), page, pageSize)
+        },
+        nativePage = { session, page ->
+            val result = queryTracks(session, mapOf("ArtistIds" to artist.id.value), page, size)
             MusicArtistDetail(artist, result.items, result.total)
-        }
+        },
+    )
 
-    override suspend fun isFavorite(track: MusicTrack): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun <P, R : Any> withJellyfinPages(
+        capability: MusicCapability,
+        collect: suspend (suspend (Int) -> P) -> R,
+        pluginPage: suspend (PluginMusicProvider, () -> Boolean, Int) -> P,
+        nativePage: (JellyfinSession, Int) -> P,
+    ): R = withContext(Dispatchers.IO) {
+        val lease = pinnedSession()
+        readJellyfinScopedPages(
+            sessionCurrent = lease.current,
+            collect = collect,
+            reviewed = { read ->
+                LegacyJellyfinSearch.readScoped(context, LegacyJellyfinSearch.binding, { lease.session }, capability,
+                    sessionCurrent = { lease.current() }) { plugin, current ->
+                    read { page -> pluginPage(plugin, current, page) }
+                }
+            },
+            native = { page -> nativePage(lease.session, page) },
+        )
+    }
+
+    override suspend fun isFavorite(track: MusicTrack): Boolean =
+        withContext(Dispatchers.IO) { readFavorite(track, pinnedSession()) }
+
+    override suspend fun toggleFavorite(track: MusicTrack): Boolean = withContext(Dispatchers.IO) {
+        val lease = pinnedSession()
+        toggleJellyfinFavorite(lease.current, read = { readFavorite(track, lease) }) { favorite ->
+            writeFavorite(track, favorite, lease)
+        }
+    }
+
+    private data class PinnedSession(val session: JellyfinSession, val current: () -> Boolean)
+
+    private fun pinnedSession(): PinnedSession {
+        val app = context
+        val snapshot = app?.let(JellyfinSessionStore::snapshot)
+        val session = requireSession()
+        return PinnedSession(session) {
+            if (app == null) sessionProvider() == session else JellyfinSessionStore.snapshot(app) == snapshot
+        }
+    }
+
+    private suspend fun readFavorite(track: MusicTrack, lease: PinnedSession): Boolean {
         val route = LegacyJellyfinSearch.favorites
         require(track.id.source == source && route.accepts(track.id.value)) { "无效的 Jellyfin 曲目 ID" }
-        val session = requireSession()
+        check(lease.current()) { "Jellyfin 会话已切换" }
+        val session = lease.session
         val pluginTrack = track.copy(id = LegacyJellyfinSearch.pluginId(track.id))
         LegacyJellyfinSearch.readScoped(context, route, { session }, MusicCapability.Favorites,
-            sessionCurrent = { sessionProvider() == it },
+            sessionCurrent = { lease.current() },
         ) { plugin, stillCurrent ->
             if (LegacyJellyfinSearch.hasExplicitFavoriteState(plugin.archiveDigest)) {
                 plugin.isFavorite(pluginTrack, stillCurrent)
             } else null
-        }?.let { return@withContext it }
-        check(sessionProvider() == session) { "Jellyfin 会话已切换" }
+        }?.let { return it }
+        check(lease.current()) { "Jellyfin 会话已切换" }
         val result = api.get(session, "/Users/${session.userId}/Items/${track.id.value}")
-        check(sessionProvider() == session) { "Jellyfin 会话已切换" }
-        result.optJSONObject("UserData")?.opt("IsFavorite") as? Boolean
+        check(lease.current()) { "Jellyfin 会话已切换" }
+        return result.optJSONObject("UserData")?.opt("IsFavorite") as? Boolean
             ?: error("Jellyfin 未返回收藏状态")
     }
 
-    override suspend fun setFavorite(track: MusicTrack, favorite: Boolean) {
-        withContext(Dispatchers.IO) {
-            require(track.id.source == source) { "只能收藏 Jellyfin 曲目" }
-            val session = requireSession()
-            val pluginTrack = track.takeIf { LegacyJellyfinSearch.favorites.accepts(it.id.value) }
-                ?.let { it.copy(id = LegacyJellyfinSearch.pluginId(it.id)) }
-            if (pluginTrack != null && LegacyJellyfinSearch.write(
-                    context, LegacyJellyfinSearch.favorites, session, sessionProvider, MusicCapability.Favorites,
-                ) { plugin, stillCurrent -> plugin.setFavorite(pluginTrack, favorite, stillCurrent) }
-            ) return@withContext
-            check(sessionProvider() == session) { "Jellyfin 会话已切换" }
-            if (favorite) api.post(session, "/Users/${session.userId}/FavoriteItems/${track.id.value}")
-            else api.delete(session, "/Users/${session.userId}/FavoriteItems/${track.id.value}")
-        }
+    /** The legacy Jellyfin library stores likes as item user data, not as a named playlist. */
+    override suspend fun favoriteTracks(): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val app = context
+        val snapshot = app?.let(JellyfinSessionStore::snapshot)
+        val session = requireSession()
+        readJellyfinFavoritePages(
+            current = { if (app != null) JellyfinSessionStore.snapshot(app) == snapshot else sessionProvider() == session },
+            fetch = { parameters -> api.get(session, "/Users/${session.userId}/Items", parameters) },
+            // Do not persist private cover URLs containing inline credentials in the local playlist.
+            toTrack = { toTrack(it, session).copy(artworkUrl = null) },
+        )
+    }
+
+    override suspend fun setFavorite(track: MusicTrack, favorite: Boolean) =
+        withContext(Dispatchers.IO) { writeFavorite(track, favorite, pinnedSession()) }
+
+    private suspend fun writeFavorite(track: MusicTrack, favorite: Boolean, lease: PinnedSession) {
+        val route = LegacyJellyfinSearch.favorites
+        require(track.id.source == source && route.accepts(track.id.value)) { "无效的 Jellyfin 曲目 ID" }
+        check(lease.current()) { "Jellyfin 会话已切换" }
+        val session = lease.session
+        val pluginTrack = track.copy(id = LegacyJellyfinSearch.pluginId(track.id))
+        if (LegacyJellyfinSearch.write(
+                context, route, session, sessionProvider, MusicCapability.Favorites, sessionCurrent = { lease.current() },
+            ) { plugin, stillCurrent -> plugin.setFavorite(pluginTrack, favorite, stillCurrent) }
+        ) return
+        check(lease.current()) { "Jellyfin 会话已切换" }
+        if (favorite) api.post(session, "/Users/${session.userId}/FavoriteItems/${track.id.value}")
+        else api.delete(session, "/Users/${session.userId}/FavoriteItems/${track.id.value}")
+        check(lease.current()) { "Jellyfin 会话已切换，请刷新确认收藏结果" }
     }
 
     override suspend fun writablePlaylists(page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
-        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.PlaylistWrite) { plugin ->
-            val result = plugin.userPlaylists(page.coerceAtLeast(1), pageSize.coerceIn(1, 100))
+        LegacyJellyfinSearch.read(context, sessionProvider, MusicCapability.PlaylistWrite) { plugin, current ->
+            val result = plugin.userPlaylists(page.coerceAtLeast(1), pageSize.coerceIn(1, 100), current)
             // The wire adapter marks writable-list results editable. Filter the server's original flag instead.
             result.copy(items = result.items.filter { it.isEditable == true }.map { row ->
                 row.copy(id = LegacyJellyfinSearch.legacyId(row.id))
@@ -290,6 +405,23 @@ class JellyfinProvider(
         }
     }
 
+    override fun bindDestination(stillSelected: () -> Boolean): com.lladlam.melox.core.music.provider.TransferWriter? {
+        val app = context ?: return null
+        val route = LegacyJellyfinSearch.playlistWrites
+        route.initialize(app)
+        if (route.enabled.value) return null
+        val before = pinnedSession()
+        val active = { stillSelected() && !route.enabled.value && before.current() && sessionProvider() == before.session }
+        return com.lladlam.melox.core.music.provider.guardedTransferWriter(active, { title ->
+            toPlaylist(api.post(before.session, "/Playlists?Name=${java.net.URLEncoder.encode(title, "UTF-8")}"))
+        }, { track, destination ->
+            require(track.id.sourceId.builtIn == source && destination.id.sourceId.builtIn == source)
+            require(route.accepts(track.id.value) && route.accepts(destination.id.value))
+            api.post(before.session, "/Playlists/${destination.id.value}/Items?Ids=${track.id.value}")
+            Unit
+        })
+    }
+
     override suspend fun createPlaylist(name: String): MusicPlaylistSummary = withContext(Dispatchers.IO) {
         val session = requireSession()
         var created: MusicPlaylistSummary? = null
@@ -303,6 +435,28 @@ class JellyfinProvider(
         check(sessionProvider() == session) { "Jellyfin 会话已切换" }
         val json = api.post(session, "/Playlists?Name=${java.net.URLEncoder.encode(name, "UTF-8")}")
         toPlaylist(json)
+    }
+
+    private val deleteRoute get() = com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.jellyfinDelete
+    override val canDeletePlaylists: Boolean
+        get() {
+            val app = context ?: return false
+            deleteRoute.initialize(app)
+            if (!deleteRoute.enabled.value) return false
+            val plugin = com.lladlam.melox.core.music.provider.MeloXMusicProviders.pluginsOnly[deleteRoute.source]
+                as? com.lladlam.melox.core.plugin.PluginMusicProvider ?: return false
+            return deleteRoute.approved(plugin.archiveDigest) && plugin.supports(MusicCapability.PlaylistDelete)
+        }
+
+    override suspend fun deletePlaylist(playlist: MusicPlaylistSummary) {
+        withContext(Dispatchers.IO) {
+            require(playlist.id.sourceId.builtIn == source && playlist.isEditable == true && deleteRoute.accepts(playlist.id.value))
+            val target = playlist.copy(id = LegacyJellyfinSearch.pluginId(playlist.id))
+            check(LegacyJellyfinSearch.write(context, deleteRoute, requireSession(), sessionProvider,
+                MusicCapability.PlaylistDelete) { plugin, guard -> plugin.deletePlaylist(target, guard) }) {
+                "请确认 Jellyfin 插件、服务器与账号后刷新歌单"
+            }
+        }
     }
 
     override suspend fun renamePlaylist(playlist: MusicPlaylistSummary, name: String) {
@@ -411,8 +565,7 @@ class JellyfinProvider(
 
     private data class TrackQueryResult(val items: List<MusicTrack>, val total: Long?)
 
-    private fun queryTracks(filters: Map<String, String>, page: Int, pageSize: Int): TrackQueryResult {
-        val session = requireSession()
+    private fun queryTracks(session: JellyfinSession, filters: Map<String, String>, page: Int, pageSize: Int): TrackQueryResult {
         val size = pageSize.coerceIn(1, 100)
         val json = api.get(session, "/Users/${session.userId}/Items", filters + mapOf(
             "IncludeItemTypes" to "Audio", "Recursive" to "true",
@@ -420,18 +573,17 @@ class JellyfinProvider(
         ))
         val array = json.optJSONArray("Items")
         val items = if (array == null) emptyList() else buildList {
-            for (index in 0 until array.length()) array.optJSONObject(index)?.let { add(toTrack(it)) }
+            for (index in 0 until array.length()) array.optJSONObject(index)?.let { add(toTrack(it, session)) }
         }
         return TrackQueryResult(items, json.optLong("TotalRecordCount", -1L).takeIf { it >= 0L })
     }
 
-    private fun toTrack(item: JSONObject): MusicTrack {
+    private fun toTrack(item: JSONObject, session: JellyfinSession = sessionProvider()): MusicTrack {
         val itemId = item.optString("Id")
         val artistItems = item.optJSONArray("ArtistItems")
         val artist = item.optString("AlbumArtist").ifBlank { artistItems?.optJSONObject(0)?.optString("Name").orEmpty() }
         val artistName = artist.ifBlank { "未知歌手" }
         val album = item.optString("Album").takeIf(String::isNotBlank)
-        val session = sessionProvider()
         val artwork = if (session.isLoggedIn) "${session.baseUrl}/Items/$itemId/Images/Primary?api_key=${session.accessToken}" else null
         return MusicTrack(
             id = MusicResourceId(MusicSource.Jellyfin, itemId),

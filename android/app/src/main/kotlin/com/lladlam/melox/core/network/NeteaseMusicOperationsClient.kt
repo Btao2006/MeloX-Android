@@ -1,8 +1,8 @@
 package com.lladlam.melox.core.network
 
-import android.util.Log
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.library.NeteasePlaylistSummary
+import com.lladlam.melox.core.provider.netease.LegacyNeteaseMessageRead
 import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -18,6 +18,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import android.util.Log
 
 data class MeloXMusicComment(
     val id: Long, val user: String, val avatarUrl: String?, val content: String,
@@ -46,6 +47,7 @@ data class MeloXMessageContact(
     val latestMessage: String? = null,
     val latestMessageTimeMs: Long = 0L,
     val unreadCount: Int = 0,
+    val accountOwnerId: Long? = null,
 )
 data class MeloXPrivateMessage(
     val id: Long,
@@ -74,6 +76,20 @@ private data class MeloXPrivateMessagePayload(
 
 internal data class NeteasePlaylistCreateSpec(val name: String, val privacy: Int)
 
+/**
+ * 「收藏单曲」的移动端 eapi 载荷（与官方客户端同契约）。
+ *
+ * 由上游 rework 拉取出来独立成函数（`NeteaseFavoriteRetryTest` 锁定字段契约）：
+ * `trackId`（字符串）/ `like`（"true"/"false" 字符串）/ `time`（固定 "3"）/
+ * `checkToken`（固定空串）。⚠ 移植树 `setSongLiked` 走同一接口但额外带
+ * `userid`（+resolveUserId 缓存，缺 uid 时服务端写库不稳定）——两者兼容并存。
+ */
+internal fun neteaseSongLikePayload(songId: Long, liked: Boolean): JSONObject = JSONObject()
+    .put("trackId", songId.toString())
+    .put("like", if (liked) "true" else "false")
+    .put("time", "3")
+    .put("checkToken", "")
+
 internal class NeteaseRequestException(val code: Int, message: String) : IOException(message)
 
 internal suspend fun <T> retryNeteaseFavorite(
@@ -99,17 +115,6 @@ internal suspend fun <T> retryNeteaseFavorite(
     }
     return operation()
 }
-
-/**
- * Payload for the EAPI `song/like` endpoint. `trackId`/`like` are strings and
- * `time=3` is required by the current mobile endpoint; sending a numeric id or
- * a JSON boolean can return code=200 without persisting the favorite.
- */
-internal fun neteaseSongLikePayload(songId: Long, liked: Boolean): JSONObject = JSONObject()
-    .put("trackId", songId.toString())
-    .put("like", if (liked) "true" else "false")
-    .put("time", "3")
-    .put("checkToken", "")
 
 internal fun neteasePlaylistCreateSpec(name: String, privatePlaylist: Boolean): NeteasePlaylistCreateSpec {
     val normalizedName = name.trim()
@@ -157,9 +162,14 @@ internal fun neteaseMutationCode(response: JSONObject): Int {
 class NeteaseMusicOperationsClient(
     private val cookieProvider: () -> String,
     private val httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+    private val context: android.content.Context? = null,
 ) {
-    private val syntheticDeviceId = randomHex(26).uppercase()
+    private val migration = com.lladlam.melox.core.provider.netease.LegacyNeteaseCommunity(context, cookieProvider)
+    // 设备身份由进程级单例提供（2026-11-30）：修复前每个实例各自随机、每次启动换新。
+    private val deviceId: String get() = NeteaseDeviceIdentity.deviceId
     private val authenticatedWeapi = NeteaseAuthenticatedWeapi(cookieProvider, httpClient)
+
+    private val writes by lazy { httpClient.singleDispatch() }
 
     /**
      * 收藏 / 取消收藏单曲（写进「我喜欢的音乐」）。
@@ -172,55 +182,57 @@ class NeteaseMusicOperationsClient(
      *     ② 列表数据来自 `/api/song/like/get`（读的是**歌单**），服务端根本没这条记录；
      *     ③ 任何一次刷新/N 分钟后的冷启动（`FRESH_WINDOW_MS = 30min`）就用服务端真值
      *        覆盖本地 ⇒ 歌"被移除"，且每次刷新都少一点、越来越多。
-     *   ⇒ 正路是 `/api/song/like`：eapi，参数 `trackId`（字符串）+ `like`
-     *     （字符串 true/false）+ `time=3`，与官方移动端「收藏单曲」同一个接口。
-     *     注意：`trackId` 传数字、`like` 传 JSON 布尔值时，服务端可能返回 200
-     *     却不真正落库（2026-11-10 用户报障「点红心后歌曲过一会消失」）。
+     *   ⇒ 正路是 `/api/song/like`：eapi，参数 `trackId` + `userid` + `like`（布尔），
+     *     与官方客户端「收藏单曲」完全同一个接口。
      */
-    suspend fun setSongLiked(songId: Long, liked: Boolean) = withContext(Dispatchers.IO) {
-        if (songId <= 0L) return@withContext
+    suspend fun setSongLiked(songId: Long, liked: Boolean, onDispatch: () -> Unit = {}): Long = withContext(Dispatchers.IO) {
+        require(songId > 0)
         ensureLoggedIn()
-        val response = retryNeteaseFavorite {
-            eapi(
-                "/api/song/like",
-                neteaseSongLikePayload(songId, liked),
-                true,
-            )
+        val before = cookieProvider()
+        val uid = resolveUserId(before)
+        check(cookieProvider() == before)
+        val plan = migration.mutation(JSONObject().put("action", "favorite").put("song", songId.toString()).put("value", liked),
+            "songLike", JSONObject().put("trackId", songId).put("like", liked))
+        eapi("/api/song/like", plan.payload.put("userid", uid), true, before) {
+            check(plan.current())
+            onDispatch()
         }
-        Log.i(
-            "NeteaseOps",
-            "song/like id=$songId liked=$liked playlistId=${response.optLong("playlistId", -1L)}",
-        )
-        Unit
+        check(plan.current()) { "账号已变更，请刷新收藏" }
+        uid
     }
 
-    suspend fun addSongToPlaylist(songId: Long, playlistId: Long) = withContext(Dispatchers.IO) {
-        val spec = neteasePlaylistMutationSpec(songId, playlistId, "add")
+    private suspend fun resolveUserId(cookie: String): Long {
+        val userId = NeteaseSearchClient(httpClient = httpClient, cookieProvider = cookieProvider).accountProfile(cookie).userId
+        check(userId > 0 && cookieProvider() == cookie) { "账号已变更，请重新登录" }
+        return userId
+    }
+
+    suspend fun addSongToPlaylist(songId: Long, playlistId: Long) = changeMember(songId, playlistId, true)
+    suspend fun removeSongFromPlaylist(songId: Long, playlistId: Long) = changeMember(songId, playlistId, false)
+
+    private suspend fun changeMember(songId: Long, playlistId: Long, add: Boolean) = withContext(Dispatchers.IO) {
+        val spec = neteasePlaylistMutationSpec(songId, playlistId, if (add) "add" else "del")
         ensureLoggedIn()
-        val response = eapi(
-            "/api/v1/playlist/manipulate/tracks",
-            JSONObject()
-                .put("op", spec.operation)
-                .put("pid", spec.playlistId)
-                .put("trackIds", neteasePlaylistTrackIdsPayload(listOf(spec.songId)))
-                .put("imme", "true"),
-            true,
-        ).requirePlaylistMutationAccepted()
-        Log.i("NeteaseOps", "playlist add pid=${spec.playlistId} id=${spec.songId} code=${neteaseMutationCode(response)}")
-        Unit
+        val before = cookieProvider()
+        val input = JSONObject().put("action", "member").put("playlist", playlistId.toString())
+            .put("song", songId.toString()).put("value", add)
+        val expected = JSONObject().put("op", spec.operation).put("pid", spec.playlistId)
+            .put("trackIds", neteasePlaylistTrackIdsPayload(listOf(spec.songId))).put("imme", "true")
+        val plan = migration.mutation(input, "playlistTracks", expected)
+        eapi("/api/v1/playlist/manipulate/tracks", plan.payload, true, before) { check(plan.current()) }
+            .requirePlaylistMutationAccepted()
+        check(plan.current()) { "账号已变更，请刷新歌单" }
     }
 
     suspend fun createPlaylist(name: String, privatePlaylist: Boolean): NeteasePlaylistSummary =
         withContext(Dispatchers.IO) {
             val spec = neteasePlaylistCreateSpec(name, privatePlaylist)
             ensureLoggedIn()
-            val response = eapi(
-                "/api/playlist/create",
-                JSONObject()
-                    .put("name", spec.name)
-                    .put("privacy", spec.privacy),
-                true,
-            )
+            val before = cookieProvider()
+            val plan = migration.mutation(JSONObject().put("action", "create").put("name", spec.name).put("value", privatePlaylist),
+                "playlistCreate", JSONObject().put("name", spec.name).put("privacy", spec.privacy))
+            val response = eapi("/api/playlist/create", plan.payload, true, before) { check(plan.current()) }
+            check(plan.current()) { "账号已变更，请刷新歌单" }
             val playlist = response.optJSONObject("playlist")
                 ?: throw IOException("网易云没有返回新建歌单")
             val id = playlist.optLong("id", 0L)
@@ -238,65 +250,36 @@ class NeteaseMusicOperationsClient(
             )
         }
 
-    suspend fun removeSongFromPlaylist(songId: Long, playlistId: Long) = withContext(Dispatchers.IO) {
-        val spec = neteasePlaylistMutationSpec(songId, playlistId, "del")
-        ensureLoggedIn()
-        eapi(
-            "/api/v1/playlist/manipulate/tracks",
-            JSONObject()
-                .put("op", spec.operation)
-                .put("pid", spec.playlistId)
-                .put("trackIds", neteasePlaylistTrackIdsPayload(listOf(spec.songId)))
-                .put("imme", "true"),
-            true,
-        ).requirePlaylistMutationAccepted()
-        Unit
-    }
-
     suspend fun setPlaylistSubscribed(playlistId: Long, subscribed: Boolean) = withContext(Dispatchers.IO) {
+        require(playlistId > 0)
         ensureLoggedIn()
-        // ⚠⚠ 取消收藏是独立接口！web 端错误码映射实证：subscribe 的 t=2 会返回
-        //   code=501「歌单已经收藏！」（2026-10-09 真机复现）。正确做法：
-        //   收藏 → /api/playlist/subscribe（t=1）；取消收藏 → /api/playlist/unsubscribe。
-        if (subscribed) {
-            authenticatedWeapi.post(
-                "/api/playlist/subscribe",
-                JSONObject()
-                    .put("id", playlistId.toString())
-                    .put("t", 1),
-            )
-        } else {
-            authenticatedWeapi.post(
-                "/api/playlist/unsubscribe",
-                JSONObject().put("id", playlistId.toString()),
-            )
-        }
-        Unit
+        val before = cookieProvider()
+        val input = JSONObject().put("action", "subscribe").put("playlist", playlistId.toString()).put("value", subscribed)
+        val expected = JSONObject().put("id", playlistId.toString()).apply { if (subscribed) put("t", 1) }
+        val plan = migration.mutation(input, if (subscribed) "playlistSubscribe" else "playlistUnsubscribe", expected)
+        val path = if (subscribed) "/api/playlist/subscribe" else "/api/playlist/unsubscribe"
+        authenticatedWeapi.postMutation(path, plan.payload, before, plan.current)
+        check(plan.current()) { "账号已变更，请刷新歌单" }
     }
 
-    /**
-     * 删除**自己创建**的歌单（`/api/playlist/delete`）。
-     *
-     * ⚠ 与 [setPlaylistSubscribed] 语义完全不同：那里是「订阅 / 取消订阅**别人的**歌单」，
-     *   这里是「删除**自己的**歌单」。资料库歌单列表（`/api/user/playlist`）返回的是
-     *   「我喜欢的音乐」+ 用户自创歌单，此前一律走 `setPlaylistSubscribed(false)`，
-     *   对这两类都是无效操作 ⇒ 用户报的「收藏的歌单删不掉」。
-     *
-     * 调用方须自行排除系统歌单「我喜欢的音乐」（`likedPlaylistId`）—— 网易云不允许删除它。
-     */
     suspend fun deletePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
+        require(playlistId > 0)
         ensureLoggedIn()
-        require(playlistId > 0L) { "歌单 ID 无效" }
-        // ⚠ 改用 weapi（2026-10-09）：/api/playlist/delete 是官方 web 端路径，
-        //   参数 pid 为字符串；eapi 版本此前被判定参数错误（code=501）。
-        authenticatedWeapi.post(
-            "/api/playlist/delete",
-            JSONObject().put("pid", playlistId.toString()),
-        )
-        Unit
+        val before = cookieProvider()
+        val uid = resolveUserId(before)
+        val target = com.lladlam.melox.core.library.NeteaseLibraryClient({ before }, httpClient, context)
+            .userPlaylistsBlocking(uid).singleOrNull { it.id == playlistId }
+        check(target != null && target.creatorUserId == uid && target.specialType == 0 && cookieProvider() == before) {
+            "只能删除已确认属于当前账号的普通歌单"
+        }
+        val plan = migration.mutation(JSONObject().put("action", "delete").put("playlist", playlistId.toString()),
+            "playlistDelete", JSONObject().put("pid", playlistId.toString()))
+        authenticatedWeapi.postMutation("/api/playlist/delete", plan.payload, before, plan.current)
+        check(plan.current()) { "账号已变更，请刷新歌单" }
     }
 
     suspend fun songComments(songId: Long, limit: Int = 100): List<MeloXMusicComment> = withContext(Dispatchers.IO) {
+        migration.comments(songId, 0, 0L, limit)?.let { return@withContext (it.hotComments + it.comments).distinctBy { row -> row.id } }
         val path = "/api/v1/resource/comments/R_SO_4_$songId"; val data = JSONObject().put("rid", songId).put("limit", limit.coerceIn(1, 100)).put("offset", 0).put("beforeTime", 0)
         val loggedIn = NeteaseSessionStore.containsMusicU(cookieProvider()); val result = if (loggedIn) try { authenticatedWeapi.post(path, data) } catch (error: IOException) { if (!error.message.orEmpty().contains("空响应")) throw error; eapi(path, data, true) } else eapi(path, data, false)
         val hot = result.optJSONArray("hotComments") ?: JSONArray(); val normal = result.optJSONArray("comments") ?: JSONArray(); val seen = mutableSetOf<Long>()
@@ -305,6 +288,7 @@ class NeteaseMusicOperationsClient(
 
     suspend fun songWiki(songId: Long): List<MeloXWikiSection> = withContext(Dispatchers.IO) {
         require(songId > 0L) { "歌曲 ID 无效" }
+        migration.wiki(songId)?.let { return@withContext it }
         val payload = JSONObject().put("songId", songId)
         val loggedIn = NeteaseSessionStore.containsMusicU(cookieProvider())
         // The wiki endpoint also answers anonymous requests. Prefer the
@@ -420,11 +404,11 @@ private fun collectWikiUiText(ui: JSONObject?, lines: MutableList<String>) {
 
     suspend fun createListenTogetherRoom(): MeloXListenTogetherRoom = withContext(Dispatchers.IO) {
         ensureLoggedIn()
-        val response = eapi(
-            "/api/listen/together/room/create",
-            JSONObject().put("refer", "songplay_more"),
-            true,
-        )
+        val before = cookieProvider()
+        val plan = migration.mutation(JSONObject().put("action", "roomCreate"), "roomCreate",
+            JSONObject().put("refer", "songplay_more"))
+        val response = eapi("/api/listen/together/room/create", plan.payload, true, before) { check(plan.current()) }
+        check(plan.current())
         parseListenTogetherRoom(response.optJSONObject("data")?.optJSONObject("roomInfo"))
             ?: throw IOException("网易云没有返回有效的一起听房间")
     }
@@ -449,6 +433,7 @@ private fun collectWikiUiText(ui: JSONObject?, lines: MutableList<String>) {
     suspend fun joinListenTogetherRoom(roomId: String, inviterId: String): MeloXListenTogetherRoom = withContext(Dispatchers.IO) {
         ensureLoggedIn()
 
+        val before = cookieProvider()
         // A stale local UI can ask to join a room the current NetEase account is
         // already in. The server then correctly reports joinable=false. Restore
         // that existing session instead of turning it into a misleading join error.
@@ -492,11 +477,12 @@ private fun collectWikiUiText(ui: JSONObject?, lines: MutableList<String>) {
             throw IOException(reason)
         }
 
-        val response = eapi(
-            "/api/listen/together/play/invitation/accept",
-            JSONObject().put("refer", "inbox_invite").put("roomId", roomId).put("inviterId", inviterId),
-            true,
-        )
+        check(cookieProvider() == before)
+        val input = JSONObject().put("action", "roomJoin").put("room", roomId).put("user", inviterId)
+        val plan = migration.mutation(input, "roomJoin", JSONObject().put("refer", "inbox_invite")
+            .put("roomId", roomId).put("inviterId", inviterId))
+        val response = eapi("/api/listen/together/play/invitation/accept", plan.payload, true, before) { check(plan.current()) }
+        check(plan.current())
         parseListenTogetherRoom(response.optJSONObject("data")?.optJSONObject("roomInfo"))
             ?: listenTogetherRoomStatus()?.takeIf { it.id == roomId }
             ?: throw IOException("加入成功，但未能读取目标房间信息")
@@ -565,115 +551,143 @@ private fun collectWikiUiText(ui: JSONObject?, lines: MutableList<String>) {
 
     suspend fun endListenTogetherRoom(roomId: String) = withContext(Dispatchers.IO) {
         ensureLoggedIn()
-        eapi("/api/listen/together/end/v2", JSONObject().put("roomId", roomId), true)
+        val before = cookieProvider()
+        val plan = migration.mutation(JSONObject().put("action", "roomEnd").put("room", roomId),
+            "roomEnd", JSONObject().put("roomId", roomId))
+        eapi("/api/listen/together/end/v2", plan.payload, true, before) { check(plan.current()) }
+        check(plan.current())
         Unit
     }
 
-    /**
-     * 把歌曲标记为「不感兴趣」——与官方客户端日推卡片上的 × 打的是同一个接口
-     * （`/weapi/v2/discovery/recommend/dislike`，resType=4 歌曲 / sceneType=1 日推）。
-     *
-     * 网易云只暴露「写入」、没有任何读取黑名单列表的接口，所以这是 MeloX 侧屏蔽
-     * 唯一能回灌到官方推荐的通道：调过之后网易云自己的日推与私人 FM 也会避开它。
-     * 失败一律静默吞掉——本地屏蔽已经生效，不该让一次网络抖动把整个屏蔽动作打回。
-     */
-    suspend fun markSongNotInterested(songId: Long) = withContext(Dispatchers.IO) {
-        if (songId <= 0L) return@withContext
-        if (!NeteaseSessionStore.containsMusicU(cookieProvider())) return@withContext
-        runCatching {
-            authenticatedWeapi.post(
-                "/api/v2/discovery/recommend/dislike",
-                JSONObject().put("resId", songId).put("resType", 4).put("sceneType", 1),
-            )
-        }
-        Unit
-    }
+    suspend fun markSongNotInterested(songId: Long) = dismissRecommendation(songId, false)
+    suspend fun trashSong(songId: Long) = dismissRecommendation(songId, true)
 
-    /** 私人 FM 垃圾桶（官方「删除这首歌」）。同样是只写不读的单向通道。 */
-    suspend fun trashSong(songId: Long) = withContext(Dispatchers.IO) {
+    private suspend fun dismissRecommendation(songId: Long, radio: Boolean) = withContext(Dispatchers.IO) {
         if (songId <= 0L) return@withContext
-        if (!NeteaseSessionStore.containsMusicU(cookieProvider())) return@withContext
-        runCatching {
-            authenticatedWeapi.post(
-                "/api/radio/trash",
-                JSONObject().put("alg", "RT").put("songId", songId).put("time", 25),
-            )
-        }
+        val before = cookieProvider()
+        if (!NeteaseSessionStore.containsMusicU(before)) return@withContext
+        val action = if (radio) "radioTrash" else "recommendationDislike"
+        val input = JSONObject().put("action", action).put("song", songId.toString())
+        val expected = if (radio) JSONObject().put("alg", "RT").put("songId", songId).put("time", 25)
+            else JSONObject().put("resId", songId).put("resType", 4).put("sceneType", 1)
+        try {
+            val plan = migration.mutation(input, action, expected)
+            val path = if (radio) "/api/radio/trash" else "/api/v2/discovery/recommend/dislike"
+            authenticatedWeapi.postMutation(path, plan.payload, before, plan.current)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { /* The local preference remains in effect. */ }
         Unit
     }
 
     suspend fun messageContacts(userId: Long, limit: Int = 200): List<MeloXMessageContact> = withContext(Dispatchers.IO) {
-        ensureLoggedIn()
-        val path = "/api/user/getfollows/$userId"; val data = JSONObject().put("offset", 0).put("limit", limit.coerceIn(1, 1_000)).put("order", true); val response = socialRead(path, data)
-        parseMessageContacts(response.optJSONArray("follow"))
+        val expected = signedInCookie()
+        check(resolveUserId(expected) == userId) { "网易云账号已变更，请刷新联系人" }
+        socialRead(LegacyNeteaseMessageRead.contacts(userId, limit), expected) { response ->
+            parseMessageContacts(response.optJSONArray("follow")).map { it.copy(accountOwnerId = userId) }
+        }
     }
 
     suspend fun privateMessageConversations(currentUserId: Long, limit: Int = 50): List<MeloXMessageContact> = withContext(Dispatchers.IO) {
-        ensureLoggedIn()
-        val response = socialRead("/api/msg/private/users", JSONObject().put("offset", 0).put("limit", limit.coerceIn(1, 100)).put("total", "true"))
-        val messages = response.optJSONArray("msgs") ?: JSONArray()
-        buildList<MeloXMessageContact> {
-            for (index in 0 until messages.length()) {
-                val value = messages.optJSONObject(index) ?: continue
-                val latestMessage = parsePrivateMessagePayload(value.optString("lastMsg")).summary
-                val latestTime = value.optLong("lastMsgTime", value.optLong("time", 0L))
-                val unreadCount = value.optInt(
-                    "newMsgCount",
-                    value.optInt("unreadCount", value.optInt("newCount", 0)),
-                ).coerceAtLeast(0)
-                val from = parseMessageContact(value.optJSONObject("fromUser"))
-                val to = parseMessageContact(value.optJSONObject("toUser"))
-                val participant = from?.takeIf { it.id != currentUserId }
-                    ?: to?.takeIf { it.id != currentUserId }
-                    ?: from
-                    ?: to
-                    ?: continue
-                if (none { it.id == participant.id }) add(
-                    participant.copy(
-                        latestMessage = latestMessage,
-                        latestMessageTimeMs = latestTime,
-                        unreadCount = unreadCount,
-                    ),
-                )
-            }
-        }.sortedByDescending(MeloXMessageContact::latestMessageTimeMs)
+        val expected = signedInCookie()
+        check(resolveUserId(expected) == currentUserId) { "网易云账号已变更，请刷新会话" }
+        socialRead(LegacyNeteaseMessageRead.conversations(limit), expected) { response ->
+            val messages = response.optJSONArray("msgs") ?: JSONArray()
+            buildList<MeloXMessageContact> {
+                for (index in 0 until messages.length()) {
+                    val value = messages.optJSONObject(index) ?: continue
+                    val latestMessage = parsePrivateMessagePayload(value.optString("lastMsg")).summary
+                    val latestTime = value.optLong("lastMsgTime", value.optLong("time", 0L))
+                    val unreadCount = value.optInt(
+                        "newMsgCount",
+                        value.optInt("unreadCount", value.optInt("newCount", 0)),
+                    ).coerceAtLeast(0)
+                    val from = parseMessageContact(value.optJSONObject("fromUser"))
+                    val to = parseMessageContact(value.optJSONObject("toUser"))
+                    val participant = when {
+                        from?.id == currentUserId -> to
+                        to?.id == currentUserId -> from
+                        // Some releases omit the local participant from conversation summaries.
+                        from == null -> to
+                        to == null -> from
+                        else -> null
+                    }?.takeIf { it.id != currentUserId } ?: continue
+                    if (none { it.id == participant.id }) add(
+                        participant.copy(
+                            latestMessage = latestMessage,
+                            latestMessageTimeMs = latestTime,
+                            unreadCount = unreadCount,
+                            accountOwnerId = currentUserId,
+                        ),
+                    )
+                }
+            }.sortedByDescending(MeloXMessageContact::latestMessageTimeMs)
+        }
     }
 
-    suspend fun privateMessageHistory(userId: Long, limit: Int = 100): List<MeloXPrivateMessage> = withContext(Dispatchers.IO) {
-        ensureLoggedIn()
-        val response = socialRead("/api/msg/private/history", JSONObject().put("userId", userId).put("limit", limit.coerceIn(1, 200)).put("time", -1).put("total", "true"))
-        val messages = response.optJSONArray("msgs") ?: JSONArray()
-        buildList {
-            for (index in 0 until messages.length()) {
-                val value = messages.optJSONObject(index) ?: continue
-                val time = value.optLong("time", 0L)
-                val serialized = value.optString("msg")
-                val payload = parsePrivateMessagePayload(serialized)
-                add(MeloXPrivateMessage(
-                    id = value.optLong("id", time),
-                    fromUserId = value.optJSONObject("fromUser")?.optLong("userId", 0L) ?: 0L,
-                    toUserId = value.optJSONObject("toUser")?.optLong("userId", 0L) ?: 0L,
-                    text = payload.text,
-                    timeMs = time,
-                    resource = payload.resource,
-                ))
-            }
-        }.sortedBy(MeloXPrivateMessage::timeMs)
+    suspend fun privateMessageHistory(userId: Long, limit: Int = 100, expectedOwner: Long? = null): List<MeloXPrivateMessage> = withContext(Dispatchers.IO) {
+        val expected = signedInCookie()
+        val self = resolveUserId(expected)
+        check(expectedOwner == null || self == expectedOwner) { "网易云账号已变更，请重新打开会话" }
+        socialRead(LegacyNeteaseMessageRead.history(userId, limit), expected) { response ->
+            val messages = response.optJSONArray("msgs") ?: JSONArray()
+            buildList {
+                for (index in 0 until messages.length()) {
+                    val value = messages.optJSONObject(index) ?: continue
+                    val from = value.optJSONObject("fromUser")?.optLong("userId") ?: 0L
+                    val to = value.optJSONObject("toUser")?.optLong("userId") ?: 0L
+                    if (!(from == self && to == userId || from == userId && to == self)) continue
+                    val time = value.optLong("time", 0L)
+                    val serialized = value.optString("msg")
+                    val payload = parsePrivateMessagePayload(serialized)
+                    add(MeloXPrivateMessage(
+                        id = value.optLong("id", time),
+                        fromUserId = from,
+                        toUserId = to,
+                        text = payload.text,
+                        timeMs = time,
+                        resource = payload.resource,
+                    ))
+                }
+            }.sortedBy(MeloXPrivateMessage::timeMs)
+        }
     }
 
-    suspend fun sendPrivateText(message: String, userId: Long) = withContext(Dispatchers.IO) {
-        ensureLoggedIn()
+    suspend fun sendPrivateText(message: String, userId: Long, expectedOwner: Long) = withContext(Dispatchers.IO) {
+        val before = signedInCookie()
+        check(expectedOwner > 0 && resolveUserId(before) == expectedOwner) { "网易云账号已变更，请重新打开会话" }
         val text = message.trim()
         if (text.isBlank()) throw IOException("请输入私信内容")
-        eapi(
-            "/api/msg/private/send",
-            JSONObject().put("type", "text").put("msg", text).put("userIds", "[$userId]"),
-            true,
-        )
+        require(userId > 0)
+        // A private message body is never given to the plugin; it only selects the fixed recipient envelope.
+        val plan = migration.mutation(JSONObject().put("action", "message").put("user", userId.toString()), "privateText",
+            JSONObject().put("type", "text").put("userIds", "[$userId]"), original = before)
+        eapi("/api/msg/private/send", plan.payload.put("msg", text), true, before) { check(plan.current()) }
+        check(plan.current())
         Unit
     }
 
-    private fun socialRead(path: String, data: JSONObject): JSONObject = try { authenticatedWeapi.post(path, data) } catch (error: IOException) { if (!error.message.orEmpty().contains("空响应")) throw error; eapi(path, data, true) }
+    private fun signedInCookie() = cookieProvider().also {
+        if (!NeteaseSessionStore.containsMusicU(it)) throw IOException("请先登录网易云音乐")
+    }
+
+    private suspend fun <T> socialRead(spec: LegacyNeteaseMessageRead, expected: String, map: (JSONObject) -> T): T {
+        val plan = migration.privateMessageRead(spec, expected)
+        return kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+            fun current() = !Thread.currentThread().isInterrupted && cookieProvider() == expected && plan.current()
+            check(current()) { "网易云账号或音源已变更" }
+            val response = try {
+                authenticatedWeapi.postScopedRead(spec.path, plan.payload, expected, ::current)
+            } catch (e: IOException) {
+                if (!e.message.orEmpty().contains("空响应")) throw IOException("读取网易云私信失败")
+                check(current()) { "网易云账号或音源已变更" }
+                // Only read fallback; the same snapshot and fixed endpoint are required again.
+                try { eapi(spec.path, plan.payload, true, expected, scopedRead = true) { check(current()) } }
+                catch (_: IOException) { throw IOException("读取网易云私信失败") }
+            }
+            check(current()) { "网易云账号或音源已变更" }
+            map(response).also { check(current()) { "网易云账号或音源已变更" } }
+        }
+    }
 
     private fun parseMessageContacts(values: JSONArray?): List<MeloXMessageContact> = buildList {
         val source = values ?: JSONArray()
@@ -788,32 +802,37 @@ private fun collectWikiUiText(ui: JSONObject?, lines: MutableList<String>) {
         return this
     }
 
-    private fun eapi(uri: String, data: JSONObject, authenticated: Boolean): JSONObject {
+    private fun eapi(uri: String, data: JSONObject, authenticated: Boolean, expected: String? = null,
+        scopedRead: Boolean = false, beforeSend: () -> Unit = {}): JSONObject {
         val now=System.currentTimeMillis(); val cookie=cookieProvider(); val cookies=NeteaseSessionStore.parseCookie(cookie)
-        val header=if(authenticated) authenticatedHeader(cookies,now) else JSONObject().put("os","ios").put("appver","9.0.90").put("osver","18.0").put("requestId","${now}_0000")
+        val header=if(authenticated) authenticatedHeader(cookies,now) else JSONObject().put("os",NeteaseDeviceIdentity.OS).put("appver",NeteaseDeviceIdentity.APP_VERSION).put("osver",NeteaseDeviceIdentity.OS_VERSION).put("buildver",NeteaseDeviceIdentity.BUILD_VERSION).put("channel",NeteaseDeviceIdentity.CHANNEL).put("requestId","${now}_0000")
         val payload=JSONObject(data.toString()).put("header",header).put("e_r",false); val json=payload.toString()
         val digest=md5Hex("nobody${uri}use${json}md5forencrypt"); val encrypted="$uri-36cd479b6b5-$json-36cd479b6b5-$digest"
         val params=aes(encrypted.toByteArray(),"e82ckenh8dichen8".toByteArray()).toHex()
         val b=Request.Builder().url("https://interface.music.163.com${uri.replace("/api/","/eapi/")}")
-            .header("Accept","*/*").header("User-Agent",if(authenticated) "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)" else "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148")
+            .header("Accept","*/*").header("User-Agent",NeteaseDeviceIdentity.USER_AGENT)
         if(authenticated)b.header("Cookie",encodedCookie(header))
         // Creating / deleting / updating resources is not idempotent: a retry
         // would create a second playlist (or delete twice).
-        if (isNonIdempotentNeteaseApi(uri)) {
+        val single = scopedRead || isNonIdempotentNeteaseApi(uri)
+        if (single) {
             b.header(RetryInterceptor.NO_RETRY_HEADER, "true")
         }
-        val req=b.post(FormBody.Builder().add("params",params).build()).build()
-        httpClient.newCall(req).execute().use { response ->
+        val form = FormBody.Builder().add("params", params).build()
+        val req = b.post(if (single) form.singleUse() else form).build()
+        val call = (if (single) writes else httpClient).newCall(req)
+        if (expected != null) check(cookie == expected && cookieProvider() == expected)
+        beforeSend()
+        call.execute().use { response ->
             val body=response.body.string(); if(!response.isSuccessful)throw NeteaseRequestException(response.code, "网易云请求失败：HTTP ${response.code}")
             if(body.isBlank())throw IOException("网易云返回了空响应"); val result=JSONObject(body); val code=result.optInt("code",response.code)
             if(code !in 200..299)throw NeteaseRequestException(code, (result.optString("message").ifBlank{result.optString("msg")}.ifBlank{"请求失败（$code）"})+" | ${body.take(300)}"); return result
         }
     }
-    private fun authenticatedHeader(c:Map<String,String>,now:Long)=JSONObject().put("osver",c["osver"]?:"16.2").put("deviceId",c["deviceId"]?:syntheticDeviceId).put("os",c["os"]?:"iPhone OS").put("appver",c["appver"]?:"9.0.90").put("versioncode",c["versioncode"]?:"140").put("buildver",c["buildver"]?:(now/1000L).toString()).put("resolution",c["resolution"]?:"1170x2532").put("__csrf",c["__csrf"]?:"").put("channel",c["channel"]?:"distribution").put("requestId","${now}_${randomDigits(4)}").apply{c["MUSIC_U"]?.takeIf(String::isNotBlank)?.let{put("MUSIC_U",it)}}
+    private fun authenticatedHeader(c:Map<String,String>,now:Long)=JSONObject().put("osver",c["osver"]?:NeteaseDeviceIdentity.OS_VERSION).put("deviceId",c["deviceId"]?:deviceId).put("os",c["os"]?:NeteaseDeviceIdentity.OS).put("appver",c["appver"]?:NeteaseDeviceIdentity.APP_VERSION).put("versioncode",c["versioncode"]?:NeteaseDeviceIdentity.VERSION_CODE).put("mobilename",c["mobilename"]?:"").put("buildver",c["buildver"]?:NeteaseDeviceIdentity.BUILD_VERSION).put("resolution",c["resolution"]?:NeteaseDeviceIdentity.RESOLUTION).put("__csrf",c["__csrf"]?:"").put("channel",c["channel"]?:NeteaseDeviceIdentity.CHANNEL).put("requestId","${now}_${randomDigits(4)}").apply{c["MUSIC_U"]?.takeIf(String::isNotBlank)?.let{put("MUSIC_U",it)}}
     private fun encodedCookie(v:JSONObject)=buildList{val it=v.keys();while(it.hasNext())add(it.next())}.sorted().joinToString("; "){k->"${enc(k)}=${enc(v.optString(k))}"}
     private fun enc(v:String)=URLEncoder.encode(v,Charsets.UTF_8.name()).replace("+","%20")
     private fun secure(v:String?)=v?.let{if(it.startsWith("http://",true))"https://${it.substringAfter("://")}" else it}
-    private fun randomHex(n:Int):String{val b=ByteArray(n);SecureRandom().nextBytes(b);return b.joinToString(""){"%02x".format(it)}}
     private fun randomDigits(n:Int)=buildString(n){repeat(n){append(('0'.code+SecureRandom().nextInt(10)).toChar())}}
     private fun md5Hex(v:String)=MessageDigest.getInstance("MD5").digest(v.toByteArray()).joinToString(""){"%02x".format(it)}
     private fun aes(d:ByteArray,k:ByteArray)=Cipher.getInstance("AES/ECB/PKCS5Padding").run{init(Cipher.ENCRYPT_MODE,SecretKeySpec(k,"AES"));doFinal(d)}
@@ -826,15 +845,16 @@ private fun collectWikiUiText(ui: JSONObject?, lines: MutableList<String>) {
  * a second playlist, delete twice, ...
  */
 private val NON_IDEMPOTENT_API_MARKERS = listOf(
-    "/create", "/delete", "/del", "/remove", "/add", "/update", "/subscribe",
+    "/create", "/delete", "/del", "/remove", "/add", "/update", "/subscribe", "/unsubscribe",
     "/like", "/comment", "/upload", "/pub/", "/tracks", "/end/",
-    "/send", "/accept", "/command/report", "/captcha/sent", "/login",
+    "/send", "/accept", "/heartbeat", "/trash", "/dislike", "/djradio/sub", "/djradio/unsub", "/nos/token/alloc", "/share/friends/resource", "/command/report", "/captcha/sent", "/login",
 )
 
 /** Read/query endpoints are safe to retry even when their path mentions a resource. */
 private val READ_ONLY_NETEASE_API_SUFFIXES = listOf("/get", "/check", "/list", "/detail", "/query", "/status")
 
 internal fun isNonIdempotentNeteaseApi(uri: String): Boolean {
+    if (uri in setOf("/api/sms/captcha/sent", "/api/w/login/cellphone")) return true
     val path = uri.substringBefore('?').trimEnd('/')
     if (READ_ONLY_NETEASE_API_SUFFIXES.any(path::endsWith)) return false
     if (path.contains("/comments/") || path.contains("/comments?")) return false

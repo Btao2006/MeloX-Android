@@ -36,7 +36,6 @@ internal fun ArtistAlbumsDetail(
         title = androidx.compose.ui.res.stringResource(R.string.sonify_artist_albums),
         subTitle = artistName,
         onBack = onBack,
-        liquidBackButton = true,
         gridState = gridState
     ) {
         if (albums.isEmpty()) {

@@ -6,10 +6,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.net.Uri
+import android.os.Build
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import coil3.SingletonImageLoader
+import coil3.request.allowHardware
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -17,6 +19,7 @@ import coil3.size.Precision
 import java.net.URI
 import java.util.LinkedHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -83,6 +86,18 @@ internal object ArtworkDynamicPaletteProvider {
     private const val GRID = 3
     private const val TARGET_SIZE = 160
     private const val MAX_CACHE_ENTRIES = 48
+
+    /**
+     * ★ 2026-12-05 「首次取色灰蓝」修复 —— `paletteFor` 提取失败后的重试延迟。
+     *
+     * 第一次 `paletteFor` 经常撞在 Coil 尚未就绪/封面尚未落缓存的窗口上（冷启动预热、
+     * 首次展开播放页都会命中），`paletteSource` 抛错 ⇒ 返回 Fallback 灰蓝。原逻辑失败后
+     * 不重试也不缓存，只能等 URL 变化（切歌）触发新一轮 `LaunchedEffect` 才有第二次机会。
+     *
+     * 1s 是 Coil 冷启动 + 磁盘缓存/网络加载的典型时长上界，实测通常几百 ms 内就绪。
+     * 真正的坏 URL / 永久 404：多等 1s 就放弃，跟原来一样返回 Fallback。
+     */
+    private const val RETRY_DELAY_MS = 1000L
     private val cache = object : LinkedHashMap<String, ArtworkDynamicPalette>(MAX_CACHE_ENTRIES, .75f, true) {
         override fun removeEldestEntry(
             eldest: MutableMap.MutableEntry<String, ArtworkDynamicPalette>?,
@@ -96,13 +111,36 @@ internal object ArtworkDynamicPaletteProvider {
 
         return withContext(Dispatchers.IO) {
             cached(source)?.let { return@withContext it }
-            val palette = runCatching {
+
+            // ★ 2026-12-05 修「未播放时背景取到 Fallback 灰蓝、播放后才正确」：
+            //   第一次 `paletteFor` 经常撞在 Coil 尚未就绪/封面尚未落缓存的窗口上
+            //   （冷启动预热、首次展开播放页都会命中），`paletteSource` 抛错 ⇒
+            //   `palette = null` ⇒ 返回 Fallback 灰蓝。原逻辑失败后**不重试也不缓存**，
+            //   只能等 URL 变化（切歌）触发新一轮 `LaunchedEffect` 才有第二次机会。
+            //   用户看到的就是「进播放页灰蓝、等一会儿/按播放才正确」—— 本质是**首次
+            //   提取失败 + 无自动重试**。
+            //
+            //   修法：第一次失败后**延迟 1s 再试一次**（给 Coil 初始化/磁盘缓存/网络
+            //   一点时间），重试成功就正常缓存返回。只重试一次，不无限循环：
+            //   - 真正的坏 URL / 永久 404：多等 1s 就放弃，跟原来一样返回 Fallback
+            //   - 暂时性失败（Coil 冷启动、DNS 抖动、瞬断）：1s 后通常已恢复，重试命中
+            //   缓存仍按原口径：**只缓存成功结果**，失败（含两次都失败）不缓存，
+            //   下次调用还能再走完整的两次尝试。
+            suspend fun extractOnce(): ArtworkDynamicPalette? = runCatching {
                 // Reuse whatever Coil already fetched for the now-playing artwork.
                 // A private OkHttp decode here bypassed both the memory and disk
                 // caches, so every player open re-downloaded and re-decoded the
                 // cover just to read nine colours.
                 makePalette(paletteSource(context, source))
             }.getOrNull()
+
+            var palette = extractOnce()
+            if (palette == null) {
+                // 第一次失败：等 1s 让 Coil 就绪/封面落缓存，再试一次。
+                delay(RETRY_DELAY_MS)
+                cached(source)?.let { return@withContext it } // 等待期别的协程可能已填缓存
+                palette = extractOnce()
+            }
 
             // Do not cache transient HTTP/decoder failures. A cold start or a
             // later retry must be able to recover instead of pinning fallback
@@ -125,6 +163,11 @@ internal object ArtworkDynamicPaletteProvider {
             .data(source)
             .size(TARGET_SIZE, TARGET_SIZE)
             .precision(Precision.INEXACT)
+            // Palette extraction needs a readable bitmap. Coil 3 exposes
+            // allowHardware as an ImageRequest.Builder extension (import above).
+            // Software decode avoids the GPU->CPU hardware bitmap readback
+            // (RenderThread copyImageInto) that landed on the first player open.
+            .allowHardware(false)
             .build()
         val image = when (val result = SingletonImageLoader.get(app).execute(request)) {
             is SuccessResult -> result.image
@@ -133,7 +176,7 @@ internal object ArtworkDynamicPaletteProvider {
         }
         val cached = (image as? coil3.BitmapImage)?.bitmap
         if (cached != null) {
-            return if (cached.config == Bitmap.Config.HARDWARE) {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && cached.config == Bitmap.Config.HARDWARE) {
                 cached.copy(Bitmap.Config.ARGB_8888, false)
                     ?: error("Unable to read hardware artwork")
             } else {

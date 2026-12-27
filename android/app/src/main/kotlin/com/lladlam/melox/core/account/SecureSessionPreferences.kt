@@ -5,23 +5,9 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import java.security.KeyStore
 
-/**
- * Opens the app's encrypted session stores with a recovery path.
- *
- * Android Keystore entries are not durable: a platform or keystore reset, or a
- * corrupt ciphertext file, makes [EncryptedSharedPreferences.create] throw. That
- * used to crash the process at startup because the stores are opened while the
- * first Compose screen is built. Each store now degrades instead of crashing:
- *
- * 1. drop the unreadable ciphertext file and rebuild against the existing key;
- * 2. if the master key itself is unusable, remove it and rebuild (every store
- *    sharing that key is already unreadable, so nothing readable is lost);
- * 3. as a last resort keep values in memory for the lifetime of the process.
- *
- * Recovery loses the affected sessions, so the user signs in again.
- */
+/** Preserve encrypted sessions and the shared key across transient Keystore failures.
+ * A process-local fallback lets the app start without replacing durable credentials. */
 internal object SecureSessionPreferences {
     private const val Tag = "MeloXSecurePrefs"
     private val instances = mutableMapOf<String, SharedPreferences>()
@@ -31,8 +17,9 @@ internal object SecureSessionPreferences {
     fun open(context: Context, legacyName: String): SharedPreferences {
         val app = context.applicationContext
         val fileName = "${legacyName}_encrypted_v1"
+        val key = java.io.File(app.dataDir, fileName).absolutePath
         val encrypted = openEncrypted(app, fileName)
-        if (fileName in migratedStores) return encrypted
+        if (key in migratedStores) return encrypted
         val migrated = runCatching {
             migrateSessionPreferences(
                 legacy = app.getSharedPreferences(legacyName, Context.MODE_PRIVATE),
@@ -41,7 +28,7 @@ internal object SecureSessionPreferences {
             )
         }.onFailure { Log.w(Tag, "Session migration for '$legacyName' deferred; preserving existing data", it) }
             .getOrDefault(false)
-        if (migrated) migratedStores += fileName
+        if (migrated) migratedStores += key
         return encrypted
     }
 
@@ -49,26 +36,21 @@ internal object SecureSessionPreferences {
     @Synchronized
     fun openEncrypted(context: Context, fileName: String): SharedPreferences {
         val app = context.applicationContext
-        instances[fileName]?.let { return it }
+        // Different Android storage contexts can use identical preference names.
+        val key = java.io.File(app.dataDir, fileName).absolutePath
+        instances[key]?.let { return it }
         val preferences = openWithRecovery(app, fileName)
-        instances[fileName] = preferences
+        instances[key] = preferences
         return preferences
     }
 
     private fun openWithRecovery(app: Context, fileName: String): SharedPreferences {
-        runCatching { return createVerified(app, fileName) }
-            .onFailure { Log.w(Tag, "Encrypted store '$fileName' is unreadable; dropping it", it) }
-
-        runCatching { app.deleteSharedPreferences(fileName) }
-        runCatching { return createVerified(app, fileName) }
-            .onFailure { Log.w(Tag, "Encrypted store '$fileName' still unreadable; resetting master key", it) }
-
-        runCatching { app.deleteSharedPreferences(fileName) }
-        runCatching { deleteMasterKey() }
-        runCatching { return createVerified(app, fileName) }
-            .onFailure { Log.w(Tag, "Encrypted store '$fileName' unavailable; falling back to memory", it) }
-
-        return InMemorySharedPreferences()
+        return try {
+            createVerified(app, fileName)
+        } catch (failure: Exception) {
+            Log.w(Tag, "Encrypted store '$fileName' unavailable; preserving it for the next launch", failure)
+            InMemorySharedPreferences()
+        }
     }
 
     private fun createVerified(app: Context, fileName: String): SharedPreferences {
@@ -85,10 +67,6 @@ internal object SecureSessionPreferences {
         return preferences
     }
 
-    private fun deleteMasterKey() {
-        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            .deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
-    }
 }
 
 /**

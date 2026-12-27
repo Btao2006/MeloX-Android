@@ -6,6 +6,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MeloXPendingSeekTest {
+    @Test fun durationSurvivesBufferingAndUsesTheNewDeck() {
+        assertEquals(184000L, stableSongDuration(null, Long.MIN_VALUE, 184000, 0))
+        assertEquals(243690L, stableSongDuration(243690, 184000, 184000, 0))
+        assertEquals(187500L, stableSongDuration(null, 0, 0, 187500))
+        assertEquals(0L, stableSongDuration(null, -1, 0, -1))
+    }
+
     private val seek = MeloXPendingSeek("song", targetMs = 90_000L, requestedRealtimeMs = 1_000L)
 
     @Test

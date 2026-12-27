@@ -30,9 +30,15 @@ internal class PlaybackFallbackChain(
         track: MusicTrack,
         quality: AudioQualityTier,
         membershipFailure: Boolean,
+        /**
+         * 两级兜底都失败时，把「跨平台严格匹配」和「已配置的解析器」各自为什么没结果
+         * 交给调用方。纯观测：不改变顺序、不影响返回 null 的条件。
+         */
+        onDiagnostics: (List<PlaybackChannelOutcome>) -> Unit = {},
     ): PlaybackFallbackResolution? {
         // Plugin transport and permissions never fall through into built-in/LX resolvers.
         val builtInSource = track.id.sourceId.builtIn ?: return null
+        var crossError: Throwable? = null
         val cross = runCatching {
             crossProvider?.resolve(
                 CrossProviderFallbackRequest(
@@ -45,7 +51,7 @@ internal class PlaybackFallbackChain(
                     resourceId = track.id.value,
                 ),
             )
-        }.getOrNull()
+        }.onFailure { crossError = it }.getOrNull()
         if (cross != null) {
             return PlaybackFallbackResolution(
                 url = cross.url,
@@ -56,9 +62,21 @@ internal class PlaybackFallbackChain(
                 thirdParty = null,
             )
         }
+        var thirdError: Throwable? = null
         val third = runCatching {
             thirdParty?.resolve(track, quality, membershipFailure)
-        }.getOrNull() ?: return null
+        }.onFailure { thirdError = it }.getOrNull()
+        if (third == null) {
+            onDiagnostics(
+                failureDiagnostics(
+                    crossAttempted = crossProvider != null,
+                    crossError = crossError,
+                    thirdAttempted = thirdParty != null,
+                    thirdError = thirdError,
+                ),
+            )
+            return null
+        }
         return PlaybackFallbackResolution(
             url = third.url,
             requestHeaders = third.requestHeaders,
@@ -68,4 +86,26 @@ internal class PlaybackFallbackChain(
             thirdParty = third,
         )
     }
+
+    private fun failureDiagnostics(
+        crossAttempted: Boolean,
+        crossError: Throwable?,
+        thirdAttempted: Boolean,
+        thirdError: Throwable?,
+    ): List<PlaybackChannelOutcome> = listOf(
+        PlaybackChannelOutcome(
+            sourceLabel = "跨平台匹配",
+            kind = if (crossError != null) PlaybackFailureKind.NETWORK else PlaybackFailureKind.NO_SOURCE,
+            detail = crossError?.let { "解析失败：${it.message?.take(100) ?: it.javaClass.simpleName}" }
+                ?: "没有找到严格匹配的全曲",
+            attempted = crossAttempted,
+        ),
+        PlaybackChannelOutcome(
+            sourceLabel = "配置的解析器",
+            kind = if (thirdError != null) PlaybackFailureKind.NETWORK else PlaybackFailureKind.NO_SOURCE,
+            detail = thirdError?.let { "解析失败：${it.message?.take(100) ?: it.javaClass.simpleName}" }
+                ?: "没有返回可播放链接",
+            attempted = thirdAttempted,
+        ),
+    )
 }

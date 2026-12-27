@@ -109,6 +109,7 @@ object HyperOsFocusBridge {
         durationMs: Long,
         isPlaying: Boolean,
     ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
 
         val text = lyric.trim()
         if (text.isBlank()) {

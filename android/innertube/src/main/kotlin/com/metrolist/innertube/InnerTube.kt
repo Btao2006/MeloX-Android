@@ -35,8 +35,14 @@ import kotlin.io.encoding.ExperimentalEncodingApi
  * For making HTTP requests, not parsing response.
  */
 @OptIn(ExperimentalEncodingApi::class)
-class InnerTube {
+class InnerTube(private val useDiskCache: Boolean = true) : java.io.Closeable {
     private var httpClient = createClient()
+    private var mutations = createClient(singleDispatch = true)
+
+    override fun close() {
+        httpClient.close()
+        mutations.close()
+    }
 
     private companion object {
         const val PLAYBACK_TELEMETRY_VER = "2"
@@ -67,6 +73,8 @@ class InnerTube {
             field = value
             httpClient.close()
             httpClient = createClient()
+            mutations.close()
+            mutations = createClient(singleDispatch = true)
         }
     
     var proxyAuth: String? = null
@@ -88,7 +96,8 @@ class InnerTube {
     var cacheDir: java.io.File? = null
 
     @OptIn(ExperimentalSerializationApi::class)
-    private fun createClient() = HttpClient(OkHttp) {
+    private fun createClient(singleDispatch: Boolean = false) = HttpClient(OkHttp) {
+        followRedirects = !singleDispatch
         expectSuccess = true
 
         install(ContentNegotiation) {
@@ -124,11 +133,25 @@ class InnerTube {
                 // Enable HTTP/2 for better performance
                 protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
                 
-                // Retry on connection failure
-                retryOnConnectionFailure(true)
+                retryOnConnectionFailure(!singleDispatch)
+                if (singleDispatch) {
+                    followRedirects(false)
+                    followSslRedirects(false)
+                    addInterceptor { chain ->
+                        val request = chain.request()
+                        val original = requireNotNull(request.body)
+                        val once = object : okhttp3.RequestBody() {
+                            override fun contentType() = original.contentType()
+                            override fun contentLength() = original.contentLength()
+                            override fun isOneShot() = true
+                            override fun writeTo(sink: okio.BufferedSink) = original.writeTo(sink)
+                        }
+                        chain.proceed(request.newBuilder().method(request.method, once).build())
+                    }
+                }
                 
                 // Cache configuration for better performance
-                cache(
+                if (!singleDispatch && useDiskCache) cache(
                     okhttp3.Cache(
                         // Use the injected Android cache directory when available;
                         // fall back to java.io.tmpdir only as a last resort so the
@@ -355,8 +378,8 @@ class InnerTube {
     suspend fun feedback(
         client: YouTubeClient,
         tokens: List<String>
-    ) = withRetry {
-        httpClient.post("feedback") {
+    ) = run {
+        mutations.post("feedback") {
             ytClient(client, setLogin = true)
             setBody(
                 FeedbackBody(
@@ -439,8 +462,8 @@ class InnerTube {
     suspend fun likeVideo(
         client: YouTubeClient,
         videoId: String,
-    ) = withRetry {
-        httpClient.post("like/like") {
+    ) = run {
+        mutations.post("like/like") {
             ytClient(client, setLogin = true)
             setBody(
                 LikeBody(
@@ -454,8 +477,8 @@ class InnerTube {
     suspend fun unlikeVideo(
         client: YouTubeClient,
         videoId: String,
-    ) = withRetry {
-        httpClient.post("like/removelike") {
+    ) = run {
+        mutations.post("like/removelike") {
             ytClient(client, setLogin = true)
             setBody(
                 LikeBody(
@@ -470,8 +493,8 @@ class InnerTube {
         client: YouTubeClient,
         channelId: String,
         params: String? = null,
-    ) = withRetry {
-        httpClient.post("subscription/subscribe") {
+    ) = run {
+        mutations.post("subscription/subscribe") {
             ytClient(client, setLogin = true)
             setBody(
                 SubscribeBody(
@@ -487,8 +510,8 @@ class InnerTube {
         client: YouTubeClient,
         channelId: String,
         params: String? = null,
-    ) = withRetry {
-        httpClient.post("subscription/unsubscribe") {
+    ) = run {
+        mutations.post("subscription/unsubscribe") {
             ytClient(client, setLogin = true)
             setBody(
                 SubscribeBody(
@@ -503,8 +526,8 @@ class InnerTube {
     suspend fun likePlaylist(
         client: YouTubeClient,
         playlistId: String,
-    ) = withRetry {
-        httpClient.post("like/like") {
+    ) = run {
+        mutations.post("like/like") {
             ytClient(client, setLogin = true)
             setBody(
                 LikeBody(
@@ -518,8 +541,8 @@ class InnerTube {
     suspend fun unlikePlaylist(
         client: YouTubeClient,
         playlistId: String,
-    ) = withRetry {
-        httpClient.post("like/removelike") {
+    ) = run {
+        mutations.post("like/removelike") {
             ytClient(client, setLogin = true)
             setBody(
                 LikeBody(
@@ -534,8 +557,8 @@ class InnerTube {
         client: YouTubeClient,
         playlistId: String,
         videoId: String,
-    ) = withRetry {
-        httpClient.post("browse/edit_playlist") {
+    ) = run {
+        mutations.post("browse/edit_playlist") {
             ytClient(client, setLogin = true)
             setBody(
                 EditPlaylistBody(
@@ -553,8 +576,8 @@ class InnerTube {
         client: YouTubeClient,
         playlistId: String,
         addPlaylistId: String,
-    ) = withRetry {
-        httpClient.post("browse/edit_playlist") {
+    ) = run {
+        mutations.post("browse/edit_playlist") {
             ytClient(client, setLogin = true)
             setBody(
                 EditPlaylistBody(
@@ -573,8 +596,8 @@ class InnerTube {
         playlistId: String,
         videoId: String,
         setVideoId: String,
-    ) = withRetry {
-        httpClient.post("browse/edit_playlist") {
+    ) = run {
+        mutations.post("browse/edit_playlist") {
             ytClient(client, setLogin = true)
             setBody(
                 EditPlaylistBody(
@@ -596,8 +619,8 @@ class InnerTube {
         playlistId: String,
         setVideoId: String,
         successorSetVideoId: String?,
-    ) = withRetry {
-        httpClient.post("browse/edit_playlist") {
+    ) = run {
+        mutations.post("browse/edit_playlist") {
             ytClient(client, setLogin = true)
             setBody(
                 EditPlaylistBody(
@@ -617,8 +640,8 @@ class InnerTube {
     suspend fun createPlaylist(
         client: YouTubeClient,
         title: String,
-    ) = withRetry {
-        httpClient.post("playlist/create") {
+    ) = run {
+        mutations.post("playlist/create") {
             ytClient(client, true)
             setBody(
                 CreatePlaylistBody(
@@ -633,8 +656,8 @@ class InnerTube {
         client: YouTubeClient,
         playlistId: String,
         name: String,
-    ) = withRetry {
-        httpClient.post("browse/edit_playlist") {
+    ) = run {
+        mutations.post("browse/edit_playlist") {
             ytClient(client, setLogin = true)
             setBody(
                 EditPlaylistBody(
@@ -653,8 +676,8 @@ class InnerTube {
     suspend fun getUploadCustomThumbnailLink(
         client: YouTubeClient,
         contentLength: Int
-    ) = withRetry {
-        httpClient.post("https://music.youtube.com/playlist_image_upload/playlist_custom_thumbnail") {
+    ) = run {
+        mutations.post("https://music.youtube.com/playlist_image_upload/playlist_custom_thumbnail") {
             ytClient(client, setLogin = true)
             headers {
                 append("X-Goog-Upload-Command", "start")
@@ -668,8 +691,8 @@ class InnerTube {
         client: YouTubeClient,
         uploadId: String,
         image: ByteArray,
-    ) = withRetry {
-        httpClient.post("https://music.youtube.com/playlist_image_upload/playlist_custom_thumbnail") {
+    ) = run {
+        mutations.post("https://music.youtube.com/playlist_image_upload/playlist_custom_thumbnail") {
             ytClient(client, setLogin = true)
             parameter("upload_id", uploadId)
             parameter("upload_protocol", "resumable")
@@ -685,8 +708,8 @@ class InnerTube {
         client: YouTubeClient,
         playlistId: String,
         blobId: String,
-    ) = withRetry {
-        httpClient.post("browse/edit_playlist") {
+    ) = run {
+        mutations.post("browse/edit_playlist") {
             ytClient(client, setLogin = true)
             setBody(
                 EditPlaylistBody(
@@ -707,8 +730,8 @@ class InnerTube {
     suspend fun removeThumbnailPlaylist(
         client: YouTubeClient,
         playlistId: String
-    ) = withRetry {
-        httpClient.post("browse/edit_playlist") {
+    ) = run {
+        mutations.post("browse/edit_playlist") {
             ytClient(client, setLogin = true)
             setBody(
                 EditPlaylistBody(
@@ -725,8 +748,8 @@ class InnerTube {
     suspend fun deletePlaylist(
         client: YouTubeClient,
         playlistId: String,
-    ) = withRetry {
-        httpClient.post("playlist/delete") {
+    ) = run {
+        mutations.post("playlist/delete") {
             println("deleting $playlistId")
             ytClient(client, setLogin = true)
             setBody(

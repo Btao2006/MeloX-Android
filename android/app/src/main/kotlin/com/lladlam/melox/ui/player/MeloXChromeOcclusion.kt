@@ -2,6 +2,7 @@ package com.lladlam.melox.ui.player
 
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntSize
@@ -56,8 +57,14 @@ import kotlin.math.sin
 /**
  * 外壳**当前真实绘制矩形**的发布点。
  *
- * 写者：`MeloXPlayerSinkVectorizedSpec.valueAt` —— `sharedBounds` 每帧求值 bounds 的
- *   唯一位置。只有那里同时握有 `initial` / `target` / 缓动后的进度与**最终 Rect**。
+ * 写者：`PlayerSheetRenderer` 的 Canvas draw 体（见 `PlayerSheetRenderer.kt` 里
+ *   `MeloXShellGeom.record(...)` 调用点）—— 它由 meilox sheet 的 `motionProgress`
+ *   驱动，转场期逐帧执行，同时握有 `initial`（迷你栏）/ `target`（全屏）/
+ *   进度与**最终 Rect**。
+ *   历史：2026-11-27 之前唯一写者是 `MeloXPlayerSinkBoundsSpec.valueAt`
+ *   （`sharedBounds` 的 `BoundsTransform`）。播放页宿主的 `AnimatedVisibility`
+ *   改成常驻（`visible = true`）后 `sharedBounds` 的 morph 不再启动、那条路径
+ *   **一次都不执行**（真机 probe 0 行）⇒ 已迁到 sheet 驱动的绘制入口。
  * 读者：[MeloXChromeOcclusionGate]（绘制期读普通字段，不产生快照依赖）。
  *
  * ⚠ 全部是**普通字段**，故意不是 `mutableStateOf`：写入方每帧都写（转场 300~400ms 里
@@ -83,6 +90,36 @@ internal object MeloXShellGeom {
 
     /** 本帧几何进度（已过 `MeloXPlayerAppleEasing`，与 [bounds] 严格同源）。诊断用。 */
     var progress: Float = 0f
+
+    /**
+     * 本帧「**画面上真实占了多少屏**」的进度（0..1，NaN = 无宿主）。
+     *
+     * 🔴🔴 2026-11-19（真机帧诊断钉死）：哨兵**绝不能是负数**。关闭 release 末帧
+     *   `bounds.top` 会略低于 `miniRect.top`（弹簧微过冲），算出 vf≈-0.0001 是合法值；
+     *   旧哨兵 -1 的下游判据 `visual >= 0f` 会把这点负值误判成「无宿主」⇒ 回退读
+     *   `playerRootFraction`（当时仍 ≈0.78）⇒ 背景从已放大的满屏瞬间缩回 0.78 档，
+     *   就是用户说的「松手自关还会缩小背景」。改用 NaN 后负值原样透传，过冲量仅
+     *   万分之一，肉眼不可见，且缓动曲线一个字没动。
+     *
+     * 🔴🔴 2026-11-18 23:5x（用户：「跟背景页下沉没有联动好」）：
+     *   背景页的下沉/缩放原来读 `playerRootFraction`（`SeekableTransitionState` 的分数）。
+     *   可**下拉拖拽**这条路径是「全屏尺寸恒定 + 整体平移」——形态进度 `progress` 被锁在 1，
+     *   位置却跟着手指走 ⇒ 背景完全不动（真机现象：把页面拖下半屏，背景仍停在最小态）。
+     *   松手收敛同理：位置/形态是**两条**独立 Animatable，与 transition 的分数不同源。
+     *   ⇒ 这里发布一个**纯几何**的量：`(mini.top − bounds.top) / (mini.top − host.top)`。
+     *   · 程序路径（点击开/关）：`bounds` 就是 `lerp(mini, host, p)` ⇒ 该值**恒等于 p**，
+     *     所以缓动曲线一个字都没变；
+     *   · 拖拽 / 松手：跟着手指与松手弹簧走 ⇒ 背景与页面真正同拍。
+     *
+     * ⚠ 必须是**快照 State**：读者是 `MeloXApp` 里背景层那个 `graphicsLayer` lambda，
+     *   读普通字段永远拿不到新值（同一份论证见 [sinkFraction]）。写同值不触发失效。
+     */
+    private val visualFractionState = mutableFloatStateOf(Float.NaN)
+    val visualFraction: Float get() = visualFractionState.floatValue
+
+    fun publishVisualFraction(value: Float) {
+        visualFractionState.floatValue = value
+    }
 
     /**
      * 本帧下沉包络的比例值（0..1，峰值 1；= `dy / sinkPeakPx`，无下沉时 0）。
@@ -124,6 +161,25 @@ internal object MeloXShellGeom {
      */
     private val tailAlphaState = mutableFloatStateOf(1f)
     val tailAlpha: Float get() = tailAlphaState.floatValue
+
+    /**
+     * 「本帧刚好到达终点矩形」的穿越计数（每次落定 +1，稳态不变）。
+     *
+     * 🔴 2026-12-08 R95：给**背板录制**一个确定性刷新点。
+     *
+     * 录制节点上的 `drawBehind` 平时靠「f 每帧在变」被动刷新；落定后 f 不再变 ⇒ 录制
+     * 不再刷新。若最后一次刷新恰好落在 f≈0.06 那帧，冻结进纹理的就是缩小 1% 的画面
+     * ——玻璃在此后长期采样它 ⇒ 迷你栏轻微内缩。
+     *
+     * 本计数由 [record] 在「四边都贴到 `target`」的**穿越瞬间**自增一次（不是每帧），
+     * `drawBehind` 读它 ⇒ 落定后必然再重绘 + 重录一帧真正 f=0 的内容。代价：一次转场
+     * 多一帧整屏 record，稳态零开销。
+     */
+    private val settleTickState = mutableIntStateOf(0)
+    val settleTick: Int get() = settleTickState.intValue
+
+    /** settle 边沿锁存（防止到达后每帧自增）。 */
+    private var settleLatched = false
 
     /**
      * 每帧 bounds 求值后的回调（`MeloXApp` 挂 `MeloXChromeOcclusionGate::evaluate`）。
@@ -203,6 +259,21 @@ internal object MeloXShellGeom {
             } else {
                 1f
             }
+        // 🔴 2026-12-08 R95：落定穿越 → settle 计数 +1（只有穿越那一次，稳态不增）。
+        //   判据用四边距离而不是 progress：progress 是 easing 后的形态量，与几何终点不同源。
+        val reachedTarget =
+            abs(bounds.left - target.left) < 0.5f &&
+                abs(bounds.top - target.top) < 0.5f &&
+                abs(bounds.right - target.right) < 0.5f &&
+                abs(bounds.bottom - target.bottom) < 0.5f
+        if (reachedTarget) {
+            if (!settleLatched) {
+                settleLatched = true
+                settleTickState.intValue++
+            }
+        } else {
+            settleLatched = false
+        }
         onFrame?.invoke()
     }
 }

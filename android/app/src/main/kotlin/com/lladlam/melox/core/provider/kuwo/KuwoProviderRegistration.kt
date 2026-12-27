@@ -23,7 +23,7 @@ internal object KuwoProviderRegistration {
 
     fun clearPlaybackAccount(context: Context) = KuwoSessionStore.clear(context, playback = true)
 
-    private fun playbackSession(context: Context): KuwoSession = selectPlaybackSession(
+    internal fun playbackSession(context: Context): KuwoSession = selectPlaybackSession(
         PlaybackAccountStore.isEnabled(context),
         KuwoSessionStore.read(context, playback = true),
         KuwoSessionStore.read(context),

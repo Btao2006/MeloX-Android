@@ -9,6 +9,7 @@ import com.lladlam.melox.core.music.provider.MeloXMusicProviders
 import com.lladlam.melox.core.music.provider.MusicCapability
 import com.lladlam.melox.core.plugin.PluginErrors
 import com.lladlam.melox.core.plugin.PluginMusicProvider
+import com.lladlam.melox.core.plugin.ReviewedQishuiSearch
 import com.lladlam.melox.playback.LegacyPluginPlayback.Binding
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -20,6 +21,7 @@ import kotlinx.coroutines.withContext
 internal class LegacyQishuiSearch<P : Any>(
     private val session: () -> QishuiSession,
     private val approvedPlugin: () -> P?,
+    private val allowSignedIn: Boolean = false,
     private val pluginSearch: suspend (P, String, Int, Int, () -> Boolean) -> MusicPage<MusicTrack>,
 ) {
     private data class Route<P>(val session: QishuiSession, val plugin: P?)
@@ -70,7 +72,7 @@ internal class LegacyQishuiSearch<P : Any>(
             }
 
             routes.remove(key)
-            val plugin = if (!snapshot.isLoggedIn && keyword.length <= 1024) approvedPlugin() else null
+            val plugin = if ((allowSignedIn || !snapshot.isLoggedIn) && keyword.length <= 1024) approvedPlugin() else null
             if (plugin != null) {
                 val result = try {
                     pluginPage(plugin, 1)
@@ -99,23 +101,30 @@ internal class LegacyQishuiSearch<P : Any>(
         const val PLAYBACK_DIGEST = "ab2e3eb6ee54787d9498a10f5127e2290c33aa96d7db4c7659070b7b0d51ed81"
         val binding = Binding(
             MusicSource.Qishui, "org.melox.qishui", Regex("[1-9][0-9]{0,31}"),
-            setOf(DIGEST, LRC_DIGEST, PLAYBACK_DIGEST),
+            setOf(DIGEST, LRC_DIGEST, PLAYBACK_DIGEST) + com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.catalogReads(MusicSource.Qishui),
             "legacy_guest_search",
         )
 
-        fun create(context: Context, session: () -> QishuiSession) = LegacyQishuiSearch(
-            session = session,
-            approvedPlugin = {
-                binding.initialize(context)
-                if (!binding.enabled.value) null
-                else (MeloXMusicProviders.create(context)[binding.source] as? PluginMusicProvider)?.takeIf {
-                    binding.approved(it.archiveDigest) && it.supports(MusicCapability.Search)
-                }
-            },
-            pluginSearch = { plugin, query, page, size, stillCurrent ->
-                plugin.searchSongs(query, page, size, stillCurrent)
-            },
-        )
+        fun create(context: Context, session: () -> QishuiSession, car: Boolean = false): LegacyQishuiSearch<PluginMusicProvider> {
+            val selected = if (car) ReviewedQishuiSearch.binding else binding
+            return LegacyQishuiSearch(
+                session = session,
+                approvedPlugin = {
+                    val carBinding = ReviewedQishuiSearch.binding
+                    selected.initialize(context)
+                    carBinding.initialize(context)
+                    if (!selected.enabled.value) null
+                    else (MeloXMusicProviders.pluginsOnly[selected.source] as? PluginMusicProvider)?.takeIf {
+                        selected.approved(it.archiveDigest) && it.supports(MusicCapability.Search) &&
+                            (car || !carBinding.approved(it.archiveDigest))
+                    }
+                },
+                allowSignedIn = car,
+                pluginSearch = { plugin, query, page, size, stillCurrent ->
+                    plugin.searchSongs(query, page, size, stillCurrent)
+                },
+            )
+        }
 
         internal fun legacyTrack(track: MusicTrack): MusicTrack {
             fun legacyId(id: MusicResourceId): MusicResourceId {

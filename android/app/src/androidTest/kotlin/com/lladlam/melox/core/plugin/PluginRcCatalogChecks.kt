@@ -24,7 +24,7 @@ internal object PluginRcCatalogChecks {
             override fun getNoBackupFilesDir(): File = root
         }
         try {
-            PluginRuntime(sandbox, pkg).use { runtime ->
+            fixtureRuntime(sandbox, pkg).use { runtime ->
                 val methods = JSONArray(runtime.invoke("__validate"))
                 val actual = (0 until methods.length()).map { methods.getString(it) }.toSet()
                 check(pkg.manifest.capabilities.flatMap { it.methods }.all { it in actual })

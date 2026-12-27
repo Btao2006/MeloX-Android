@@ -33,7 +33,7 @@ import com.lladlam.melox.ui.state.rememberRetainedPageState
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun MeloXArtistDetailScreen(id: Long, onBack: () -> Unit) {
+internal fun MeloXArtistDetailScreen(id: Long, onBack: () -> Unit, initialName: String? = null, initialArtwork: String? = null) {
     val context = LocalContext.current
     val app = context.applicationContext
     val client = remember(app) {
@@ -95,6 +95,8 @@ internal fun MeloXArtistDetailScreen(id: Long, onBack: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         ArtistDetail(
             artist = detail,
+            initialName = initialName,
+            initialArtwork = initialArtwork,
             followed = followed,
             allSongs = allSongs,
             loading = loading,

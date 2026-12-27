@@ -40,7 +40,7 @@ class PluginSessionAndCryptoPolicyTest {
         ))
         val withSuffix = PluginManifestParser.parse("""{"id":"org.example.media","name":"M","version":"1.0.0","apiVersion":1,"entry":"index.js","capabilities":["playback"],"networkDomains":["api.example.com"],"mediaDomainSuffixes":["cdn.example.com"]}""")
         assertEquals(setOf("cdn.example.com"), withSuffix.mediaDomainSuffixes)
-        PluginHttpBroker(withSuffix).use { broker ->
+        PluginHttpBroker(withSuffix, use = PluginBrokerUse.ResolvingHttp).use { broker ->
             broker.authorizeMediaUrl("https://edge1.cdn.example.com/song.m4a")
             assertThrows(IllegalArgumentException::class.java) {
                 broker.request("""{"url":"https://edge1.cdn.example.com/api"}""")

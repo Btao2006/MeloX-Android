@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.lladlam.melox.core.network.thumbnailArtwork
 import com.lladlam.melox.R
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.library.NeteaseLibraryClient
@@ -116,8 +117,8 @@ internal fun AccountHomeScreen(userId: Long, onBack: () -> Unit) {
     val app = context.applicationContext
     val cookie = remember(app) { { NeteaseSessionStore.readCookie(app) } }
     val details = remember(app) { NeteaseAccountDetailsClient(cookie) }
-    val social = remember(app) { NeteaseSocialExtrasClient(cookie) }
-    val library = remember(app) { NeteaseLibraryClient(cookie) }
+    val social = remember(app) { NeteaseSocialExtrasClient(cookie, context = app) }
+    val library = remember(app) { NeteaseLibraryClient(cookie, context = app) }
     val scope = rememberCoroutineScope()
     var profile by rememberRetainedPageState(userId) { mutableStateOf<MeloXAccountDetail?>(null) }
     var playlists by rememberRetainedPageState(userId) { mutableStateOf<List<NeteasePlaylistSummary>>(emptyList()) }
@@ -135,6 +136,7 @@ internal fun AccountHomeScreen(userId: Long, onBack: () -> Unit) {
         val generation = rankGeneration + 1
         rankGeneration = generation
         period = requested
+        records = emptyList()
         loading = true
         error = null
         runCatching { social.userPlayRecords(userId, requested) }
@@ -199,17 +201,46 @@ internal fun AccountHomeScreen(userId: Long, onBack: () -> Unit) {
         }
 
         if (profile != null) {
+            item(key = "rank-title") {
+                Text(stringResource(R.string.account_listening_rank), fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp, start = 4.dp))
+            }
+            item(key = "rank-period") {
+                MeloXGlassSegmentedControl(
+                    items = listOf(stringResource(R.string.player_rank_week), stringResource(R.string.player_rank_all_time)),
+                    selectedIndex = if (period == MeloXUserPlayRecordPeriod.Week) 0 else 1,
+                    onSelected = { index ->
+                        val requested = if (index == 0) MeloXUserPlayRecordPeriod.Week else MeloXUserPlayRecordPeriod.AllTime
+                        if (requested != period) scope.launch { loadRank(requested) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (loading && records.isEmpty()) {
+                item(key = "rank-loading") {
+                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+            } else if (records.isEmpty() && error == null) {
+                item(key = "rank-empty") {
+                    Text(stringResource(R.string.player_rank_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             val overview = buildAccountListeningOverview(records)
             if (!overview.isEmpty) {
                 item(key = "overview-title") {
-                    Row(
+                    Column(
                         Modifier.fillMaxWidth().padding(top = 12.dp, start = 4.dp, end = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text("听歌概览", fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.profile_overview_title), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        val songs = stringResource(R.string.player_track_count, overview.totalTracks)
+                        // Missing play counts are decoded as zero. Avoid reporting a partial total.
+                        val summary = if (records.all { it.playCount > 0 }) {
+                            songs + " · " + stringResource(R.string.player_play_count, overview.totalPlays)
+                        } else songs
                         Text(
-                            "${overview.totalTracks} 首 · ${overview.totalPlays} 次播放",
+                            summary,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -241,20 +272,6 @@ internal fun AccountHomeScreen(userId: Long, onBack: () -> Unit) {
                         },
                     )
                 }
-            }
-            item(key = "rank-title") {
-                Text(stringResource(R.string.account_listening_rank), fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp, start = 4.dp))
-            }
-            item(key = "rank-period") {
-                MeloXGlassSegmentedControl(
-                    items = listOf(stringResource(R.string.player_rank_week), stringResource(R.string.player_rank_all_time)),
-                    selectedIndex = if (period == MeloXUserPlayRecordPeriod.Week) 0 else 1,
-                    onSelected = { index ->
-                        val requested = if (index == 0) MeloXUserPlayRecordPeriod.Week else MeloXUserPlayRecordPeriod.AllTime
-                        if (requested != period) scope.launch { loadRank(requested) }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
             records.take(100).forEachIndexed { index, record ->
                 item(key = "rank-${period.name}-${record.song.id}") {
@@ -293,7 +310,7 @@ private fun AccountListeningOverviewGrid(
             ) {
                 overview.topArtists.firstOrNull()?.let { leadArtist ->
                     AccountCollageSummaryCard(
-                        title = "热门艺人",
+                        title = stringResource(R.string.profile_top_artists),
                         headline = leadArtist.name,
                         subtitle = overview.topArtists.take(3).joinToString(" · ") { it.name },
                         artworks = overview.topArtists.mapNotNull { it.artworkUrl }.distinct().take(4),
@@ -303,7 +320,7 @@ private fun AccountListeningOverviewGrid(
                 }
                 overview.topAlbums.firstOrNull()?.let { leadAlbum ->
                     AccountCollageSummaryCard(
-                        title = "热门专辑",
+                        title = stringResource(R.string.profile_top_albums),
                         headline = leadAlbum.name,
                         subtitle = overview.topAlbums.take(3).joinToString(" · ") { it.name },
                         artworks = overview.topAlbums.mapNotNull { it.artworkUrl }.distinct().take(4),
@@ -322,9 +339,9 @@ private fun AccountListeningOverviewGrid(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("常听曲目", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                        Text(stringResource(R.string.profile_top_tracks), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                         Text(
-                            "点击播放",
+                            stringResource(R.string.profile_tap_to_play),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -342,7 +359,7 @@ private fun AccountListeningOverviewGrid(
                                 verticalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 AsyncImage(
-                                    model = record.song.artworkUrl,
+                                    model = thumbnailArtwork(record.song.artworkUrl),
                                     contentDescription = record.song.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -475,7 +492,7 @@ private fun AccountHero(profile: MeloXAccountDetail, playlistCount: Int) {
             Row(Modifier.fillMaxWidth().padding(top = 5.dp)) {
                 AccountMetric(profile.follows, stringResource(R.string.account_following), Modifier.weight(1f))
                 AccountMetric(profile.followers, stringResource(R.string.account_followers), Modifier.weight(1f))
-                AccountMetric(profile.playlistCount.takeIf { it > 0 } ?: playlistCount, stringResource(R.string.account_playlists), Modifier.weight(1f))
+                AccountMetric(playlistCount, stringResource(R.string.account_playlists), Modifier.weight(1f))
             }
         }
     }
@@ -494,12 +511,14 @@ private fun AccountRankRow(index: Int, record: MeloXUserPlayRecord, onClick: () 
     MeloXGlassCard(Modifier.fillMaxWidth(), onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${index + 1}", modifier = Modifier.size(30.dp), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-            AsyncImage(record.song.artworkUrl, null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
+            AsyncImage(thumbnailArtwork(record.song.artworkUrl), null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
             Column(Modifier.weight(1f).padding(start = 11.dp)) {
                 Text(record.song.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(record.song.artists, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(stringResource(R.string.player_play_count, record.playCount), style = MaterialTheme.typography.labelMedium)
+            if (record.playCount > 0) {
+                Text(stringResource(R.string.player_play_count, record.playCount), style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 }
@@ -508,7 +527,7 @@ private fun AccountRankRow(index: Int, record: MeloXUserPlayRecord, onClick: () 
 private fun AccountPlaylistRow(playlist: NeteasePlaylistSummary, onClick: () -> Unit) {
     MeloXGlassCard(Modifier.fillMaxWidth(), onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AsyncImage(playlist.coverUrl, null, contentScale = ContentScale.Crop, modifier = Modifier.size(54.dp).clip(RoundedCornerShape(11.dp)))
+            AsyncImage(thumbnailArtwork(playlist.coverUrl), null, contentScale = ContentScale.Crop, modifier = Modifier.size(54.dp).clip(RoundedCornerShape(11.dp)))
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 Text(playlist.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(stringResource(R.string.player_track_count, playlist.trackCount), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

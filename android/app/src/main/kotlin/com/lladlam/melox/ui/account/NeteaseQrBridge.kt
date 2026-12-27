@@ -124,19 +124,26 @@ internal object NeteaseQrBridge {
       }, wait);
     } catch(e){}
   }
-  function start(){
-    s.stage = 'unikey';
-    push();
+  // unikey 申请带一次性重试：DOMContentLoaded 一早就发请求，万一服务端 cookie /
+  // 网络还没就绪，等 2s 再试一次；只在首拍失败时触发，请求节奏不放大。
+  function requestUnikey(attempt){
     post('/api/login/qrcode/unikey?type=1', 'type=1')
       .then(function(t){
         s.seen++;
-        s.unikey = grabUnikey(t);
-        if (s.unikey) {
+        if (s.unikey) return; // 上一拍已成功，忽略迟到响应
+        var u = grabUnikey(t);
+        if (u) {
+          s.unikey = u;
           s.stage = 'ready';
-          L('key ' + s.unikey.slice(0, 6));
+          L('key ' + u.slice(0, 6));
           push();
           poll();
           schedulePoll();
+        } else if (attempt < 1) {
+          s.stage = 'unikeyRetry' + (attempt + 1);
+          L('retry');
+          push();
+          setTimeout(function(){ requestUnikey(attempt + 1); }, 2000);
         } else {
           s.stage = 'unikeyFail';
           s.err = String(t || '').slice(0, 160);
@@ -144,11 +151,36 @@ internal object NeteaseQrBridge {
           push();
         }
       })
-      .catch(function(e){ s.stage = 'unikeyErr'; s.err = String(e); L('unikeyErr'); push(); });
+      .catch(function(e){
+        if (attempt < 1) {
+          s.stage = 'unikeyNetRetry';
+          L('netRetry');
+          push();
+          setTimeout(function(){ requestUnikey(attempt + 1); }, 2000);
+        } else {
+          s.stage = 'unikeyErr';
+          s.err = String(e);
+          L('unikeyErr');
+          push();
+        }
+      });
   }
-  // 页面可能还在导航，等 load 之后再发，避免请求打在即将卸载的 document 上。
-  if (document.readyState === 'complete') { setTimeout(start, 200); }
-  else { window.addEventListener('load', function(){ setTimeout(start, 300); }); }
+  function start(){
+    s.stage = 'unikey';
+    push();
+    requestUnikey(0);
+  }
+  // 不等 load（整页资源加载完），DOM 一解析完就申请 unikey：unikey 只依赖
+  // 同源 + cookie，与页面渲染无关 —— 省掉的是 SPA 图片 / 媒体 / 统计脚本那
+  // 段尾巴（通常 1~3s）。若期间发生导航丢 key，onPageFinished 会重注入换新码。
+  function whenReady(fn){
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', function(){ setTimeout(fn, 50); });
+    } else {
+      setTimeout(fn, 50); // interactive / complete 都已越过 DOMContentLoaded
+    }
+  }
+  whenReady(start);
   return 1;
 })();
 """

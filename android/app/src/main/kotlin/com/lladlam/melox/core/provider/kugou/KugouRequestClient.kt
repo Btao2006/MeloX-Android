@@ -1,5 +1,7 @@
 package com.lladlam.melox.core.provider.kugou
 
+import com.lladlam.melox.core.network.singleUse
+import com.lladlam.melox.core.network.singleDispatch
 import java.io.IOException
 import java.security.MessageDigest
 import okhttp3.HttpUrl
@@ -31,6 +33,7 @@ internal class KugouRequestClient(
         headers: Map<String, String> = emptyMap(),
         includeDefaults: Boolean = true,
         sign: Boolean = true,
+        expected: KugouSession? = null,
     ): JSONObject = execute(
         method = "GET",
         baseUrl = baseUrl,
@@ -40,6 +43,7 @@ internal class KugouRequestClient(
         headers = headers,
         includeDefaults = includeDefaults,
         sign = sign,
+        expected = expected,
     )
 
     fun post(
@@ -50,6 +54,7 @@ internal class KugouRequestClient(
         headers: Map<String, String> = emptyMap(),
         includeDefaults: Boolean = true,
         sign: Boolean = true,
+        expected: KugouSession? = null,
     ): JSONObject = execute(
         method = "POST",
         baseUrl = baseUrl,
@@ -59,6 +64,7 @@ internal class KugouRequestClient(
         headers = headers,
         includeDefaults = includeDefaults,
         sign = sign,
+        expected = expected,
     )
 
     /** POST with query/form parameters and no request body (e.g. daily VIP claim). */
@@ -69,6 +75,7 @@ internal class KugouRequestClient(
         headers: Map<String, String> = emptyMap(),
         includeDefaults: Boolean = true,
         sign: Boolean = true,
+        expected: KugouSession? = null,
     ): JSONObject = execute(
         method = "POST",
         baseUrl = baseUrl,
@@ -78,6 +85,7 @@ internal class KugouRequestClient(
         headers = headers,
         includeDefaults = includeDefaults,
         sign = sign,
+        expected = expected,
     )
 
     /**
@@ -135,6 +143,8 @@ internal class KugouRequestClient(
         }
     }
 
+    private val writes by lazy { httpClient.singleDispatch() }
+
     private fun execute(
         method: String,
         baseUrl: String,
@@ -144,8 +154,10 @@ internal class KugouRequestClient(
         headers: Map<String, String>,
         includeDefaults: Boolean,
         sign: Boolean,
+        expected: KugouSession? = null,
     ): JSONObject {
         val session = sessionProvider()
+        if (expected != null) check(session == expected) { "酷狗账号已切换" }
         val platform = session.platform
         val clientTime = (System.currentTimeMillis() / 1_000L).toString()
         val requestParams = linkedMapOf<String, String>()
@@ -179,15 +191,17 @@ internal class KugouRequestClient(
             .header("Cookie", cookieHeader(session))
         headers.forEach(builder::header)
 
+        if (expected != null) builder.header(com.lladlam.melox.core.network.RetryInterceptor.NO_RETRY_HEADER, "true")
         val request = if (method == "POST") {
             builder.post(
-                body.orEmpty().toRequestBody("application/json; charset=utf-8".toMediaType()),
+                body.orEmpty().toRequestBody("application/json; charset=utf-8".toMediaType()).let { if (expected == null) it else it.singleUse() },
             ).build()
         } else {
             builder.get().build()
         }
 
-        httpClient.newCall(request).execute().use { response ->
+        if (expected != null) check(sessionProvider() == expected)
+        (if (expected == null) httpClient else writes).newCall(request).execute().use { response ->
             val responseBody = response.body.string()
             if (response.code == 401 || response.code == 403) {
                 throw KugouAuthException("酷狗音乐登录状态已失效，请重新登录")

@@ -74,9 +74,9 @@ object MeloXListenTogetherCoordinator {
         private val mainHandler = Handler(Looper.getMainLooper())
         private val mainExecutor = Executor { command -> mainHandler.post(command) }
         private val cookieProvider = { NeteaseSessionStore.readCookie(appContext) }
-        private val ops = NeteaseMusicOperationsClient(cookieProvider = cookieProvider)
-        private val transport = NeteaseListenTogetherTransport(cookieProvider = cookieProvider)
-        private val library = NeteaseLibraryClient(cookieProvider = cookieProvider)
+        private val ops = NeteaseMusicOperationsClient(cookieProvider = cookieProvider, context = appContext)
+        private val transport = NeteaseListenTogetherTransport(cookieProvider = cookieProvider, context = appContext)
+        private val library = NeteaseLibraryClient(cookieProvider = cookieProvider, context = appContext)
         private val account = NeteaseSearchClient(cookieProvider = cookieProvider)
         private val commandSequence = AtomicInteger(1)
         private val commandMutex = Mutex()
@@ -243,7 +243,7 @@ object MeloXListenTogetherCoordinator {
                     continue
                 }
 
-                runCatching { transport.playback(activeRoom.id) }
+                runCatching { transport.playback(activeRoom.id, cookie) }
                     .onSuccess { snapshot ->
                         failures = 0
                         mutableState.value = mutableState.value.copy(
@@ -266,8 +266,10 @@ object MeloXListenTogetherCoordinator {
         }
 
         private suspend fun refreshRoomStatus() {
+            val expected = cookieProvider()
             runCatching { ops.listenTogetherRoomStatus() }
                 .onSuccess { latest ->
+                    if (expected != cookieProvider()) return@onSuccess
                     if (latest == null) {
                         resetRoom()
                         return@onSuccess
@@ -440,8 +442,11 @@ object MeloXListenTogetherCoordinator {
             if (solo) return
             val activeRoom = room ?: return
             val active = controller ?: return
+            val expected = lastCookie ?: return
+            if (expected != cookieProvider()) return
             scope.launch {
                 commandMutex.withLock {
+                    if (room?.id != activeRoom.id || expected != cookieProvider()) return@withLock
                     runCatching {
                         transport.reportCommand(
                             roomId = activeRoom.id,
@@ -451,6 +456,7 @@ object MeloXListenTogetherCoordinator {
                             formerSongId = formerSongId,
                             targetSongId = targetSongId,
                             clientSequence = commandSequence.getAndIncrement(),
+                            expected = expected,
                         )
                     }.onFailure(::recordFailure)
                 }
@@ -468,6 +474,8 @@ object MeloXListenTogetherCoordinator {
 
         private suspend fun reportQueueNow(activeRoom: MeloXListenTogetherRoom) {
             val active = controller ?: return
+            val expected = lastCookie ?: return
+            if (expected != cookieProvider()) return
             val selfId = currentUserId() ?: return
             val actual = mediaIds(active)
             if (actual.isEmpty()) return
@@ -475,6 +483,7 @@ object MeloXListenTogetherCoordinator {
             val display = if (shuffle) displayOrderIds(active).ifEmpty { actual } else actual
             val random = if (shuffle) actual else display
             playlistMutex.withLock {
+                if (room?.id != activeRoom.id || expected != cookieProvider()) return@withLock
                 runCatching {
                     transport.reportPlaylist(
                         roomId = activeRoom.id,
@@ -482,6 +491,7 @@ object MeloXListenTogetherCoordinator {
                         version = playlistVersion++,
                         displaySongIds = display,
                         randomSongIds = random,
+                        expected = expected,
                     )
                 }.onFailure(::recordFailure)
             }
@@ -495,19 +505,27 @@ object MeloXListenTogetherCoordinator {
             val songId = (if (solo) roomHeartbeatSongId else localSongId) ?: return
             val isPlaying = if (solo) roomHeartbeatIsPlaying else active.isPlaying
             val progressMs = if (solo) roomHeartbeatProgressMs else active.currentPosition
+            val expected = lastCookie ?: return
+            if (room?.id != activeRoom.id || expected != cookieProvider()) return
             runCatching {
                 transport.heartbeat(
                     roomId = activeRoom.id,
                     songId = songId,
                     isPlaying = isPlaying,
                     progressMs = progressMs.coerceAtLeast(0L),
+                    expected = expected,
                 )
             }.onFailure(::recordFailure)
         }
 
         private suspend fun currentUserId(): Long? {
+            val expected = lastCookie ?: return null
+            if (expected != cookieProvider()) return null
             cachedUserId?.let { return it }
-            val resolved = runCatching { account.accountProfile().userId }.getOrNull()
+            val resolved = try { account.accountProfile(expected).userId }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { null }
+            if (expected != cookieProvider()) return null
             if (resolved != null && resolved > 0L) cachedUserId = resolved
             return resolved
         }

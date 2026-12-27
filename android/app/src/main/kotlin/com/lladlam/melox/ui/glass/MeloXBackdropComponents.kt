@@ -15,14 +15,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ColorMatrixColorFilter
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 // `util.lerp` 是 Float 版本，`graphics.lerp` 是 Color 版本 —— 参数类型不同，可共存。
@@ -37,6 +42,8 @@ import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.colorControls
+import com.kyant.backdrop.effects.colorFilter
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
@@ -152,7 +159,7 @@ internal const val BOTTOM_GLASS_SURFACE_ALPHA = 0.52f
  * 水珠 `lens` 的等比换算系数 = MeloX 水珠高 ÷ kyant0 官方基准水珠高。
  *
  * kyant0 `LiquidBottomTabs` 水珠 56dp、`lens(10dp, 14dp, chromatic=true)`；
- * BiliNext 水珠 47dp ⇒ 写死 `lens(8.4dp, 11.8dp)`（= ×0.839）。
+ * 旧档水珠 47dp ⇒ 曾写死 `lens(8.4dp, 11.8dp)`（= ×0.839）。
  * MeloX 水珠 = `navHeight(展开 57dp) − 8dp` = **49dp** ⇒ **49/56 = 0.875**。
  *
  * ⚠ `refractionHeight` 是「从水珠轮廓向内取样的深度」。水珠越小，同一条「胶囊边 ↔
@@ -172,6 +179,81 @@ internal const val MeloXDropletLensScale = 49f / 56f
 @Composable
 internal fun bottomGlassSurfaceColor(): Color =
     bottomGlassFallbackColor().copy(alpha = BOTTOM_GLASS_SURFACE_ALPHA)
+
+/* ------------------------------------------------------------------------------------------
+ * 毛玻璃档的「透明 ↔ 色调」档位 → (blur 半径, 涂层 alpha 倍率)
+ *
+ * 🔴 2026-12-12（用户：「把毛玻璃底栏的透明度接入设置，不然只有概览区才生效」）
+ *   设置页那根滑杆的档位（`glassDiffusion`）以前只喂给概览卡，真正的底栏还写死
+ *   8dp + 0.52。这里把档位翻译成两个绘制量，由 `meloXLiquidBottomBar` 的毛玻璃分支
+ *   统一取用 ⇒ 底栏 / 迷你栏 / 导航胶囊 / 搜索球全部跟着设置走。
+ *
+ * ⚠ **两个映射在 d = 0.5（库默认档）时都精确等于旧行为**，所以没动过滑杆的用户
+ *   逐像素不变；只有主动往「透明」或「色调」拖才会看出差别。
+ * ------------------------------------------------------------------------------------------ */
+
+/** 毛玻璃档 blur 半径：d=0 → 2dp（更清透）… d=.5 → 8dp（原常量）… d=1 → 14dp（更浑浊）。 */
+internal fun frostedGlassBlurRadius(diffusion: Float): Dp =
+    (8f + (diffusion.coerceIn(0f, 1f) - .5f) * 12f).dp
+
+/**
+ * 毛玻璃档涂层 alpha **倍率**：d=0 → 0.62×（更透明）… d=.5 → 1.0×（原样）… d=1 → 1.39×（更实）。
+ *
+ * 用倍率而不是绝对 alpha：各调用点底色浓度不一样，倍率能保留它们各自的基准，
+ * 只按档位整体加浓/减淡。
+ */
+internal fun frostedGlassAlphaScale(diffusion: Float): Float =
+    1f + (diffusion.coerceIn(0f, 1f) - .5f) * .77f
+
+/**
+ * Glasmio 中性导航材质的 **face 矩阵**，复刻 iOS 27 的 Regular 配方
+ * （`NavigationMaterialRenderer.kt:322-333` 的 `endpoint_navigationMaterialFaceRaw`）。
+ *
+ * ### 为什么必须是颜色矩阵，而不是「再叠几层色」
+ * Glasmio 底栏不是「背板 + 半透明白纱」，而是**对采样背板本身做色调重映射**：
+ * ```
+ * lum = dot(c, (0.2126, 0.7152, 0.0722))
+ * c   = lum*(white-black) + black + (c-lum)*saturation
+ * c   = mix(c, white, faceFillAlpha)
+ * ```
+ * Regular 浅色：`saturation 1.2 / black 0.4 / white 1.03 / 白 fill 20%`。
+ * 语义是「暗部抬到 0.4、白场压到 1.03、饱和提到 1.2」——背板内容**仍然透得出来**
+ * （这就是通透感），只是被拉亮拉平，而不是被盖死。
+ *
+ * MeloX 现状 `drawRect(surfaceColor @0.52)` 是**覆盖**：背板被白纱直接盖住，
+ * 所以看上去永远是「一层涂层」，无论怎么调 alpha 都不会有 Glasmio 的层次。
+ *
+ * ### 矩阵推导
+ * 设 `k = white - black`、`s = saturation`，每通道：
+ * `out = s*C + (k - s)*lum + black`，其中 `lum = .2126R + .7152G + .0722B`。
+ * 故 `(k-s)*lum` 展开成三个亮度权重系数；最后乘 `(1 - fillA)` 并把 `fillA`
+ * 加到偏移位（等价 `mix(c, white, fillA)`）。
+ *
+ * ⚠ 深色配方（`1.3 / .125 / 1.125 / fill 0`）在 Glasmio 里还有 `luminanceRollOff`
+ *   压亮，本移植**未含**该非线性项 ⇒ 深色观感会略亮于 Glasmio，属已知偏差。
+ */
+private fun glasmioFaceMatrix(tone: Float): ColorMatrix {
+    val t = tone.coerceIn(0f, 1f)
+    val s = lerp(1.2f, 1.3f, t)
+    val black = lerp(0.4f, 0.125f, t)
+    val white = lerp(1.03f, 1.125f, t)
+    val fill = lerp(0.2f, 0f, t)
+    val k = white - black
+    val m = k - s
+    val wr = 0.2126f
+    val wg = 0.7152f
+    val wb = 0.0722f
+    val a = 1f - fill
+    val offset = black * a + fill
+    return ColorMatrix(
+        floatArrayOf(
+            (s + m * wr) * a, (m * wg) * a, (m * wb) * a, 0f, offset,
+            (m * wr) * a, (s + m * wg) * a, (m * wb) * a, 0f, offset,
+            (m * wr) * a, (m * wg) * a, (s + m * wb) * a, 0f, offset,
+            0f, 0f, 0f, 1f, 0f,
+        )
+    )
+}
 
 /** Shared interaction state for a liquid surface and the content that rides on it. */
 class MeloXLiquidInteraction internal constructor(
@@ -258,6 +340,12 @@ fun Modifier.meloXLiquidButton(
     lensRadius: Dp? = null,
     refractionHeight: Dp? = null,
     interaction: MeloXLiquidInteraction? = null,
+    /** -1 = 默认边缘高光；0 = 关闭边缘高光（白环）。 */
+    edgeHighlightAlpha: Float = -1f,
+    /** 毛玻璃档专用模糊半径（液态档仍用 `spec.blurRadius`）。见 `meloXGlassSurface`。 */
+    frostedBlurRadius: Dp? = null,
+    /** 毛玻璃档专用提饱和倍数（1f = 不处理）。见 `meloXGlassSurface`。 */
+    frostedSaturation: Float = 1f,
 ): Modifier {
     val baseSpec = MeloXGlassSpec.forMaterial(material)
     val animationScope = rememberCoroutineScope()
@@ -280,8 +368,11 @@ fun Modifier.meloXLiquidButton(
         ),
         pressProgress = if (enabled) interactiveHighlight.pressProgress else 0f,
         dragOffset = if (enabled) interactiveHighlight.offset else Offset.Zero,
-    ).then(if (enabled && !MeloXSettingsRuntime.frostedGlassEnabled) interactiveHighlight.modifier else Modifier)
-        .then(if (enabled && !MeloXSettingsRuntime.frostedGlassEnabled) interactiveHighlight.gestureModifier else Modifier)
+        edgeHighlightAlpha = edgeHighlightAlpha,
+        frostedBlurRadius = frostedBlurRadius,
+        frostedSaturation = frostedSaturation,
+    ).then(if (enabled && !meloXChromeFrosted()) interactiveHighlight.modifier else Modifier)
+        .then(if (enabled && !meloXChromeFrosted()) interactiveHighlight.gestureModifier else Modifier)
 }
 
 /** Applies the same optical press/drag transform to content placed over liquid glass. */
@@ -313,6 +404,29 @@ fun Modifier.meloXGlassSurface(
     pressProgress: Float = 0f,
     dragOffset: Offset = Offset.Zero,
     spec: MeloXGlassSpec = MeloXGlassSpec.forMaterial(material),
+    /** -1 = 默认边缘高光；0 = 关闭边缘高光（白环）。 */
+    edgeHighlightAlpha: Float = -1f,
+    /**
+     * **毛玻璃档专用**的模糊半径覆盖（液态档仍读 `spec.blurRadius`）。
+     *
+     * 🔴 2026-12-13（用户：「材质选择了毛玻璃，返回按钮的模糊度好像没有跟随」）：
+     *   顶栏的普通档是 `MeloXTopBlurPlainRadius`（11dp）+ `MeloXTopBlurPlainSaturation`
+     *   （2.1 倍），而玻璃控件的 `spec.blurRadius` 只有 2dp —— 那是给**液态档**配的
+     *   （液态靠 lens 折射出质感，糊度只需一点）。切到毛玻璃档后没有 lens，
+     *   只剩 2dp 糊 ⇒ 按钮几乎是一块实心圆片，与顶栏那种糊明显不是一套。
+     *   ⇒ 毛玻璃档单独给半径，不污染 `spec`（否则液态档也会被糊成 11dp）。
+     *   null = 用 `spec.blurRadius`（既有控件零变化）。
+     */
+    frostedBlurRadius: Dp? = null,
+    /**
+     * **毛玻璃档专用**的提饱和倍数（`colorControls` 的 saturation 通道，1f = 不处理）。
+     *
+     * 均匀高斯会把邻近色平均掉，chroma 随之下降；顶栏普通档用
+     * `MeloXTopBlurPlainSaturation` 把色度往外扩回来，控件要跟它同口径才不像另一套。
+     * ⚠ kyant 的 `vibrancy()` 是**固定 1.5** 的矩阵，没法传倍数 ⇒ 用 `colorControls`
+     *   只走 saturation（brightness 0、contrast 1 不改变明暗）。
+     */
+    frostedSaturation: Float = 1f,
 ): Modifier {
     val backdrop = meloXGlassBackdrop()
     val alphaScale = if (enabled) 1f else 0.48f
@@ -336,17 +450,28 @@ fun Modifier.meloXGlassSurface(
         }
         return background(stableSurface, shape)
     }
-    if (MeloXSettingsRuntime.frostedGlassEnabled) {
+    if (meloXChromeFrosted()) {
+        // 描边要跟着明暗过渡走 ⇒ 组合期读一次（onDrawSurface 是绘制 lambda，调不了 @Composable）。
+        val frostTone = bottomBarTone()
         return drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
-            effects = { blur(spec.blurRadius.toPx()) },
+            effects = {
+                // 先提色再糊（与顶栏普通档同序：`backdropVibrancy` 在 `backdropBlur` 之前）。
+                if (frostedSaturation != 1f) colorControls(0f, 1f, frostedSaturation)
+                blur((frostedBlurRadius ?: spec.blurRadius).toPx())
+            },
             highlight = null,
             shadow = null,
             innerShadow = null,
             onDrawSurface = {
                 if (tint != Color.Unspecified) drawRect(tint.copy(alpha = tint.alpha * alphaScale))
                 if (surfaceColor != Color.Unspecified) drawRect(surfaceColor.copy(alpha = surfaceColor.alpha * alphaScale))
+                // ★ 2026-12-12（用户：「有些地方还是没有描边」）：毛玻璃档的**所有**
+                //   `meloXGlassSurface` 面（导航胶囊 / 搜索球 / 侧栏 / 各种玻璃面板）
+                //   都补上轮廓。液态档靠 `Highlight` 给出边缘，毛玻璃档这里是 null ⇒
+                //   不加就完全没有轮廓。配方与底栏同一份（`drawMeloXGlassEdge`）。
+                drawMeloXGlassEdge(shape, frostTone)
             },
         )
     }
@@ -367,7 +492,8 @@ fun Modifier.meloXGlassSurface(
         },
         highlight = {
             Highlight.Default.copy(
-                alpha = ((if (dark) 0.32f else 0.48f) + 0.30f * p)
+                alpha = if (edgeHighlightAlpha >= 0f) edgeHighlightAlpha
+                else ((if (dark) 0.32f else 0.48f) + 0.30f * p)
                     .coerceAtMost(1f),
             )
         },
@@ -468,6 +594,116 @@ fun Modifier.meloXContentSurface(
         surfaceColor
     }
     return background(color, shape)
+}
+
+/**
+ * 玻璃面板的**轮廓描边**（液态档 / 毛玻璃档共用，单一真相源）。
+ *
+ * ### 为什么必须沿「形状轮廓」描边，而不是沿矩形边界
+ * 旧实现是 `drawRect(brush, style = Stroke(w))` —— 画的是**层的矩形边界**，而
+ * `drawBackdrop` 会把整个节点按 `shape` 裁掉（`clip = true; shape`）。胶囊两端的
+ * 圆头区域里，矩形的左/右两条边**整段落在形状之外**，被裁得一点不剩 ⇒
+ * 「直边有边、两头没边」。这就是用户 2026-12-12 说的「有些地方还是没有描边」。
+ * 换成 `shape.createOutline()` + `drawOutline()` 后，笔画是**沿轮廓走的闭合路径**，
+ * 圆头 / 圆角 / squircle 全都连续。
+ *
+ * ### 配方照搬 Sonify 的 iOS 27 双层描边
+ * 参考 `Sonify-ref/Sonify-master/app/src/main/java/yos/music/player/ui/widgets/liquid/Ios27GlassEdge.kt`
+ * （`Modifier.ios27GlassEdge`）。它不是「一道渐变」，而是**两层**：
+ *   ① **内倒角**：`BlendMode.Plus`（加法）的白色羽化边，上缘强、下缘弱、中段透明
+ *      ⇒ 左右两侧中段自然不着色，只在上/下缘发亮，所以「通透加亮」而不是「死白」；
+ *   ② **外圈暗环**：整圈连续的一道 `SrcOver`。Sonify 用「黑 0.18 + ColorBurn 灰」
+ *      保证在任意背景上都压得出深色轮廓；本文件按明暗取色（浅 → 黑环 / 深 → 白环），
+ *      因为纯 ColorBurn 在深色背景上会把边缘压成纯黑、反而看不见。
+ * 两层缺一不可：只有亮边会「飘」，只有暗边会「脏」。
+ *
+ * ⚠ 宽度是**裁前**值：层的裁剪会吃掉外侧一半，所以 `rimHalf` 取 0.36dp（与 Sonify
+ *   的 `rimHalfPx` 同值）⇒ 实际可见 0.36dp。⛔ 不要为了「更明显」直接翻倍，
+ *   那会把内倒角挤进内容区。
+ * ⚠ 绘制顺序必须是「先倒角、后暗环」：暗环是半透明的，最后画才压得住倒角溢出的那圈。
+ *
+ * @param shape 必须与该玻璃面材质层用的形状**完全一致**（轮廓按它求）。
+ * @param tone  0 = 浅色 … 1 = 深色（`bottomBarTone()`，随主题过渡连续取值）。
+ */
+private fun DrawScope.drawMeloXGlassEdge(shape: Shape, tone: Float) {
+    if (size.minDimension <= 0f) return
+    drawMeloXGlassEdge(
+        outline = shape.createOutline(size, layoutDirection, this),
+        extent = size.minDimension,
+        tone = tone,
+        alpha = 1f,
+        top = 0f,
+        bottom = size.height,
+    )
+}
+
+/**
+ * 描边的**显式轮廓**版本。
+ *
+ * 与上面那个 `(shape, tone)` 重载是**同一份配方**，区别只在于几何从哪来：
+ *   · 静态玻璃面（底栏 / 迷你栏 / 搜索球）的 `DrawScope.size` 就是玻璃面本身，
+ *     可以直接按 `shape` 求轮廓、按 `0..height` 求渐变；
+ *   · 转场层（`PlayerTransitionGlass`）的玻璃面只是宿主画布里的一块区域，
+ *     `DrawScope.size` 是整屏 ⇒ 轮廓必须由调用方传进来，渐变也必须按**玻璃面的上下缘**
+ *     求，否则内倒角会画在屏幕顶端而不是迷你栏顶边。
+ *
+ * [alpha] 是整条描边的统一强度，三层同时线性缩放（`lerp` 对 alpha 是线性的，
+ * 所以「先缩放端点再插值」与「插值后缩放」等价）。
+ * 转场期用它把描边从 0 连续抬到 1：落定帧 `alpha = 1` 时与静态迷你栏**逐像素同源**。
+ *
+ * ⚠ 与已被撤销的 R60 不是一回事：R60 淡的是**整个转场玻璃层的绘制 alpha**（真机上
+ *   「玻璃直接消失一瞬」），这里只淡**描边这一圈**，玻璃本体（模糊 + 涂层）不参与。
+ */
+internal fun DrawScope.drawMeloXGlassEdge(
+    outline: Outline,
+    extent: Float,
+    tone: Float,
+    alpha: Float,
+    top: Float,
+    bottom: Float,
+) {
+    if (extent <= 0f || alpha <= 0.001f) return
+    val minHalf = extent / 2f
+    val rimHalf = 0.36f.dp.toPx().coerceAtLeast(1f).coerceAtMost(minHalf)
+    val bevelHalf = (rimHalf + 0.55f.dp.toPx()).coerceAtMost(minHalf)
+
+    // ① 内倒角：加法白，上缘强 / 中段透明 / 下缘弱（左右中段自然不着色）。
+    drawOutline(
+        outline = outline,
+        brush = Brush.verticalGradient(
+            0f to Color.White.copy(alpha = lerp(0.26f, 0.20f, tone) * alpha),
+            0.42f to Color.Transparent,
+            0.58f to Color.Transparent,
+            1f to Color.White.copy(alpha = lerp(0.15f, 0.10f, tone) * alpha),
+            startY = top,
+            endY = bottom,
+        ),
+        style = Stroke(width = bevelHalf * 2f),
+        blendMode = BlendMode.Plus,
+    )
+    // ② 外圈暗环：整圈连续（含两端圆头）。
+    drawOutline(
+        outline = outline,
+        color = lerp(
+            Color.Black.copy(alpha = 0.20f * alpha),
+            Color.White.copy(alpha = 0.18f * alpha),
+            tone,
+        ),
+        style = Stroke(width = rimHalf * 2f),
+        blendMode = BlendMode.SrcOver,
+    )
+    // ③ Sonify 外圈的第二笔：`ColorBurn` 灰。只叠在浅色侧 —— ColorBurn 在深色背景上
+    //    会把边缘直接压成纯黑（等于没有边），深色档由 ② 的白环负责。
+    //    这一笔是「轮廓硬不硬」的关键：SrcOver 黑只做减法，ColorBurn 会把亮面压到
+    //    接近中性灰，边缘在任何底色上都读得出来。
+    if (tone < 0.98f) {
+        drawOutline(
+            outline = outline,
+            color = Color(0.70f, 0.70f, 0.70f, 0.95f * (1f - tone) * alpha),
+            style = Stroke(width = rimHalf * 2f),
+            blendMode = BlendMode.ColorBurn,
+        )
+    }
 }
 
 /** Official LiquidBottomTabs-style outer panel.
@@ -600,6 +836,27 @@ fun Modifier.meloXLiquidBottomBar(
      *     不会重现那条故障。
      */
     blurRadius: Dp = 2.dp,
+    /**
+     * **毛玻璃档**（`meloXChromeFrosted() == true`）的「透明 ↔ 色调」档位，0..1。
+     *
+     * `null`（默认）= **跟随全局「材质」设置**（`MeloXSettingsRuntime.glassDiffusion`），
+     * 也就是设置页那根滑杆；传值 = 本面临时用这个档位（只有设置页的实时预览需要）。
+     *
+     * 🔴 2026-12-12 第二轮（用户：「把毛玻璃底栏的透明度接入设置，不然只有概览区才生效」）
+     *   之前只有设置页概览卡把档位当参数传进来 ⇒ 真正的底栏 / 迷你栏 / 导航胶囊
+     *   全都还写死 8dp + 0.52 涂层，滑杆只改预览，等于没接线。
+     *   现在改成：**档位来自全局设置，所有毛玻璃面共用一份**，预览只是把拖拽中的临时值覆盖进来。
+     *
+     *   ### 档位 → 两个量（缺一不可，Apple 的 Clear/Tinted 就是同时动这两样）
+     *   · blur 半径：`8dp + (d - .5) × 12` ⇒ d=0 → 2dp（更清透）、.5 → 8dp（原常量）、1 → 14dp；
+     *   · 涂层 alpha **倍率**：`1 + (d - .5) × .77` ⇒ d=0 → 0.62×、.5 → 1.0×、1 → 1.39×。
+     *     用**倍率**而不是绝对 alpha，是为了尊重各调用点自己的底色。
+     *   ⚠ 两个映射在 **d = 0.5 时都精确等于旧行为**（8dp / 1.0×）⇒ 老用户没动过滑杆时
+     *     逐像素不变，只有主动调过才看得出差别。
+     *   ⛔ 别在设置页里另写一份 `drawBackdrop + blur`：底栏的涂层 / 无 highlight /
+     *      无 shadow 都是调过的，各写一套必然和底栏观感不一致。
+     */
+    frostedDiffusion: Float? = null,
     exportedBackdrop: LayerBackdrop? = null,
     /**
      * 显式指定本面要采样的背板；null = 照旧走 `meloXGlassBackdrop()`（读
@@ -636,6 +893,16 @@ fun Modifier.meloXLiquidBottomBar(
      * ⚠ 只能有一个面传它（现在只有导航胶囊），否则会互相覆盖。
      */
     luminanceLayer: GraphicsLayer? = null,
+    /**
+     * 是否叠加 **Glasmio 中性导航材质的填充链**（`#F8F8` Luminosity → `#444` Plus
+     * → container），替代目前的单层 `drawRect(surfaceColor)`。
+     *
+     * 默认 **true**（port/glasmio 全量移植）：nav 胶囊 / 搜索键 / 迷你栏 / 侧栏 /
+     * 资料库分段条全部走同一套 Glasmio face 材质，避免面板之间观感不一致。
+     *
+     * 传 false 可退回旧的 `vibrancy + 0.52 白纱` 组合（保留作 A/B 与回退）。
+     */
+    glasmioFills: Boolean = true,
 ): Modifier {
     // ⚠ 显式背板优先（overlay 副本与稳态节点同源，见 `backdropOverride` 的说明）；
     //   但仍要过硬件加速判定：不可用时必须走下面的不透明回落，否则软件渲染下
@@ -652,11 +919,18 @@ fun Modifier.meloXLiquidBottomBar(
         val stableSurface = surfaceColor.compositeOver(MaterialTheme.colorScheme.background)
         return background(stableSurface, shape)
     }
-    if (MeloXSettingsRuntime.frostedGlassEnabled) {
+    if (meloXChromeFrosted()) {
+        // 档位：调用方显式给了就用它（设置页拖拽中的实时预览），否则跟随全局「材质」设置。
+        val d = frostedDiffusion ?: MeloXSettingsRuntime.glassDiffusion
+        val frostBlur = frostedGlassBlurRadius(d)
+        val frostAlpha = (surfaceColor.alpha * frostedGlassAlphaScale(d)).coerceIn(0f, 1f)
+        // 描边要跟着明暗过渡走 ⇒ 在**组合期**读一次（`bottomBarTone()` 是 @Composable，
+        // 而 onDrawSurface 是绘制 lambda，里面不能调它）。
+        val frostTone = bottomBarTone()
         return drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
-            effects = { blur(8.dp.toPx()) },
+            effects = { blur(frostBlur.toPx()) },
             highlight = null,
             shadow = null,
             innerShadow = null,
@@ -667,7 +941,18 @@ fun Modifier.meloXLiquidBottomBar(
                     drawBackdrop()
                 }
             },
-            onDrawSurface = { drawRect(surfaceColor) },
+            onDrawSurface = {
+                drawRect(surfaceColor.copy(alpha = frostAlpha))
+                // ★ 2026-12-12（用户：「毛玻璃状态的下底栏没有描边，轮廓不明显」）：
+                //   毛玻璃档没有 lens / Highlight / InnerShadow / Shadow，轮廓只剩模糊本身的
+                //   明暗差 ⇒ 浅色页面上底栏和背景糊成一片。这里补上液态档那一圈 1dp 描边，
+                //   调的是**同一个** `drawMeloXGlassEdge`（液态分支也用它），两档观感才对得上。
+                //   ⚠ 描边强度不随 `frostAlpha` 缩放：它是轮廓，不是涂层；调淡会让
+                //     「更透明」档位反而失去边界。
+                //   ⚠ 沿轮廓描边（不是沿矩形边界）：胶囊两头的圆头也有边，
+                //     详见 `drawMeloXGlassEdge` 的说明。
+                drawMeloXGlassEdge(shape, frostTone)
+            },
         )
     }
     // ⚠ **藏在函数内部的第二处深浅分支，也必须同一个 d**（原先直接读
@@ -679,7 +964,16 @@ fun Modifier.meloXLiquidBottomBar(
         backdrop = backdrop,
         shape = { shape },
         effects = {
-            vibrancy()
+            // ── Glasmio face 矩阵（port/glasmio）──────────────────────────────
+            // 替代 vibrancy()：vibrancy 是固定 saturation 1.5 的矩阵，只提饱和；
+            // Glasmio 的 face 同时做「抬黑场 0.4 + 压白场 1.03 + 提饱和 1.2 +
+            // 白 fill 20%」—— 背板一直可见但被拉平拉亮，这才是液态玻璃的根源。
+            // 见 glasmioFaceMatrix 的推导。
+            if (glasmioFills) {
+                colorFilter(ColorMatrixColorFilter(glasmioFaceMatrix(tone)))
+            } else {
+                vibrancy()
+            }
             // ── 逐项照搬 kyant0 官方 `LiquidBottomTabs` 面板层（2026-09-25）────────
             //   官方源 `app/src/commonMain/.../components/LiquidBottomTabs.kt` 第 1 层：
             //     effects = { vibrancy(); blur(8f.dp.toPx()); lens(24f.dp.toPx(), 24f.dp.toPx()) }
@@ -698,7 +992,16 @@ fun Modifier.meloXLiquidBottomBar(
             //   ★ 2026-11-02：改为可配 `blurRadius`（默认仍是 2dp ⇒ 既有调用点逐字不变）。
             //     收缩态迷你栏传 4dp，把「透进来的滚动内容」糊掉一档，从而压住
             //     四角那圈随背景变色的闪 —— 只动模糊、不动透光量 ⇒ 液态折射全部保留。
-            blur(blurRadius.toPx())
+            //
+            // 🔴🔴 2026-11-10（Glasmio 移植；用户口径「似透未透，但不是粗暴加涂层」）
+            //   这句话直接给出了物理机制：**背景必须先糊成色晕**，否则"半透明白"
+            //   永远是"一层膜盖在看得清的文字上"= 涂层感；而把 alpha 调高又变白块。
+            //   本项目 blur 长期是 2dp（2026-09-25「更透、更少奶油感」），那是为了
+            //   "看清背景"—— 与"似透未透"正好相反。⇒ glasmio 分支改 18dp：
+            //   细节被抹成色块，只剩明暗与色调，此时 60% 透光才呈现"隐约有东西"。
+            //   ⚠ 这是本次唯一新增的重项（HWUI blur 随半径超线性增长）。若掉帧
+            //     先降到 12dp（仍远糊于 2dp），⛔ 不要用降 alpha 去补偿。
+            if (glasmioFills) blur(18.dp.toPx()) else blur(blurRadius.toPx())
             // ⚠ squircle（`MeloSmoothCornerShape : Shape`）不满足 kyant lens 的类型检查
             //   ⇒ 调用方必须传 `lensEnabled = false`。默认 true，既有调用点行为不变。
             // ⚠ 半径必须 < 形状半高（见 `lensRadius` 的说明），否则圆角被放大弯折成一圈。
@@ -726,7 +1029,10 @@ fun Modifier.meloXLiquidBottomBar(
             Shadow(
                 radius = 24.dp,
                 color = Color.Black.copy(alpha = 0.12f),
-                alpha = 0.08f + 0.22f * p,
+                // 🔴 2026-11-10：静息 0.08 → 0.16。Glasmio 的胶囊有一层可见的
+                //   柔和投影把它从页面"抬起来"，这是"玻璃成型"的第三个特征
+                //   （前两个是亮面 + 细边框）。按压时再叠 0.22。
+                alpha = if (glasmioFills) 0.16f + 0.22f * p else 0.08f + 0.22f * p,
             )
         },
         innerShadow = {
@@ -757,7 +1063,37 @@ fun Modifier.meloXLiquidBottomBar(
             }
         },
         onDrawSurface = {
-            drawRect(surfaceColor)
+            if (glasmioFills) {
+                // 🔴🔴 2026-11-10 定稿（用户点破：「你对比也没用，背景都不一样」）
+                //   反复用 Glasmio demo 截图的像素反推 alpha 是**方法论错误**：
+                //   demo 的页面背景是白的，低透光看起来就白；我们的页面是彩色
+                //   卡片，同样的低透光只会把杂色混进来 ⇒ 发灰发脏。
+                //   ⇒ 只移植**与背景无关**的三个特征：
+                //     ① 明亮的近中性面（浅 0.90 / 深 0.72）
+                //     ② 清晰的细边框（下面那条 1dp stroke）
+                //     ③ 柔和投影（交给 kyant0 Shadow，见下方 shadow 参数）
+                //   透光留 10%/28%，只为了让 face 矩阵对背板的作用仍能察觉。
+                val base = if (tone > 0.5f) {
+                    androidx.compose.ui.graphics.lerp(
+                        surfaceColor,
+                        Color.White,
+                        0.05f * ((tone - 0.5f) * 2f),
+                    )
+                } else {
+                    surfaceColor
+                }
+                val solid = base.copy(
+                    alpha = lerp(0.90f, 0.72f, tone).coerceIn(0f, 1f)
+                )
+                drawRect(solid)
+                // ② 细边框：Glasmio 的胶囊有一圈**暗色**轮廓（不是亮边），
+                //    这是它看起来"成型"的关键。顶部保留一道极细高光。
+                //    ★ 2026-12-12：抽成 `drawMeloXGlassEdge`，毛玻璃档复用同一份配方
+                //      （原先这段内联在这里，毛玻璃档拿不到 ⇒ 两档描边不一致）。
+                drawMeloXGlassEdge(shape, tone)
+            } else {
+                drawRect(surfaceColor)
+            }
         },
     )
 }
@@ -796,18 +1132,27 @@ fun Modifier.meloXScenePageDisc(
         shadow = null,
         innerShadow = null,
         onDrawSurface = {
+            // ★ 选中态「镂空图标」。
+            //   🔴🔴 2026-11-21（用户：「安卓12不支持镂空吗」查证后确诊）：
+            //     原实现 `clipPath(holePath, ClipOp.Difference)` 在硬件加速 (HWUI) 下对
+            //     任意曲线 Path 的裁剪**只保证矩形可靠**，非矩形 region-op 各 GPU 驱动
+            //     差异极大，Android 12 那代驱动常退化（clamp 成包围盒 / 整段失效）⇒
+            //     白盘该留洞却实心。fork 其它镂空层（歌词/队列/天际歌词）与 meilox
+            //     主流做法均用 BlendMode，故改走 `BlendMode.DstOut`：先画白纱，
+            //     再按 holePath 形状把 alpha 擦成透明 → 露出其下 backdrop（专辑封面），
+            //     硬件加速下对任意 Path 可靠、且洞边缘抗锯齿更自然。
+            //     前提已满足：drawBackdrop 的 onDrawSurface 在独立 Offscreen 层内执行
+            //     （glasmio DrawBackdropModifier `CompositingStrategy.Offscreen`），
+            //     DstOut 只擦本层不污染底层 ⇒ 无额外离屏代价、不增图层。
+            drawRect(surfaceColor)
             if (holePath != null) {
-                clipPath(holePath, ClipOp.Difference) {
-                    drawRect(surfaceColor)
-                }
-            } else {
-                drawRect(surfaceColor)
+                drawPath(holePath, Color.Black, blendMode = BlendMode.DstOut)
             }
         },
     )
 }
 
-/** 水珠的「捕获层」（= 官方 `LiquidBottomTabs` 的隐形第 2 层 / BiliNext 的隐形捕获层）。
+/** 水珠的「捕获层」（= 官方 `LiquidBottomTabs` 的隐形第 2 层）。
  *
  * ⚠ **它和可见面板不是同一种材质，绝不能复用 `meloXLiquidBottomBar`。**
  *
@@ -818,8 +1163,8 @@ fun Modifier.meloXScenePageDisc(
  * onDrawSurface = drawRect(containerColor)               // 只有一层半透明白纱
  * // ← 没有 shadow、没有 innerShadow
  * ```
- * BiliNext `LiquidGlassTabsBar.kt` L~395 的隐形捕获层同样：`lens(H*p, A*p)`、
- * `highlight × p`、`drawRect(containerColor)`，**同样没有 shadow / innerShadow**。
+ * 隐形捕获层同样：`lens(H*p, A*p)`、`highlight × p`、`drawRect(containerColor)`，
+ * **同样没有 shadow / innerShadow**。
  *
  * 而 `meloXLiquidBottomBar` 是**面板材质**，三处都不一样：
  * ① `lens(24dp, 24dp)` **不乘 p** —— 面板恒折（对面板是对的）；
@@ -856,7 +1201,7 @@ fun Modifier.meloXLiquidCaptureLayer(
 ): Modifier {
     val backdrop = meloXGlassBackdrop() ?: return this
     val p = safeProgress(pressProgress)
-    if (MeloXSettingsRuntime.frostedGlassEnabled) {
+    if (meloXChromeFrosted()) {
         return drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
@@ -899,7 +1244,7 @@ fun Modifier.meloXLiquidCaptureLayer(
             }
         },
         highlight = { Highlight.Default.copy(alpha = p) },
-        // 官方/BiliNext 的捕获层都没有这两个 —— 见上面注释 ②③。
+        // 捕获层没有这两个 —— 见上面注释 ②③。
         shadow = null,
         innerShadow = null,
         onDrawSurface = { drawRect(surfaceColor) },
@@ -949,7 +1294,7 @@ fun Modifier.meloXLiquidTabSelection(
     if (backdrop == null) {
         return background(surfaceColor.copy(alpha = maxOf(surfaceColor.alpha, 0.36f)), shape)
     }
-    if (MeloXSettingsRuntime.frostedGlassEnabled) {
+    if (meloXChromeFrosted()) {
         return drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
@@ -991,9 +1336,9 @@ fun Modifier.meloXLiquidTabSelection(
         backdrop = selectionBackdrop,
         shape = { shape },
         effects = {
-            // ── 水珠 lens：按水珠高度**等比换算**（BiliNext L520-527 原样思路）──────────
+            // ── 水珠 lens：按水珠高度**等比换算** ──────────────────────
             //   kyant0 官方水珠高 56dp，`lens(10dp, 14dp, chromatic=true)`。
-            //   BiliNext 水珠 47dp ⇒ 系数 47/56 ≈ 0.839 ⇒ `lens(8.4dp, 11.8dp)`（源码写死）。
+            //   旧档水珠 47dp ⇒ 系数 47/56 ≈ 0.839 ⇒ `lens(8.4dp, 11.8dp)`（曾写死）。
             //   MeloX 水珠 = `navHeight − 8dp`（展开 49dp）⇒ 系数 49/56 = 0.875
             //     ⇒ 8.75dp / 12.25dp。
             //   ⚠ 之所以要换算：`refractionHeight` 是**从轮廓向内取样的深度**，水滴越小、

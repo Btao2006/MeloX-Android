@@ -146,7 +146,8 @@ private fun ArtistRoundShell(
     val isDark = isSonifyDark()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.96f else 1f, tween(120), label = "artistActionPress")
+    // 🔴 2026-12-15：0.96 在 42dp 上只缩 1.7dp，真机上看不出按压反馈；统一提到 0.90。
+    val scale by animateFloatAsState(if (pressed) 0.90f else 1f, tween(120), label = "artistActionPress")
     val dim = if (dimWhenDisabled && !enabled) 0.45f else 1f
     val container = when {
         highlighted -> highlightContainerColor ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
@@ -282,8 +283,19 @@ internal fun ArtistPlayButton(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = tween(120),
+        label = "artistPlayPress"
+    )
+    // 按下时实体轻微压暗，松开复原（与圆钮的回缩反馈同一手感）。
+    val fill = if (pressed) contentColor.copy(alpha = contentColor.alpha * 0.82f) else contentColor
     Box(
         modifier = Modifier
+            // graphicsLayer 必须挂在 size 之前：只缩绘制、不改 64dp 点击/布局尺寸。
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .size(64.dp)
             .drawBehind {
                 val path = Path().apply {
@@ -302,11 +314,21 @@ internal fun ArtistPlayButton(
                     addOval(Rect(Offset.Zero, size))
                     addPath(path)
                 }
-                drawPath(button, color = contentColor)
+                drawPath(button, color = fill)
             }
-            .circleEdgeLight(contentColor.copy(alpha = 0.8f), 0.15.dp, 0.5.dp)
+            .circleEdgeLight(fill.copy(alpha = 0.8f), 0.15.dp, 0.5.dp)
             .semantics { contentDescription = context.getString(R.string.artist_play) }
             .alpha(if (enabled) 1f else 0.45f)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            // 🔴 2026-12-15：原来这里用 clickable 的默认 indication（M3 ripple）。
+            //   本键是圆形镂空图形、没有 clip(CircleShape) ⇒ ripple 按下态图层按
+            //   64dp 方形 bounds 铺开，真机表现为「播放键外面套一个直角矩形填充」。
+            //   ⇒ 与圆钮同口径关掉 ripple，按压反馈改由缩放 + 压暗承担。
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick
+            )
     )
 }

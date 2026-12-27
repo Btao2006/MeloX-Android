@@ -73,6 +73,11 @@ object PlaybackCommands {
         // its songs, not only the selected row.
         MeloXHomeRecommendationPool.appendSongs(songs)
         val appContext = context.applicationContext
+        // 心动模式跟着「心动队列」走：用户去别的歌单 / 搜索结果里点了首歌，时间线会被
+        // 整体替换成普通队列 ⇒ 档位必须一起退出（见 exitHeartMode 注释）。
+        // heartMode=true 只来自心动模式自己的入口（首页自动启动 / 资料库 / 发现页 /
+        // 队列页按钮），它们本来就在铺心动队列，不能在这里被自己清掉。
+        if (!heartMode) MeloXPlaybackModePreferences.exitHeartMode(appContext)
         val selectedIndex = selectedOccurrence?.takeIf { songs.getOrNull(it)?.id == selectedSongId }
             ?: songs.indexOfFirst { it.id == selectedSongId }
         val selectedProviderTrack = songs.getOrNull(selectedIndex)?.providerTrack
@@ -145,7 +150,7 @@ object PlaybackCommands {
         val quality = com.lladlam.melox.core.audio.MeloXNetworkQualityPolicy.effectiveQuality(appContext)
         MusicQualityRuntime.selected = quality
         MusicQualityRuntime.clear()
-        CrossProviderPlaybackRuntime.clear()
+        ProviderPlaybackQualityRuntime.clear()
         val token = SessionToken(
             appContext,
             ComponentName(appContext, MeloXPlaybackService::class.java),
@@ -386,9 +391,10 @@ object PlaybackCommands {
         } else {
             quality
         }
+        // Editing an inactive preset must not restart playback or discard its negotiated facts.
+        if (effective == MusicQualityRuntime.selected) return
         MusicQualityRuntime.selected = effective
-        MusicQualityRuntime.clear()
-        CrossProviderPlaybackRuntime.clear()
+        ProviderPlaybackQualityRuntime.clear()
 
         val controller = activeController ?: return
         val currentIndex = controller.currentMediaItemIndex.coerceAtLeast(0)
@@ -403,6 +409,7 @@ object PlaybackCommands {
                     NeteasePlaybackResolver.uriForSong(
                         songId = songId,
                         quality = effective,
+                        entryId = item.mediaMetadata.extras?.getString(QUEUE_ENTRY_ID_KEY),
                         title = item.mediaMetadata.title?.toString(),
                         artist = item.mediaMetadata.artist?.toString(),
                         durationMs = item.mediaMetadata.extras
@@ -540,6 +547,7 @@ object PlaybackCommands {
         val count = player.mediaItemCount
         val current = List(count) { player.getMediaItemAt(it) }
         // 快路径：目标顺序已与当前一致 -> 无操作，零扰动。
+
         if (desiredFuture.size == count - start &&
             (start until count).all { current[it] === desiredFuture[it - start] }
         ) {
@@ -548,11 +556,13 @@ object PlaybackCommands {
         // 快路径：目标顺序覆盖整个未来区间 -> 一条批量 replaceMediaItems 命令
         //（单次时间线更新）替代至多 N 条 moveMediaItem——后者每条都是一次
         // O(N) 更新 + 事件派发，累计 O(N²) 命令风暴（随机/循环连点卡顿根因）。
+
         if (desiredFuture.size == count - start) {
             player.replaceMediaItems(start, count, desiredFuture)
             return
         }
         // 部分区间兜底：按模拟出的目标顺序逐条 move。
+
         val simulated = MutableList(count) { player.getMediaItemAt(it) }
         desiredFuture.forEachIndexed { offset, wanted ->
             val target = start + offset
@@ -607,6 +617,7 @@ object PlaybackCommands {
             .setUri(
                 NeteasePlaybackResolver.uriForSong(
                     songId = id,
+                    entryId = metadata.extras?.getString(QUEUE_ENTRY_ID_KEY),
                     quality = quality,
                     title = name,
                     artist = artists,

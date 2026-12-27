@@ -1,5 +1,8 @@
 package com.lladlam.melox.core.network
 
+import com.lladlam.melox.core.plugin.PluginMusicProvider
+import com.lladlam.melox.core.provider.netease.LegacyNeteaseSearch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -110,8 +113,12 @@ data class MeloXCloudPage(
 class NeteaseUniversalSearchClient(
     private val cookieProvider: () -> String,
     private val httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+    context: android.content.Context? = null,
 ) {
-    private val syntheticDeviceId = randomHex(26).uppercase()
+    // 设备身份由进程级单例提供（2026-11-30）：修复前每个实例各自随机、每次启动换新。
+    private val deviceId: String get() = NeteaseDeviceIdentity.deviceId
+    private val migration = com.lladlam.melox.core.provider.netease.LegacyNeteaseCommunity(context, cookieProvider)
+    private val writes by lazy { NeteaseAuthenticatedEapi(cookieProvider, httpClient) }
     private val weapi by lazy { NeteaseAuthenticatedWeapi(cookieProvider, httpClient) }
     private val cloudUploadClient by lazy {
         httpClient.newBuilder()
@@ -119,7 +126,7 @@ class NeteaseUniversalSearchClient(
             .readTimeout(300, TimeUnit.SECONDS)
             .writeTimeout(300, TimeUnit.SECONDS)
             .callTimeout(360, TimeUnit.SECONDS)
-            .build()
+            .build().singleDispatch()
     }
 
     suspend fun searchMedia(keywords: String, kind: MeloXSearchKind, limit: Int = 30): List<MeloXSearchMediaItem> = withContext(Dispatchers.IO) {
@@ -183,6 +190,7 @@ class NeteaseUniversalSearchClient(
     ) = withContext(Dispatchers.IO) {
         val cookie = cookieProvider()
         if (!NeteaseSessionStore.containsMusicU(cookie)) throw IOException("请先登录网易云音乐")
+        fun current() = cookieProvider() == cookie
         val resolver = context.contentResolver
         val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -241,10 +249,10 @@ class NeteaseUniversalSearchClient(
             )
             val bitrate = 999_000
             val check = try {
-                eapi(
+                writes.post(
                     "/api/cloud/upload/check",
                     JSONObject().put("bitrate", bitrate.toString()).put("ext", "").put("length", temporary.length())
-                        .put("md5", md5).put("songId", "0").put("version", 1),
+                        .put("md5", md5).put("songId", "0").put("version", 1), expected = cookie, current = ::current,
                 )
             } catch (error: IOException) {
                 throw IOException("云盘上传检查失败：${error.message}", error)
@@ -254,7 +262,7 @@ class NeteaseUniversalSearchClient(
                 .put("ext", extension).put("filename", stem).put("local", false)
                 .put("nos_product", 3).put("type", "audio").put("md5", md5)
             val metadataToken = try {
-                eapi("/api/nos/token/alloc", JSONObject(tokenData.toString()).put("bucket", ""))
+                writes.post("/api/nos/token/alloc", JSONObject(tokenData.toString()).put("bucket", ""), expected = cookie, current = ::current)
                     .optJSONObject("result")
                     ?: throw IOException("网易云未返回云盘资源令牌")
             } catch (error: IOException) {
@@ -263,7 +271,6 @@ class NeteaseUniversalSearchClient(
             val resourceId = metadataToken.optString("resourceId")
                 .takeIf(String::isNotBlank)
                 ?: throw IOException("云盘资源令牌缺少 resourceId")
-            var transferResourceId: String? = null
             val needUpload = check.optBoolean("needUpload", false) ||
                 check.optString("needUpload").equals("true", ignoreCase = true) ||
                 check.optInt("needUpload", 0) != 0
@@ -274,12 +281,10 @@ class NeteaseUniversalSearchClient(
                 // host works intermittently and leaves most uploads rejected.
                 val uploadTokenRequest = JSONObject(tokenData.toString()).put("bucket", bucket)
                 val uploadTokenResponse = try {
-                    weapi.post("/api/nos/token/alloc", uploadTokenRequest)
-                } catch (_: IOException) {
-                    // Some accounts currently reject the WEAPI token route
-                    // with code 400. The native clients accept the equivalent
-                    // authenticated EAPI route as a compatibility fallback.
-                    eapi("/api/nos/token/alloc", uploadTokenRequest)
+                    weapi.postMutation("/api/nos/token/alloc", uploadTokenRequest, cookie, ::current)
+                } catch (e: NeteaseRequestException) {
+                    if (e.code != 400 || !current()) throw e
+                    writes.post("/api/nos/token/alloc", uploadTokenRequest, expected = cookie, current = ::current)
                 }
                 val uploadToken = uploadTokenResponse.optJSONObject("result")
                     ?: throw IOException("网易云未返回 NOS 上传令牌")
@@ -287,13 +292,13 @@ class NeteaseUniversalSearchClient(
                 val uploadHost = cloudUploadClient.newCall(lbsRequest).execute().use { response ->
                     if (!response.isSuccessful) throw IOException("云盘上传节点请求失败：HTTP ${response.code}")
                     val hosts = JSONObject(response.body.string()).optJSONArray("upload") ?: JSONArray()
-                    hosts.optString(0).takeIf(String::isNotBlank) ?: throw IOException("网易云没有返回可用上传节点")
+                    (0 until hosts.length()).asSequence().mapNotNull { index -> cloudUploadOrigin(hosts.optString(index)) }
+                        .firstOrNull() ?: throw IOException("网易云没有返回受信任的 HTTPS 上传节点")
                 }
                 val objectKey = uploadToken.optString("objectKey").takeIf(String::isNotBlank)
                     ?: throw IOException("NOS 上传令牌缺少 objectKey")
                 val token = uploadToken.optString("token").takeIf(String::isNotBlank)
                     ?: throw IOException("NOS 上传令牌缺少 token")
-                transferResourceId = uploadToken.optString("resourceId").takeIf(String::isNotBlank)
                 // iOS NeteaseDirectClient uploadToNOS percent-encodes the whole
                 // path-like object key (slashes included) and always sends
                 // audio/mpeg, independent of the local container type.
@@ -309,8 +314,10 @@ class NeteaseUniversalSearchClient(
                     .header("Content-MD5", md5)
                     .header("Content-Type", "audio/mpeg")
                     .header("Content-Length", temporary.length().toString())
-                    .post(requestBody)
+                    .header(RetryInterceptor.NO_RETRY_HEADER, "true")
+                    .post(requestBody.singleUse())
                     .build()
+                check(current()) { "网易云账号已切换" }
                 cloudUploadClient.newCall(uploadRequest).execute().use { response ->
                     if (!response.isSuccessful) {
                         val detail = response.body.string().trim().take(500)
@@ -321,43 +328,19 @@ class NeteaseUniversalSearchClient(
                     }
                 }
             }
-            var info: JSONObject? = null
-            val infoFailures = mutableListOf<String>()
-            listOfNotNull(resourceId, transferResourceId)
-                .distinct()
-                .forEach { candidateResourceId ->
-                    if (info == null) {
-                        val payload = JSONObject()
-                            .put("md5", md5)
-                            .put("songid", songId)
-                            .put("filename", cloudFilename)
-                            .put("song", cloudTitle)
-                            .put("album", cloudAlbum)
-                            .put("artist", cloudArtist)
-                            .put("bitrate", bitrate.toString())
-                            .put("resourceId", candidateResourceId)
-                        info = runCatching {
-                            eapi("/api/upload/cloud/info/v2", payload)
-                        }.onFailure { error ->
-                            infoFailures += "EAPI ${error.message.orEmpty()}"
-                        }.getOrNull()
-                        if (info == null) {
-                            info = runCatching {
-                                weapi.post("/api/upload/cloud/info/v2", payload)
-                            }.onFailure { error ->
-                                infoFailures += "WEAPI ${error.message.orEmpty()}"
-                            }.getOrNull()
-                        }
-                    }
-                }
-            val submittedInfo = info ?: throw IOException(
-                "云盘歌曲信息提交失败：" +
-                    infoFailures.distinct().joinToString("；").ifBlank { "网易云拒绝了歌曲元数据" },
-            )
+            val payload = JSONObject().put("md5", md5).put("songid", songId)
+                .put("filename", cloudFilename).put("song", cloudTitle).put("album", cloudAlbum)
+                .put("artist", cloudArtist).put("bitrate", bitrate.toString())
+                .put("resourceId", resourceId)
+            val submittedInfo = writes.post("/api/upload/cloud/info/v2", payload, expected = cookie, current = ::current)
             val publishedSongId = submittedInfo.optString("songId").toLongOrNull()
                 ?: submittedInfo.optLong("songId", songId)
             try {
-                eapi("/api/cloud/pub/v2", JSONObject().put("songid", publishedSongId))
+                require(publishedSongId > 0)
+                val plan = migration.mutation(JSONObject().put("action", "cloudPublish").put("song", publishedSongId.toString()),
+                    "cloudPublish", JSONObject().put("songid", publishedSongId))
+                writes.post("/api/cloud/pub/v2", plan.payload, expected = cookie, current = plan.current)
+                check(plan.current() && current())
             } catch (error: IOException) {
                 throw IOException("云盘歌曲发布失败：${error.message}", error)
             }
@@ -373,6 +356,12 @@ class NeteaseUniversalSearchClient(
     }
 
     suspend fun cloudSongs(limit: Int = 200, offset: Int = 0): MeloXCloudPage = withContext(Dispatchers.IO) {
+        migration.supplemental("cloudTracks", "cloud", null, offset.coerceAtLeast(0), limit.coerceIn(1, 200), privateRead = true) { root ->
+            MeloXCloudPage(root.rows().map { row ->
+                MeloXCloudSong(row.positiveId(), LegacyNeteaseSearch.legacySong(supplementalTrack(row.getJSONObject("track"))),
+                    row.getLong("fileSize"), row.getInt("bitrate"), row.getLong("addedAt"))
+            }, root.getInt("total"), root.getLong("usedBytes"), root.getLong("maxBytes"), root.getBoolean("hasMore"))
+        }?.let { return@withContext it }
         if (!NeteaseSessionStore.containsMusicU(cookieProvider())) throw IOException("请先登录网易云音乐")
         val response = eapi(
             "/api/v1/cloud/get",
@@ -406,11 +395,20 @@ class NeteaseUniversalSearchClient(
     }
 
     suspend fun deleteCloudSong(songId: Long) = withContext(Dispatchers.IO) {
-        eapi("/api/cloud/del", JSONObject().put("songIds", JSONArray().put(songId)))
+        require(songId > 0)
+        val before = cookieProvider()
+        val plan = migration.mutation(JSONObject().put("action", "cloudDelete").put("song", songId.toString()),
+            "cloudDelete", JSONObject().put("songIds", "[$songId]"))
+        val ids = JSONArray(plan.payload.getString("songIds"))
+        writes.post("/api/cloud/del", JSONObject().put("songIds", ids), expected = before, current = plan.current)
+        check(plan.current())
         Unit
     }
 
     suspend fun podcastCategories(): List<MeloXPodcastCategory> = withContext(Dispatchers.IO) {
+        migration.supplemental("podcastCategories", "categories", null, 0, 100) { root ->
+            root.rows().map { row -> MeloXPodcastCategory(row.positiveId(), row.getString("title"), image(row)) }
+        }?.let { return@withContext it }
         val values = eapi("/api/djradio/category/get", JSONObject()).optJSONArray("categories") ?: JSONArray()
         buildList {
             for (index in 0 until values.length()) {
@@ -432,10 +430,12 @@ class NeteaseUniversalSearchClient(
     }
 
     suspend fun featuredPodcasts(): List<MeloXPodcast> = withContext(Dispatchers.IO) {
+        podcastPage("featured", null, 0, 100)?.values?.let { return@withContext it }
         parsePodcasts(eapi("/api/djradio/recommend/v1", JSONObject()).optJSONArray("djRadios"))
     }
 
     suspend fun personalizedPodcasts(limit: Int = 12): List<MeloXPodcast> = withContext(Dispatchers.IO) {
+        podcastPage("personalized", null, 0, limit.coerceIn(1, 50))?.values?.let { return@withContext it }
         parsePodcasts(
             eapi("/api/djradio/personalize/rcmd", JSONObject().put("limit", limit.coerceIn(1, 50)))
                 .optJSONArray("data"),
@@ -447,6 +447,7 @@ class NeteaseUniversalSearchClient(
         offset: Int = 0,
         limit: Int = 30,
     ): MeloXPodcastPage<MeloXPodcast> = withContext(Dispatchers.IO) {
+        podcastPage("category", categoryId, offset.coerceAtLeast(0), limit.coerceIn(1, 50))?.let { return@withContext it }
         val response = eapi(
             "/api/djradio/hot",
             JSONObject()
@@ -464,6 +465,7 @@ class NeteaseUniversalSearchClient(
     }
 
     suspend fun podcastDetail(id: Long): MeloXPodcast? = withContext(Dispatchers.IO) {
+        podcastPage("detail", id, 0, 1)?.values?.singleOrNull()?.let { return@withContext it }
         val response = eapi("/api/djradio/v2/get", JSONObject().put("id", id))
         parsePodcast(response.optJSONObject("data") ?: response.optJSONObject("djRadio"))
     }
@@ -474,6 +476,7 @@ class NeteaseUniversalSearchClient(
         limit: Int = 30,
         ascending: Boolean = false,
     ): MeloXPodcastPage<MeloXPodcastProgram> = withContext(Dispatchers.IO) {
+        episodePage("episodes", radioId, offset.coerceAtLeast(0), limit.coerceIn(1, 50), ascending)?.let { return@withContext it }
         val response = eapi(
             "/api/dj/program/byradio",
             JSONObject()
@@ -495,12 +498,14 @@ class NeteaseUniversalSearchClient(
     }
 
     suspend fun podcastProgramDetail(programId: Long): MeloXPodcastProgram? = withContext(Dispatchers.IO) {
+        episodePage("episode", programId, 0, 1, false)?.values?.singleOrNull()?.let { return@withContext it }
         val response = eapi("/api/dj/program/detail", JSONObject().put("id", programId))
         parsePodcastProgram(response.optJSONObject("program") ?: response.optJSONObject("data"))
     }
 
     suspend fun subscribedPodcasts(offset: Int = 0, limit: Int = 50): MeloXPodcastPage<MeloXPodcast> =
         withContext(Dispatchers.IO) {
+            podcastPage("subscriptions", null, offset.coerceAtLeast(0), limit.coerceIn(1, 100))?.let { return@withContext it }
             val response = eapi(
                 "/api/djradio/get/subed",
                 JSONObject()
@@ -518,7 +523,14 @@ class NeteaseUniversalSearchClient(
         }
 
     suspend fun setPodcastSubscribed(id: Long, subscribed: Boolean) = withContext(Dispatchers.IO) {
-        eapi(if (subscribed) "/api/djradio/sub" else "/api/djradio/unsub", JSONObject().put("id", id))
+        require(id > 0)
+        val before = cookieProvider()
+        val action = if (subscribed) "podcastSubscribe" else "podcastUnsubscribe"
+        val plan = migration.mutation(JSONObject().put("action", action).put("playlist", id.toString()),
+            action, JSONObject().put("id", id))
+        writes.post(if (subscribed) "/api/djradio/sub" else "/api/djradio/unsub", plan.payload,
+            expected = before, current = plan.current)
+        check(plan.current())
         Unit
     }
 
@@ -569,6 +581,41 @@ class NeteaseUniversalSearchClient(
             durationMs = value.optLong("dt", value.optLong("duration", 0L)).coerceAtLeast(0L),
         )
     }
+
+    private fun JSONObject.rows(): List<JSONObject> = getJSONArray("items").let { a ->
+        List(a.length()) { a.getJSONObject(it) }.also { rows -> require(rows.distinctBy { it.positiveId() }.size == rows.size) }
+    }
+    private fun JSONObject.positiveId(key: String = "id") = (get(key) as String).toLong().also { require(it > 0) }
+    private fun JSONObject.string(key: String) = opt(key) as? String
+    private fun PluginMusicProvider.image(value: JSONObject) = supplementalArtwork(value.string("artworkUrl"))
+    private fun PluginMusicProvider.presenter(value: JSONObject) = value.optJSONObject("host")?.let { row ->
+        MeloXPodcastHost(row.positiveId(), row.getString("title"), image(row))
+    }
+    private suspend fun podcastPage(mode: String, id: Long?, offset: Int, size: Int) =
+        migration.supplemental("podcasts", mode, id, offset, size, privateRead = mode == "subscriptions") { root ->
+            val rows = root.rows().map { row ->
+                val key = row.positiveId()
+                require(mode != "detail" || key == id)
+                require(mode != "subscriptions" || row.getBoolean("subscribed"))
+                MeloXPodcast(key, row.getString("title"), image(row), row.string("description"), row.string("recommendation"),
+                    row.string("categoryId")?.toLong()?.also { require(it > 0) }, row.string("category"), row.getInt("episodeCount"),
+                    row.getLong("subscribers"), row.getLong("playCount"), presenter(row), row.getBoolean("subscribed"))
+            }
+            MeloXPodcastPage(rows, root.getBoolean("hasMore"), root.getInt("total"))
+        }
+    private suspend fun episodePage(mode: String, id: Long, offset: Int, size: Int, ascending: Boolean) =
+        migration.supplemental("podcastEpisodes", mode, id, offset, size, ascending) { root ->
+            val rows = root.rows().map { row ->
+                val key = row.positiveId()
+                val parent = row.positiveId("podcastId")
+                require(if (mode == "episode") key == id else parent == id)
+                MeloXPodcastProgram(key, row.getString("title"), image(row), row.string("description"),
+                    row.getLong("createdAt").takeIf { it > 0 }, row.getLong("durationMs"), row.getLong("listenerCount"),
+                    row.getLong("likedCount"), row.getLong("commentCount"), parent, row.getString("podcastTitle"), presenter(row),
+                    row.optJSONObject("track")?.let { LegacyNeteaseSearch.legacySong(supplementalTrack(it)) })
+            }
+            MeloXPodcastPage(rows, root.getBoolean("hasMore"), root.getInt("total"))
+        }
 
     private fun parsePodcasts(values: JSONArray?): List<MeloXPodcast> {
         val source = values ?: JSONArray()
@@ -654,8 +701,9 @@ class NeteaseUniversalSearchClient(
         val cookies = NeteaseSessionStore.parseCookie(cookieHeader)
         val authenticated = NeteaseSessionStore.containsMusicU(cookieHeader)
         val header = if (authenticated) authenticatedHeader(cookies, now) else JSONObject()
-            .put("os", "ios").put("appver", "9.0.90").put("osver", "18.0")
-            .put("buildver", (now / 1000L).toString()).put("channel", "distribution")
+            .put("os", NeteaseDeviceIdentity.OS).put("appver", NeteaseDeviceIdentity.APP_VERSION)
+            .put("osver", NeteaseDeviceIdentity.OS_VERSION)
+            .put("buildver", NeteaseDeviceIdentity.BUILD_VERSION).put("channel", NeteaseDeviceIdentity.CHANNEL)
             .put("requestId", "${now}_0000").put("__csrf", "")
         val requestData = JSONObject(data.toString()).put("header", header).put("e_r", false)
         val json = requestData.toString()
@@ -665,7 +713,7 @@ class NeteaseUniversalSearchClient(
         val builder = Request.Builder()
             .url("https://interface.music.163.com${uri.replace("/api/", "/eapi/")}")
             .header("Accept", "*/*")
-            .header("User-Agent", if (authenticated) "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)" else "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148")
+            .header("User-Agent", NeteaseDeviceIdentity.USER_AGENT)
         if (authenticated) builder.header("Cookie", encodedCookie(header))
         val request = builder.post(FormBody.Builder().add("params", params).build()).build()
         httpClient.newCall(request).execute().use { response ->
@@ -680,16 +728,16 @@ class NeteaseUniversalSearchClient(
     }
 
     private fun authenticatedHeader(cookies: Map<String, String>, now: Long) = JSONObject()
-        .put("osver", cookies["osver"] ?: "16.2")
-        .put("deviceId", cookies["deviceId"] ?: syntheticDeviceId)
-        .put("os", cookies["os"] ?: "iPhone OS")
-        .put("appver", cookies["appver"] ?: "9.0.90")
-        .put("versioncode", cookies["versioncode"] ?: "140")
+        .put("osver", cookies["osver"] ?: NeteaseDeviceIdentity.OS_VERSION)
+        .put("deviceId", cookies["deviceId"] ?: deviceId)
+        .put("os", cookies["os"] ?: NeteaseDeviceIdentity.OS)
+        .put("appver", cookies["appver"] ?: NeteaseDeviceIdentity.APP_VERSION)
+        .put("versioncode", cookies["versioncode"] ?: NeteaseDeviceIdentity.VERSION_CODE)
         .put("mobilename", cookies["mobilename"] ?: "")
-        .put("buildver", cookies["buildver"] ?: (now / 1000L).toString())
-        .put("resolution", cookies["resolution"] ?: "1170x2532")
+        .put("buildver", cookies["buildver"] ?: NeteaseDeviceIdentity.BUILD_VERSION)
+        .put("resolution", cookies["resolution"] ?: NeteaseDeviceIdentity.RESOLUTION)
         .put("__csrf", cookies["__csrf"] ?: "")
-        .put("channel", cookies["channel"] ?: "distribution")
+        .put("channel", cookies["channel"] ?: NeteaseDeviceIdentity.CHANNEL)
         .put("requestId", "${now}_${randomDigits(4)}")
         .apply { cookies["MUSIC_U"]?.takeIf(String::isNotBlank)?.let { put("MUSIC_U", it) } }
 
@@ -706,7 +754,6 @@ class NeteaseUniversalSearchClient(
             .take(maxLength)
             .ifBlank { fallback }
     private fun secure(url: String?): String? = url?.let { if (it.startsWith("http://", true)) "https://${it.substringAfter("://")}" else it }
-    private fun randomHex(n: Int): String { val b = ByteArray(n); SecureRandom().nextBytes(b); return b.joinToString("") { "%02x".format(it) } }
     private fun randomDigits(n: Int) = buildString(n) { repeat(n) { append(('0'.code + SecureRandom().nextInt(10)).toChar()) } }
     private fun md5Hex(v: String) = MessageDigest.getInstance("MD5").digest(v.toByteArray()).joinToString("") { "%02x".format(it) }
     private fun aes(data: ByteArray, key: ByteArray): ByteArray = Cipher.getInstance("AES/ECB/PKCS5Padding").run { init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES")); doFinal(data) }
@@ -718,6 +765,15 @@ class NeteaseUniversalSearchClient(
  * included) before appending it to the upload host, so keep the same wire form
  * instead of escaping only `/`.
  */
+internal fun cloudUploadOrigin(raw: String): String? {
+    val url = raw.toHttpUrlOrNull() ?: return null
+    if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+        url.encodedPath != "/" || url.query != null || url.fragment != null) return null
+    val markers = listOf(".127.net", ".126.net", ".163.com", ".netease.com")
+    if (!markers.any(url.host::endsWith) || !url.host.substringBefore('.').matches(Regex("(?:nos|wanproxy)[a-z0-9-]*"))) return null
+    return url.toString()
+}
+
 internal fun encodeCloudNosObjectKey(objectKey: String): String =
     URLEncoder.encode(objectKey, Charsets.UTF_8.name()).replace("+", "%20")
 

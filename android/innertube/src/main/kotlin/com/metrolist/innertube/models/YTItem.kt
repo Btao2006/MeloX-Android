@@ -73,6 +73,11 @@ data class PlaylistItem(
     val isPodcast: Boolean = false,
     val description: String? = null,
     val authorAvatarUrl: String? = null,
+    /** 保存歌单到资料库 / 从资料库移除的 feedback token（YouTube Music 歌单页 header 菜单）。 */
+    val libraryAddToken: String? = null,
+    val libraryRemoveToken: String? = null,
+    /** 当前账号是否已保存该歌单（header 图标状态，非 token 推断）。 */
+    val isSavedToLibrary: Boolean = false,
 ) : YTItem() {
     override val explicit: Boolean
         get() = false

@@ -73,6 +73,21 @@ internal val meloXPlayerTransitionDurationMillis: Int
 internal fun meloXPlayerTweenDurationMillis(): Int =
     MeloXSystemScale.fixedDurationMillis(meloXPlayerTransitionDurationMillis)
 
+// ══ 播放页**切页**（封面↔歌词↔队列）的独立固定时长（2026-12-11）══════════════════
+//
+// ### 为什么脱离 `meloXPlayerTweenDurationMillis()`（= 播放页速度设置）
+// 切页主体动画（artwork/lyrics/queue 的 offset+alpha+scale）原先走
+// `meloXPlayerTweenDurationMillis()`，被设置里的「播放页速度」一档拖动——
+// 用户把速度调到 VerySlow(780ms) 时，切歌词页也跟着变成 780ms，体感「特别缓慢」。
+// 但切页时长与「播放页展开/收回」是两回事：切页应当始终干脆，不该随展开速度档漂移。
+//
+// ### 取值
+// 固定 **360ms**（= 速度设置 Fast 档默认值，也就是用户体感「正常」的那档），
+// **不读设置、不乘系统缩放**（本函数不走 `MeloXSystemScale.fixedDurationMillis`）。
+// 系统缩放是给「跟手」动画补偿用的；切页要的是确定性的干脆时长，故一并脱离。
+internal const val MELOX_PAGE_SWITCH_DURATION_MILLIS = 360
+internal fun meloXPageSwitchDurationMillis(): Int = MELOX_PAGE_SWITCH_DURATION_MILLIS
+
 // 上游 MiniPlayer 使用的两个 BoundsTransform（feature 分支重构为函数版，
 // 但回退上游的 MiniPlayer 仍按值引用）
 internal val MeloXArtworkBoundsTransform = BoundsTransform { _, _ ->
@@ -164,7 +179,7 @@ internal val MeloXPlayerShellBoundsTransform = BoundsTransform { _, _ ->
 //   恢复无条件 tween。打开方向的「弹」不由这里提供。
 internal fun meloXPlayerLinearFloatSpec() = tween<Float>(
     durationMillis = meloXPlayerTweenDurationMillis(),
-    easing = MeloXPlayerAppleEasing,
+    easing = MeloXPlayerNoBouncyEasing,
 )
 
 // ══ Apple Music 主曲线（2026-10-03，按参考视频逐帧拟合）═════════════════════
@@ -278,6 +293,27 @@ internal val MeloXPlayerAppleEasing: Easing = Easing { fraction ->
         MeloXPlayerSpringEnd
 }
 
+// ══ NoBouncy（临界阻尼）spring 解析解 —— 2026-12-17 用户选「3：播放器转场全换」（对齐 meilox）══
+//
+// meilox `PlayerSheetMotion` 用 `spring(dampingRatio = NoBouncy, stiffness = 300)`（ζ=1.0、零过冲）。
+// MeloX 的播放器转场几何是**手算**的（外壳 / 封面 / 圆角 / 背景下沉逐帧 `transform(t)` 采样），
+//   吃不了 Compose spring ⇒ 用**临界阻尼解析解**当 Easing（与 [MeloXPlayerAppleEasing] 同一套路），
+//   几何采样与 spec 同源、逐帧一致（不会出现「spec 走 spring、几何走另一条曲线」的错拍）。
+//
+// 临界阻尼阶跃响应：`1 - (1 + ωt)·e^(-ωt)`（起点速度 0、单调、零过冲）。
+//   stiffness=300 ⇒ ω=√300≈17.32 rad/s；默认时长 360ms ⇒ ωT ≈ 6.23。
+//   ⚠ ωT 取**固定值**（形状不随时长变，与 AppleEasing 的固定 K=6 同一口径）：
+//     用户改「播放器速度」时只拉伸时长，形状仍是 NoBouncy。
+internal const val MeloXPlayerNoBouncyOmegaT = 6.23f
+private val MeloXPlayerNoBouncyEnd =
+    1f - (1f + MeloXPlayerNoBouncyOmegaT) * exp(-MeloXPlayerNoBouncyOmegaT)
+
+internal val MeloXPlayerNoBouncyEasing: Easing = Easing { fraction ->
+    val f = fraction.coerceIn(0f, 1f)
+    val z = MeloXPlayerNoBouncyOmegaT * f
+    (1f - (1f + z) * exp(-z)) / MeloXPlayerNoBouncyEnd
+}
+
 // ── iOS 非线性曲线（2026-09-29）────────────────────────────────────────────
 // ⚠⚠ 2026-10-03：**已无代码使用者**，保留声明仅为避免破坏潜在引用。
 //   原本 `MeloXIOSExpandEasing` 只被**下沉页**（`meloXPlayerRecedeSpec`）使用，
@@ -367,6 +403,127 @@ internal fun meloXPlayerSharedBoundsTransform(
             publishShellGeom = publishShellGeom,
         )
     }
+
+// ══ 封面 morph：**中心 / 尺寸分离插值**（meilox `playerArtworkRect` 逐字移植）═══════════
+//
+// meilox 真值（`PlayerSheetMotion.kt:210`）：
+// ```
+// centerX = mix(source.center.x, target.center.x, easeOutCubic(p))
+// centerY = mix(source.center.y, target.center.y, mix(easeInCubic(p), p, 0.4f))
+// width   = source.width  * mix(1f, target.width / source.width, p)   // ≡ mix(source.w, target.w, p)
+// height  = mix(source.height, target.height, p)
+// ```
+//
+// ### 与「Rect 四边各自插值」的本质差异
+// 四边同步插值让**移动**与**缩放**共用一个节奏 ⇒ 读起来是「整块被拉伸变形」。
+// meilox 把它们拆开：
+// · 横向中心走 `easeOutCubic` —— 前段极快（p=0.3 已走完 66%），封面先「滑」到目标横向位置；
+// · 纵向中心走 `mix(easeInCubic(p), p, 0.4f)` —— 60% 三次缓入 + 40% 线性，比横向略滞后；
+// · 宽/高走**纯线性** —— 封面「一路匀速长开」，不跟移动抢。
+// ⇒ 观感是「封面先滑过去、再在原地长开」。这正是用户报的
+//   「封面 morph 的细节跟 meilox 对不上」的那部分。
+internal fun meloXEaseInCubicUnit(value: Float): Float {
+    val v = value.coerceIn(0f, 1f)
+    return v * v * v
+}
+
+internal fun meloXEaseOutCubicUnit(value: Float): Float = 1f - meloXEaseInCubicUnit(1f - value)
+
+/** meilox `playerArtworkRect` 逐字移植（见上方公式与说明）。 */
+internal fun meloXPlayerArtworkRect(initial: Rect, target: Rect, progress: Float): Rect {
+    val p = progress.coerceIn(0f, 1f)
+    val easeOut = meloXEaseOutCubicUnit(p)
+    val easeIn = meloXEaseInCubicUnit(p)
+    // 60% easeInCubic + 40% 线性（meilox `mix(easeInCubic(p), p, 0.4f)`）
+    val verticalCurve = easeIn + (p - easeIn) * 0.4f
+    val centerX = initial.center.x + (target.center.x - initial.center.x) * easeOut
+    val centerY = initial.center.y + (target.center.y - initial.center.y) * verticalCurve
+    val width = initial.width + (target.width - initial.width) * p
+    val height = initial.height + (target.height - initial.height) * p
+    return Rect(
+        left = centerX - width / 2f,
+        top = centerY - height / 2f,
+        right = centerX + width / 2f,
+        bottom = centerY + height / 2f,
+    )
+}
+
+/**
+ * 封面专用的 boundsTransform —— 与外壳那份的区别**只在插值形状**：
+ * 外壳仍是「四边插值 + 可选下沉」，封面走 [meloXPlayerArtworkRect] 的
+ * 中心/尺寸分离律。时长、Apple 主曲线、下沉判据全部与外壳同源（不许分叉）。
+ *
+ * ⚠ 两端（迷你栏侧 / 播放页侧）**必须都用本函数**：sharedBounds 的两端
+ *   `initial`/`target` 相同、`p` 同向，公式对称 ⇒ 两份 overlay 逐帧重合。
+ *   若一端用外壳的四边插值、另一端用本公式，封面会与容器错位。
+ */
+internal fun meloXPlayerArtworkBoundsTransform(
+    sinkPeakPx: Float,
+    sinkEnabled: () -> Boolean,
+): BoundsTransform =
+    BoundsTransform { _, _ ->
+        MeloXPlayerArtworkBoundsSpec(
+            durationMillis = meloXPlayerTweenDurationMillis(),
+            sinkPeakPx = sinkPeakPx,
+            sinkEnabled = sinkEnabled,
+        )
+    }
+
+private class MeloXPlayerArtworkBoundsSpec(
+    private val durationMillis: Int,
+    private val sinkPeakPx: Float,
+    private val sinkEnabled: () -> Boolean,
+) : FiniteAnimationSpec<Rect> {
+    override fun <V : AnimationVector> vectorize(
+        converter: TwoWayConverter<Rect, V>,
+    ): VectorizedFiniteAnimationSpec<V> =
+        MeloXPlayerArtworkVectorizedSpec(
+            converter,
+            durationMillis,
+            sinkPeakPx,
+            sinkEnabled,
+        )
+}
+
+private class MeloXPlayerArtworkVectorizedSpec<V : AnimationVector>(
+    private val converter: TwoWayConverter<Rect, V>,
+    durationMillis: Int,
+    private val sinkPeakPx: Float,
+    private val sinkEnabled: () -> Boolean,
+) : VectorizedFiniteAnimationSpec<V> {
+    private val durationNanos: Long = durationMillis.coerceAtLeast(1).toLong() * 1_000_000L
+
+    override fun getDurationNanos(initialValue: V, targetValue: V, initialVelocity: V): Long = durationNanos
+
+    override fun getValueFromNanos(
+        playTimeNanos: Long,
+        initialValue: V,
+        targetValue: V,
+        initialVelocity: V,
+    ): V {
+        val t = (playTimeNanos.toFloat() / durationNanos.toFloat()).coerceIn(0f, 1f)
+        val p = MeloXPlayerNoBouncyEasing.transform(t)
+        val initial = converter.convertFromVector(initialValue)
+        val target = converter.convertFromVector(targetValue)
+        var rect = meloXPlayerArtworkRect(initial, target, p)
+        // 下沉：判据与外壳**逐字同义**（方向无关的跨度判据 + 每帧重判方向），
+        // 保证封面与外壳沉同样的量、不错位。sinkPeakPx=0 时恒不生效。
+        val hi = maxOf(initial.height, target.height)
+        val lo = minOf(initial.height, target.height)
+        val sinkOn = sinkEnabled() && sinkPeakPx > 0f && lo < hi * 0.6f
+        if (sinkOn) {
+            rect = rect.translate(0f, meloXPlayerSinkFraction(t) * sinkPeakPx)
+        }
+        return converter.convertToVector(rect)
+    }
+
+    override fun getVelocityFromNanos(
+        playTimeNanos: Long,
+        initialValue: V,
+        targetValue: V,
+        initialVelocity: V,
+    ): V = converter.convertToVector(Rect(0f, 0f, 0f, 0f))
+}
 
 /**
  * ★★ 下沉 bounds spec：**每帧实时求值**，而不是在 `createAnimationSpec` 那一刻定死。
@@ -459,7 +616,7 @@ private class MeloXPlayerSinkVectorizedSpec<V : AnimationVector>(
     private fun valueAt(f: Float, t: Float, initialValue: V, targetValue: V): V {
         val initial = converter.convertFromVector(initialValue)
         val target = converter.convertFromVector(targetValue)
-        val p = MeloXPlayerAppleEasing.transform(f)
+        val p = MeloXPlayerNoBouncyEasing.transform(f)
         // ⚠ 方向 / 护栏**每帧**重判：这是「打断」也能沉下去的关键。
         //
         // ★★★ 2026-11-02：跨度判据改成**方向无关**（旧写法 `target.height < initial.height * 0.6f`
@@ -603,7 +760,7 @@ internal fun meloXPlayerRecedeSpec(
     targetOpen: Boolean,
 ): FiniteAnimationSpec<Float> = tween(
     durationMillis = meloXPlayerTweenDurationMillis(),
-    easing = MeloXPlayerAppleEasing,
+    easing = MeloXPlayerNoBouncyEasing,
 )
 
 /**
@@ -1165,7 +1322,7 @@ private fun Float.finiteProgressOrZero(): Float =
  */
 internal val MeloXSkylineArtworkBoundsTransform: BoundsTransform =
     BoundsTransform { _, _ ->
-        tween(durationMillis = meloXPlayerTweenDurationMillis(), easing = MeloXPlayerAppleEasing)
+        tween(durationMillis = meloXPlayerTweenDurationMillis(), easing = MeloXPlayerNoBouncyEasing)
     }
 
 /**

@@ -71,6 +71,48 @@ class LocalMusicRepositoryTest {
         assertEquals(replacement, repository.track(track.fileKey))
     }
 
+    @Test fun unavailableSourcesKeepOfflineFavoritesAndPlaylistMembers() {
+        val repository = LocalMusicRepository(InMemorySharedPreferences())
+        val root = LocalScanRoot("content://external/tree/music", 1)
+        repository.addScanRoot(root)
+        val device = LocalTrackRecord("store", "content://media/audio/1", "store", "Device", "Artist", "Album",
+            1000, null, 0, 0, isFavorite = true)
+        val offline = device.copy(fileKey = "offline", contentUri = "content://external/tree/music/document/music:2",
+            sourceRootUri = root.uri, recognizedNeteaseId = 21)
+        repository.replaceTracks(listOf(device, offline))
+        repository.savePlaylist(LocalPlaylist("old", "Old", listOf("store", "offline")))
+        val report = repository.applyScan(repository.scanSnapshot(), listOf(
+            LocalScanBatch(null, listOf(device.copy(isFavorite = false)), true),
+            LocalScanBatch(root.uri, emptyList(), false),
+        )) { true }
+        assertEquals(0, report.added)
+        assertEquals(0, report.updated)
+        assertEquals(0, report.removed)
+        assertEquals(1, report.incompleteSources)
+        assertEquals(offline, repository.track("offline"))
+        assertTrue(requireNotNull(repository.track("store")).isFavorite)
+        assertEquals(listOf("store", "offline"), repository.playlists().single().trackKeys)
+        val recovered = repository.applyScan(repository.scanSnapshot(), listOf(
+            LocalScanBatch(null, emptyList(), false), LocalScanBatch(root.uri, listOf(offline.copy(title = "Recovered")), true),
+        )) { true }
+        assertEquals(1, recovered.updated)
+        assertEquals(0, recovered.removed)
+        assertEquals(21L, repository.track("offline")?.recognizedNeteaseId)
+    }
+
+    @Test fun aRevokedOrRegrantedFolderCannotCommitAnOldScan() {
+        val repository = LocalMusicRepository(InMemorySharedPreferences())
+        val root = LocalScanRoot("content://external/tree/music", 1)
+        repository.addScanRoot(root)
+        val snapshot = repository.scanSnapshot()
+        repository.removeScanRoot(root.uri)
+        repository.addScanRoot(root)
+        val batches = listOf(LocalScanBatch(null, emptyList(), true), LocalScanBatch(root.uri, emptyList(), true))
+        assertTrue(runCatching { repository.applyScan(snapshot, batches) { true } }.isFailure)
+        assertTrue(runCatching { repository.applyScan(repository.scanSnapshot(), batches) { false } }.isFailure)
+        assertEquals(0, repository.applyScan(repository.scanSnapshot(), batches) { true }.removed)
+    }
+
     @Test fun appendingKeepsExistingDuplicateMembersAndIsIdempotent() {
         val original = LocalPlaylist("list", "Playlist", listOf("a", "a", "b"))
         assertEquals(original, original.withTrack("a"))

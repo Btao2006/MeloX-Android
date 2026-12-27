@@ -25,21 +25,21 @@ internal object PluginRcNetworkFaultChecks {
             }
             evidence += "PASS live HTTPS broker policy: $endpoint rejected"
         }
-        PluginHttpBroker(manifest).use { broker ->
+        PluginHttpBroker(manifest, use = PluginBrokerUse.Playback).use { broker ->
             val error = runCatching {
                 broker.mediaClient().newCall(Request.Builder().url("$base/fault/adaptive").build()).execute().use { error("adaptive response accepted") }
             }.exceptionOrNull()
             check(error is java.io.IOException && error.message == "UNSUPPORTED_MEDIA_FORMAT")
         }
         evidence += "PASS live media adaptive MIME rejected before decode"
-        PluginHttpBroker(manifest).use { broker ->
+        PluginHttpBroker(manifest, use = PluginBrokerUse.Playback).use { broker ->
             broker.mediaClient().newCall(Request.Builder().url("$base/fault/redirect-outside").build()).execute().use {
                 check(it.code == 302 && it.request.url.host == origin.host) { "media followed a redirect" }
             }
         }
         evidence += "PASS live media redirect not followed"
         var current = true
-        PluginHttpBroker(manifest, accountCurrent = { current }).use { broker ->
+        PluginHttpBroker(manifest, use = PluginBrokerUse.Playback, accountCurrent = { current }).use { broker ->
             val client = broker.mediaClient()
             current = false
             check(runCatching { client.newCall(Request.Builder().url("$base/health").build()).execute().use { } }.isFailure)

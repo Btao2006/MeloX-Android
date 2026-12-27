@@ -1,11 +1,13 @@
 package com.lladlam.melox.ui.player
 
-import com.lladlam.melox.core.plugin.PluginUiSlot
-import com.lladlam.melox.ui.plugin.PluginUiEntries
-
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -30,25 +32,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.kyant.capsule.ContinuousRoundedRectangle
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -66,6 +71,7 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asComposePath
@@ -81,36 +87,28 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import com.lladlam.melox.ui.glass.MeloSfTypefaceCache
+import androidx.compose.ui.res.stringResource
 import com.lladlam.melox.R
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import kotlin.math.sqrt
+import kotlin.math.roundToInt
 import com.lladlam.melox.ui.theme.LocalMeloXFontFamily
 import com.lladlam.melox.ui.theme.isMeloXDarkTheme
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lladlam.melox.core.audio.MusicQuality
-import com.lladlam.melox.core.audio.MusicQualityPreferences
-import com.lladlam.melox.core.audio.MusicQualityRuntime
-import com.lladlam.melox.core.audio.resolveDisplayedQuality
-import com.lladlam.melox.core.download.MeloXDownloadStore
-import com.lladlam.melox.core.music.model.AudioQualityTier
-import com.lladlam.melox.core.music.model.MusicSource
-import com.lladlam.melox.playback.PlaybackTrackIdentity
-import com.lladlam.melox.playback.CrossProviderPlaybackRuntime
-import com.lladlam.melox.playback.ProviderPlaybackQualityRuntime
 import com.lladlam.melox.ui.glass.meloXLiquidButton
 import com.lladlam.melox.ui.glass.MeloXPlaybackModeGlyph
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSymbolIcon
 import com.lladlam.melox.ui.glass.meloXIconDrawingScale
 import com.lladlam.melox.platform.MeloXVolumeKeyBridge
-import com.lladlam.melox.ui.meloXHaptic
-import com.lladlam.melox.ui.meloXSelectionHaptic
 import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
 import com.lladlam.melox.ui.settings.MeloXVolumeControlMode
 import kotlinx.coroutines.Dispatchers
@@ -137,17 +135,87 @@ internal const val MeloXCarHeadUnitSelectorHeight = 45
 /**
  * 播放器**场景内控件是否可交互**（暂停 / 上一首 / 下一首 / 音量条…）。
  *
- * 由 `MeloXIOSNowPlayingSharedHost` 在**展开/收起过渡进行中**提供 `false`。
- * 背景（2026-10-03 用户报障「下拉返回的缩小播放器里的按钮还是能被点击（如暂停、音量）」）：
- * 过渡期场景半可见地铺在屏幕上，这些控件**看着还在、且能点到**。
- * 根节点的 `pointerInput` 拦截器虽已改用 `PointerEventPass.Initial` 先吞事件，但
- * `Modifier.clickable` / `Slider` 对「已被消费的 down」在部分版本下仍会响应
- * ⇒ 这里再做一层**显式 enabled 门控**兜底，双保险。
+ * 展开时，Canvas 上已经显示的控件通过对应的逻辑坐标接收点击。
+ * 收起 / 拖动时继续禁用，避免缩小过程碰到暂停或音量。
  *
  * 默认 `true`：未提供时行为与原来完全一致。
  */
 internal val LocalMeloXPlayerControlsEnabled =
     androidx.compose.runtime.compositionLocalOf { true }
+
+/**
+ * 水平**外扩**（outset）：让内容左右各越出父容器给定边界 [start] / [end] dp。
+ *
+ * 🔴 2026-12-05 背景：竖屏播放页要「歌名行 / 进度条 / 音量条」比原来的 32dp 容器更贴边，
+ * 但本项目 Compose 版本的 `PaddingElement.<init>` 对**所有** padding 重载（对称 horizontal、
+ * 绝对 start/end）一律 `require` 非负 ⇒ **负 padding 运行时必闪退**（真机 iQOO 连崩两次）。
+ * 所以不能用 `padding(horizontal = -X)`。这个修饰符是**唯一安全**的外扩手段：
+ *
+ *  - 用 `Modifier.layout` 把传入的 `maxWidth` **放宽** `start + end`，`fillMaxWidth` 的子内容
+ *    就真的占到更宽的盒子（不是平移、不是裁剪，是**真变宽**）；
+ *  - 绘制时把内容整体左移 `start` ⇒ 左边越出 [start]、右边越出 [end]，中心仍居中；
+ *  - **向父级报告原始（未放宽）宽度** ⇒ 父布局尺寸、兄弟节点位置、共享元素 morph 边界
+ *    全都不被扰动（这点很关键：np-header / np-controls 的 morph 目标 bounds 保持不变）。
+ *
+ * ⚠ 与 padding 的区别：这不是 padding，不经过 `PaddingElement` 的非负校验，可为正。
+ * 传 0（默认）⇒ 完全等价于不加，逐像素不变（横屏 / 平板 / 车机复用点全部安全）。
+ */
+internal fun Modifier.meloXOutsetHorizontal(start: Dp = 0.dp, end: Dp = 0.dp): Modifier =
+    this.layout { measurable, constraints ->
+        val startPx = start.toPx()
+        val endPx = end.toPx()
+        if (startPx <= 0f && endPx <= 0f) {
+            // 无外扩：原样透传，逐像素不变。
+            val placeable = measurable.measure(constraints)
+            layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+        } else {
+            val extra = (startPx + endPx).roundToInt()
+            val widened = constraints.copy(
+                minWidth = 0,
+                maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + extra else constraints.maxWidth,
+            )
+            val placeable = measurable.measure(widened)
+            // 向父级报告原始宽度（不报告放宽后的），绘制时左移 start ⇒ 对称越出两边。
+            val reportedWidth =
+                if (constraints.hasBoundedWidth) constraints.maxWidth else placeable.width
+            layout(reportedWidth, placeable.height) {
+                placeable.placeRelative(x = -startPx.roundToInt(), y = 0)
+            }
+        }
+    }
+
+/**
+ * 动态左内缩：内缩量由 [inset] 在**布局期**求值。
+ *
+ * 🔴 2026-12-05 为什么不用 `padding(start = lerp(...))`：
+ *   `padding` 的实参在**组合期**求值 ⇒ 只要它随动画 progress 变，就每帧重组整棵子树
+ *   （违反本文件/Scene 既有「绘制期读 `.value`、不重建组合树」的契约，实测会造成明显掉帧）。
+ *   这里把 State 的读取下沉到 [Modifier.layout] 的 `measure` 里：Compose 的快照系统会把
+ *   「measure 期读到的 State」登记为**布局依赖**，State 变只触发**重新测量/摆放**，不重组。
+ *
+ * 语义等价于 `padding(start = inset())`（内容宽度 = 容器宽 − inset，内容在 inset 处起排），
+ * 但内缩量可以逐帧平滑变化而零重组。默认 0.dp ⇒ 逐像素不变。
+ * ⚠ [inset] 允许**负值**（负 = 内容向左越出，等价于左 outset）—— 这是本修饰符的关键能力：
+ *   动画需要在「左外扩 4dp」与「左内缩 84dp」两个端点间连续插值，`padding` 做不到。
+ */
+internal fun Modifier.meloXDynamicStartInset(inset: () -> Dp): Modifier =
+    this.layout { measurable, constraints ->
+        val insetPx = inset().roundToPx()
+        val inner = constraints.copy(
+            minWidth = 0,
+            maxWidth = if (constraints.hasBoundedWidth) {
+                (constraints.maxWidth - insetPx).coerceAtLeast(0)
+            } else {
+                constraints.maxWidth
+            },
+        )
+        val placeable = measurable.measure(inner)
+        val reportedWidth =
+            if (constraints.hasBoundedWidth) constraints.maxWidth else placeable.width + insetPx
+        layout(reportedWidth, placeable.height) {
+            placeable.placeRelative(insetPx, 0)
+        }
+    }
 
 @Composable
 internal fun MeloXNowPlayingCoreControls(
@@ -177,6 +245,23 @@ internal fun MeloXNowPlayingCoreControls(
      * 竖屏传默认 0.dp ⇒ 逐像素不变。
      */
     barsInset: Dp = 0.dp,
+    /**
+     * 进度条 / 音量条的**左右对称外扩**（dp）—— 2026-12-05（用户 5 条调优延续）。
+     *
+     * 与 [barsInset] 方向相反：[barsInset] 是把两条 bar 往里收（横屏用），这个是把两条 bar
+     * **往外推**、越出容器留白（竖屏用）。竖屏封面页传 4.dp ⇒ 两条 bar 从 32dp 留白外扩到
+     * 28dp，与歌名行对齐；**底部三键 / 页面选择器不吃它**（仍 32dp，用户 (a) 要求）。
+     * 走 [meloXOutsetHorizontal]（非负、非平移、真变宽），默认 0.dp ⇒ 逐像素不变。
+     */
+    barsOutset: Dp = 0.dp,
+    /**
+     * 竖屏档「音量条→底部三键」组的上移量（dp），通过收紧音量条上方的间距实现。
+     *
+     * 默认 null ⇒ 走 [volumeGap] 的既有档位（竖屏 31dp），逐像素不变。
+     * iOS 竖屏调用点传 24.dp：音量条与底部三键一起上移 7dp，进度条与主控不动，
+     * 底部三键下方相应留出 7dp（[MeloXNowPlayingControlsHeight] 与封面尺寸公式不变）。
+     */
+    volumeGapOverride: Dp? = null,
     /**
      * 超宽车机档（2026-11-07 H 轮）：把控件压成参考图那种**紧凑窄带** ——
      * 只保留进度 + 走带（+ 可选三键），跳过音量条与它的间距，并用
@@ -217,6 +302,7 @@ internal fun MeloXNowPlayingCoreControls(
         else -> 19.dp
     }
     val volumeGap = when {
+        volumeGapOverride != null -> volumeGapOverride
         tabletLandscape -> 14.dp
         compact -> 22.dp
         else -> 31.dp
@@ -229,25 +315,42 @@ internal fun MeloXNowPlayingCoreControls(
             .height(controlsHeight.dp),
         verticalArrangement = verticalArrangement,
     ) {
+        // ★ 2026-12-06（用户「关音量条时底部三键位置要跟开时一样；上面的组件也下移一点」）：
+        //   隐藏音量条时**顶部先补一个 volumeGap** —— 进度条 / 切歌三键整体下移「一点」；
+        //   下方音量条的位置改放**等高空占位**（[MeloXVolumeBarRowHeight]）。
+        //   两处之和恒等于开时的「volumeGap + 音量条高」⇒ 控件块总占位不变，
+        //   底部三键（页面选择器）的绝对位置与开时**逐像素一致**。
+        //   ⚠ 不要用 weight 补位（上一版做法）：Column 总高固定 279，若开态内容自然高度
+        //     不足 279，weight 会把 selector 推到容器底部 ⇒ 比开时低一截（用户实测）。
+        if (!carHeadUnit && !MeloXSettingsRuntime.showVolumeSlider) {
+            Spacer(Modifier.height(volumeGap))
+        }
         SceneProgressControl(
             state,
             onShowQuality,
-            Modifier.padding(horizontal = barsInset),
+            // barsOutset：竖屏外扩（越出 32dp 留白到 28dp）；barsInset：横屏内缩对齐三键。
+            // 两者方向相反、不同调用点传，默认都 0 ⇒ 互不干扰、逐像素不变。
+            Modifier.meloXOutsetHorizontal(start = barsOutset, end = barsOutset)
+                .padding(horizontal = barsInset),
             scrubPreviewState = scrubPreviewState,
         )
         Spacer(Modifier.height(transportGap))
         SceneTransportControls(state, compact = compact)
+        // ★ 车机档跳过音量条：高度预算全让给封面（见 [MeloXCarHeadUnitControlsHeight]）。
         if (!carHeadUnit) {
-            Spacer(Modifier.height(volumeGap))
             if (MeloXSettingsRuntime.showVolumeSlider) {
+                Spacer(Modifier.height(volumeGap))
                 SceneVolumeControl(
                     state,
-                    Modifier.padding(horizontal = barsInset),
+                    Modifier.meloXOutsetHorizontal(start = barsOutset, end = barsOutset)
+                        .padding(horizontal = barsInset),
                     compact = compact,
                     useVectorGlyphs = useVectorGlyphs,
                 )
             } else {
-                Spacer(Modifier.height(MeloXVolumeRowHeight))
+                // ★ 2026-12-06：隐藏音量条 → 等高空占位（与音量条同高 42dp），
+                //   配合顶部补的 volumeGap，底部三键位置与开时逐像素一致（见 Column 头部注释）。
+                Spacer(Modifier.height(MeloXVolumeBarRowHeight))
             }
         }
         if (showPageSelector) {
@@ -278,6 +381,28 @@ internal val MeloXMediaBarThickness = 6.dp
  * 保持「常态 6 → 拖动 8」的 +2dp 增量，与旧实现（4 → 6）比例一致。
  */
 internal val MeloXMediaBarThicknessActive = 8.dp
+
+/**
+ * 音量条在控件块里的行高（= [SceneVolumeControl] 内 Row 的 `.height(42.dp)`，恒定、不随
+ * compact 变）。隐藏音量条时用它做**等高空占位**，保证控件块总占位与显示时完全一致
+ * ⇒ 底部三键（页面选择器）的绝对位置逐像素不变（2026-12-06 用户要求）。
+ */
+internal val MeloXVolumeBarRowHeight = 42.dp
+
+/** 上游 b6ecc874 改名后的同名常量（PlayerUi / NowPlayingV2 使用）。 */
+internal val MeloXVolumeRowHeight = MeloXVolumeBarRowHeight
+
+/**
+ * 隐藏音量条时，控件块内容 / 标题行 / 72dp 封面缩略图的**统一下移量**（2026-12-06）。
+ *
+ * 值 = 竖屏 `MeloXIOSNowPlayingScene` 调用 [MeloXNowPlayingCoreControls] 时传的
+ * `volumeGapOverride`（24.dp）。三处必须同值，否则标题/缩略图/控件内容错位：
+ *   · 控件块：顶部补 volumeGap、音量条位置放等高空占位（见 Column）；
+ *   · 标题行：translationY 叠加 `× headerAlpha`（封面态 0、顶部态 = 本值）；
+ *   · 缩略图：SharedHost 的 `compactFrameTop` 加本值（维持「缩略图与标题同 top」）。
+ * ⚠ 改竖屏的 volumeGapOverride 时必须同步这里。
+ */
+internal val MeloXHiddenVolumeBarContentShift = 24.dp
 
 /** Clock position between media-controller polls, clamped to the known duration. */
 internal fun interpolatedPlaybackPositionMs(
@@ -330,19 +455,45 @@ internal fun SceneProgressControl(
         }
     }
     val animatedPositionMs = if (state.isInTransition) displayedPositionMs else clockPositionMs
+    // ⚠ 声明顺序：localProgress 必须**先于** sourceProgress —— duration 未知时 sourceProgress
+    //   用它兜底（保持当前显示进度），否则无法引用。
+    var scrubbing by remember(state.mediaId) { mutableStateOf(false) }
+    var localProgress by remember(state.mediaId) {
+        // 初始值按 state 的原始量直接算（不能引 sourceProgress —— 它反过来依赖本值）：
+        // 避免「首帧 0 → 下一帧跳到真实进度」的跳变。
+        mutableFloatStateOf(
+            if (state.durationMs > 0L) {
+                (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            },
+        )
+    }
     val sourceProgress = if (displayedDurationMs > 0L) {
         (animatedPositionMs.toFloat() / displayedDurationMs.toFloat()).coerceIn(0f, 1f)
     } else {
-        0f
+        // ★★ 2026-12-06（用户「进播放页一直最小最大抽搐 / 关了音量条也出现」）：
+        //   duration 未就绪（C.TIME_UNSET，buffering 期会与实际值反复）时**保持当前显示进度**，
+        //   绝不回 0 —— 旧实现回 0 ⇒ 进度条 0 ↔ 满格高频抽搐（用户误以为是音量条）。
+        //   切歌归零由 remember(state.mediaId) 重置 localProgress 完成。
+        localProgress
     }
-    var scrubbing by remember(state.mediaId) { mutableStateOf(false) }
-    var localProgress by remember(state.mediaId) { mutableFloatStateOf(sourceProgress) }
     var scrubMediaId by remember(state.mediaId) { mutableStateOf<String?>(null) }
     var scrubDurationMs by remember(state.mediaId) { mutableLongStateOf(0L) }
     // ★ 统一「按压放大 + 相对拖动」：首次按下不跳值，拖动按相对位移增减。
     val sliderGesture = rememberMeloXRelativeSliderGesture()
     val trackHeight by animateDpAsState(
-        targetValue = if (scrubbing) MeloXMediaBarThicknessActive else MeloXMediaBarThickness,
+        // 🔴🔴 2026-11-13（用户：「进度条长按时不竖向放大，必须滑动才竖向放大」）：
+        //   此前只认 `scrubbing`（由 onValueChange 置位），而 onValueChange 只在
+        //   **滑动**时回调 ⇒ 长按不动（按住看/等）条不变粗，必须动手指才变粗。
+        //   [meloXRelativeSliderPress] 内部已挂 `meloXSliderPressDetector`（旁听按下、
+        //   写 `sliderGesture.pressed`），长按即 true ⇒ 用它并进「变粗」判据：
+        //   长按 / 滑动 / 点按三种按住态都立即竖向放大，与音量条一致。
+        targetValue = if (scrubbing || sliderGesture.pressed) {
+            MeloXMediaBarThicknessActive
+        } else {
+            MeloXMediaBarThickness
+        },
         animationSpec = tween(120),
         label = "scene-progress-track-height",
     )
@@ -478,53 +629,7 @@ private fun SceneQualityChip(
     onShowQuality: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current.applicationContext
-    val downloads = remember(context) { MeloXDownloadStore.get(context) }
-    val identity = remember(state.mediaId) { state.mediaId?.let(PlaybackTrackIdentity::decode) }
-    val neteaseSongId = identity
-        ?.takeIf { it.sourceId.builtIn == MusicSource.Netease }
-        ?.value
-        ?.toLongOrNull()
-    val downloadedQuality = neteaseSongId?.let(downloads::downloadedQuality)
-    var selected by remember(context, state.mediaId) {
-        mutableStateOf(
-            MusicQualityPreferences.read(context).also { MusicQualityRuntime.selected = it },
-        )
-    }
-    var neteaseActual by remember(state.mediaId) {
-        mutableStateOf(MusicQualityRuntime.actualFor(neteaseSongId))
-    }
-    var providerActual by remember(state.mediaId) {
-        mutableStateOf(ProviderPlaybackQualityRuntime.actualFor(identity))
-    }
-    var fallbackSource by remember(state.mediaId) {
-        mutableStateOf(CrossProviderPlaybackRuntime.sourceFor(neteaseSongId))
-    }
-
-    LaunchedEffect(state.mediaId) {
-        while (true) {
-            selected = MusicQualityRuntime.selected
-            if (identity?.sourceId?.builtIn == MusicSource.Netease) {
-                neteaseActual = MusicQualityRuntime.actualFor(neteaseSongId)
-                fallbackSource = CrossProviderPlaybackRuntime.sourceFor(neteaseSongId)
-            } else {
-                providerActual = ProviderPlaybackQualityRuntime.actualFor(identity)
-                fallbackSource = null
-            }
-            // Quality changes are user-driven and infrequent; polling at frame-
-            // like cadence needlessly recomposed the entire controls column.
-            delay(750L)
-        }
-    }
-
-    val haptic = meloXHaptic()
-    val qualityTitle = resolveDisplayedQuality(
-        downloaded = downloadedQuality,
-        actualFor = neteaseActual,
-        providerActual = providerActual,
-        selected = selected,
-    ).title
-    val displayTitle = fallbackSource?.let { "${it.displayName} · $qualityTitle" } ?: qualityTitle
+    val displayTitle = playbackQualityDisplay(state).chipTitle
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -543,21 +648,15 @@ private fun SceneQualityChip(
                     scaleX = scale
                     scaleY = scale
                 }
-                .height(48.dp)
-                .meloXLiquidButton(
-                    shape = RoundedCornerShape(7.dp),
-                    surfaceColor = Color.White.copy(alpha = 0.10f),
-                    lensRadius = 6.dp,
-                    refractionHeight = 9.dp,
-                )
+                .height(22.dp)
+                // 材质/圆角对齐 meilox（NEORUAA/MeiloX AppleMusic 播放页）：
+                // 纯色半透明填充（0x14FFFFFF ≈ 白 8%）+ ContinuousRoundedRectangle(5.dp)。
+                .background(Color(0x14FFFFFF), ContinuousRoundedRectangle(5.dp))
                 .clickable(
                     interactionSource = interaction,
                     indication = null,
-                ) {
-                    meloXSelectionHaptic(haptic)
-                    onShowQuality()
-                }
-                .padding(horizontal = 9.dp),
+                ) { onShowQuality() }
+                .padding(horizontal = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -1315,8 +1414,6 @@ private const val STRETCH_EXTRA_H = 5f
 /** 边界拉长时单侧的外鼓量（dp）：`extra = s · STRETCH_EXTRA_W`。 */
 private const val STRETCH_EXTRA_W = 13f
 
-internal val MeloXVolumeRowHeight = 42.dp
-
 @Composable
 private fun SceneVolumeControl(
     state: MeloXPlaybackUiState,
@@ -1647,7 +1744,7 @@ private fun SceneVolumeControl(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(MeloXVolumeRowHeight)
+            .height(42.dp)
             // ★ 音量区内的**竖直**拖拽必须在本层吃掉，不能冒泡到页面级「下拉收起」
             //   （2026-10-07 用户报障，完整根因见函数注释）。
             .meloXVolumeAreaBlocksPageCollapse()
@@ -1851,43 +1948,68 @@ private fun DrawScope.drawVolumeTrack(
         cornerRadius = radius,
     )
     // ② 已填充段：宽度按同一比例缩放（拉伸时填充也一起变长），左端与底色同侧对齐。
-    //   ⚠⚠ 右端**方角**（2026-10-07 用户报障：「白色音量条右边有圆角，
-    //   非最大音量时不应该圆」）：iOS/AM 的音量条只有**左端**是半圆（起点），
-    //   右端随填充量推进是**平切口**；只有**满格**（fill ≥ 0.999）时右端才变成半圆，
-    //   整条成为完整胶囊。实现见下面：非满格走**每角独立半径的单一子路径**。
+    // 🔴🔴 2026-11-12（定稿，用户原话）：
+    //   「按理说，填充段右边在未碰终点前，右边都是直角，左边跟容器一样」——
+    //   正确形态 = **左端永远与轨道容器同形的半圆头（半径 = barH/2，与容器左端半圆
+    //   同心同径）**；**右端在未满格前是直角平切**；仅当填充推进进轨道尾端的圆弧区
+    //   （接近满格）右端才平滑长成圆角（否则满格直角把轨道尾弧「切」掉，第一轮反馈）。
+    //
+    //   💡 问题根因（第三轮实测定位）：左端圆角半径**不能随 fillW 缩小**。先前
+    //   `rl = min(barH/2, fillW/2)` 在低音量（fillW < barH）时把圆角压到 fillW/2，
+    //   白色段变成「宽 ≈ fillW、高 = barH」的**细竖条**，从轨道左端半圆弧里突出来、
+    //   突破容器边界 —— 这正是用户看到的「立起来了」。容器左端的半圆（圆心
+    //   left+barH/2、半径 barH/2）是**固定几何**，填充段左端必须复刻它，而不是
+    //   按自己的宽度重算一个更小的圆角。
+    //
+    //   ⇒ 两个形态，衔接无跳变（fillW == barH 时几何连续）：
+    //   ① fillW < barH（窄于一个条高）：手工 path 画「左端半圆（半径 barH/2）+
+    //      右端平切」，半圆超出右边界的那部分用 [clipRect] 裁到 fillW —— 可见形状 =
+    //      「容器左端圆弧内侧被涂白」，永远贴容器、永不立起；
+    //   ② fillW ≥ barH：左端圆头半径固定 barH/2（addRoundRect 不 clamp，因半宽
+    //      ≥ barH/2），右端平切，尾段右端 0→barH/2 平滑过渡。
+    //   ⚠⚠⚠ ② 仍必须走「一个子路径」实现（勿退回两段拼法）：那两种拼法会在
+    //   `[left+r, left+2r]` 互压出白斑 / 接缝裂成圆点+矩形条（2026-10-07 两轮踩坑）。
     val frac = fillFraction.coerceIn(0f, 1f)
     val fillW = (totalW * frac).coerceAtLeast(0f)
     if (fillW > 0f) {
-        if (frac >= 0.999f) {
-            // 满格：整条胶囊（两端半圆）
-            drawRoundRect(
-                color = Color.White.copy(alpha = 0.82f),
-                topLeft = Offset(left, top),
-                size = Size(fillW, barH),
-                cornerRadius = radius,
-            )
+        val white = Color.White.copy(alpha = 0.82f)
+        if (fillW < barH) {
+            // ① 低音量：左端 = 容器同源半圆（半径 barH/2，圆心 left+barH/2 处），
+            //    右端平切；可见宽度 = fillW（半圆越界部分裁掉）。
+            val r = barH / 2f
+            val path = Path().apply {
+                moveTo(left + r, top)
+                // 左端半圆：从顶部切点顺时针过左端到顶部切点（圆心 left+r, cy）。
+                arcTo(
+                    Rect(left, top, left + barH, top + barH),
+                    startAngleDegrees = 270f, sweepAngleDegrees = -180f, forceMoveTo = false,
+                )
+                lineTo(left + fillW, top + barH)
+                lineTo(left + fillW, top)
+                close()
+            }
+            clipRect(left, top, left + fillW, top + barH) {
+                drawPath(path, white)
+            }
         } else {
-            // 非满格：**单个子路径、一次 draw**，左端两角圆、右端两角方。
-            // ⚠⚠⚠ 两轮踩坑（2026-10-07，勿退回旧写法）：
-            //   ① 分两次 draw（右侧 `drawRect(left+r…)` + 左端 `drawRoundRect(…, 2r)`）
-            //      → 两者在 `[left+r, left+2r]` **互压**；填充是 alpha=0.82 的半透明白，
-            //      叠一次 0.82、叠两次 `1−(1−0.82)²≈0.97` ⇒ 左端「比白色还白的白斑」。
-            //   ② 改成「左圆头子路径 + 右侧 `addRect` 子路径」拼一次 draw 后，两段仍是
-            //      **两个子路径**，接缝处抗锯齿各画半边 ⇒ 裂成「一个圆点 + 一段矩形条」。
-            //   ⇒ 正解只有一个：**一个子路径 + 每角独立半径**（右=0、左=r）。
-            val r2 = minOf(barH / 2f, fillW / 2f)
+            // ② 主路径：左端圆头半径固定 = barH/2（fillW ≥ barH ⇒ 半宽 ≥ barH/2，
+            //    addRoundRect 不会把半径压小）。
+            val rl = barH / 2f
+            // 右端：仅当已推进进轨道尾端圆弧区（剩余 < 一个圆角半径）时圆角，0→barH/2 平滑过渡。
+            val tailOverlap = ((fillW - (totalW - barH / 2f)) / (barH / 2f)).coerceIn(0f, 1f)
+            val rr = barH / 2f * tailOverlap
             val path = Path().apply {
                 addRoundRect(
                     RoundRect(
                         rect = Rect(left, top, left + fillW, top + barH),
-                        topLeft = CornerRadius(r2, r2),
-                        topRight = CornerRadius.Zero,
-                        bottomRight = CornerRadius.Zero,
-                        bottomLeft = CornerRadius(r2, r2),
+                        topLeft = CornerRadius(rl, rl),
+                        topRight = CornerRadius(rr, rr),
+                        bottomRight = CornerRadius(rr, rr),
+                        bottomLeft = CornerRadius(rl, rl),
                     ),
                 )
             }
-            drawPath(path, Color.White.copy(alpha = 0.82f))
+            drawPath(path, white)
         }
     }
 }
@@ -1960,45 +2082,44 @@ internal fun ScenePageSelector(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val haptic = meloXHaptic()
     val rowHeight = if (compact) 42.dp else 50.dp
     val hPadding = if (compact) MeloXCompactPageSelectorHPadding else 32.dp
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(rowHeight)
-            .padding(horizontal = hPadding),
+            .padding(horizontal = hPadding)
+            // ★ 2026-12-05（用户「底部三键（歌词页那三个）上移一点点，其他不动」）：
+            //   只移动页面选择器三键（歌词 / 播放设备 / 队列），不占布局空间 ⇒ 进度条/
+            //   音量条/播放三键全部不动。用 offset（视觉偏移）而非调行高 —— 后者在
+            //   Column Top 排列下会把控件块一起推走，违背「其他不动」。
+            //   ⚠ 只作用于竖屏（非 compact）：横屏（compact）未要求，逐像素不变。
+            .offset(y = if (compact) 0.dp else (-4).dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PluginUiEntries(
-            PluginUiSlot.PlayerPage,
-            resource = state.mediaId?.let(com.lladlam.melox.playback.PlaybackTrackIdentity::decode),
-            compact = true,
-            entryLabel = "扩展",
-        )
         ScenePageButton(
             kind = SceneGlyphKind.Lyrics,
             selected = page == MeloXNowPlayingPage.Lyrics,
             enabled = true,
             compact = compact,
             useVectorGlyphs = useVectorGlyphs,
-            onClick = {
-                meloXSelectionHaptic(haptic)
-                onPageSelected(MeloXNowPlayingPage.Lyrics)
-            },
+            onClick = { onPageSelected(MeloXNowPlayingPage.Lyrics) },
         )
 
+        // ★ 2026-12-05（用户要求「连接耳机生效」+「图标底部还有耳机名」）：
+        //   state.headphoneName != null 时中间按钮换成 AirPods 图标 + 底部耳机名。
+        //   竖屏 + 横屏底栏都生效（用户追加「横屏也生效」）；
+        //   Classic（无 AirPods 矢量）保持原 AirPlay 图标，逐像素不变。
+        val headphoneLabel = if (!useVectorGlyphs) null else state.headphoneName
         ScenePageButton(
-            kind = SceneGlyphKind.AirPlay,
+            kind = if (headphoneLabel != null) SceneGlyphKind.AirPods else SceneGlyphKind.AirPlay,
             selected = state.showOutputPicker,
             enabled = true,
             compact = compact,
             useVectorGlyphs = useVectorGlyphs,
-            onClick = {
-                meloXSelectionHaptic(haptic)
-                state.showOutputPicker = true
-            },
+            label = headphoneLabel,
+            onClick = { state.showOutputPicker = true },
         )
 
         Box {
@@ -2008,10 +2129,7 @@ internal fun ScenePageSelector(
                 enabled = true,
                 compact = compact,
                 useVectorGlyphs = useVectorGlyphs,
-                onClick = {
-                    meloXSelectionHaptic(haptic)
-                    onPageSelected(MeloXNowPlayingPage.Queue)
-                },
+                onClick = { onPageSelected(MeloXNowPlayingPage.Queue) },
             )
 
             // ★ 右上角徽标：本体图标 + 当前「歌单播放形式」（2026-09-30 用户要求）——
@@ -2128,6 +2246,9 @@ private fun ScenePageButton(
     enabled: Boolean,
     compact: Boolean = false,
     useVectorGlyphs: Boolean = false,
+    // ★ 2026-12-05（用户要求「图标底部还有耳机名」）：非空时按钮改 Column ——
+    //   图标略缩 + 底部一行 8sp 耳机名。null 时保持原「居中单图标」布局逐像素不变。
+    label: String? = null,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -2162,11 +2283,15 @@ private fun ScenePageButton(
                 scaleX = s
                 scaleY = s
             }
-            .clip(CircleShape)
+            // ★ 2026-12-05（用户反馈「字被切了」）：带耳机名的按钮不能套 CircleShape 裁剪 ——
+            //   文字画在按钮底部，圆形边缘会把它裁成弧形/限制宽度。无 label 的按钮保持
+            //   原圆形裁剪，逐像素不变（图标 22dp 居中、不接触边缘，去掉裁剪也不会有视觉差）。
+            .then(if (label == null) Modifier.clip(CircleShape) else Modifier)
             .semantics {
                 contentDescription = when (kind) {
                     SceneGlyphKind.Lyrics -> "歌词"
                     SceneGlyphKind.AirPlay -> "播放设备"
+                    SceneGlyphKind.AirPods -> "播放设备"
                     SceneGlyphKind.Queue -> "接下来播放"
                     else -> kind.name
                 }
@@ -2179,27 +2304,154 @@ private fun ScenePageButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
+        // ★★ 选中态「白色高斯模糊圆盘 + 镂空图标」（2026-10-04 用户要求，2026-10-05 扩到 Queue）：
+        //   圆盘 = 白色高斯模糊玻璃（kyant0 vibrancy + blur），深浅主题统一白色盘。
+        //   歌词按钮选中态：用 SF 字形轮廓（quote.bubble，U+10032E）在白色纱上挖洞
+        //   （ClipOp.Difference），洞形状 = 原歌词图标，透出其下模糊背景 ⇒ 真镂空、
+        //   且图标形状与原字形逐像素一致（用户要求「图标跟原来一样」）。
+        //   队列（歌单列表，最右按钮）选中态：用与矢量 Queue 字形完全一致的几何挖洞，
+        //   同样真镂空（2026-10-05 用户要求「最右按钮也镂空」）。
+        //   其余按钮（AirPlay 等不可选中）选中态：白盘 + 深色反色图标（保证在白盘上可见）。
+        val context = LocalContext.current
+        val density = LocalDensity.current
+        val lyricsHolePath = remember(context, density, glyphSize, discSize) {
+            // 2026-10-14 卡顿修复：改走进程级缓存（MeloSfTypefaceCache），
+            // 播放页展开首帧不再重复同步加载 sf_pro_subset。
+            val tf = MeloSfTypefaceCache.obtain(context, android.graphics.Typeface.NORMAL)
+            if (tf == null) {
+                null
+            } else {
+                val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    typeface = tf
+                    textSize = with(density) { glyphSize.toPx() }
+                    textAlign = android.graphics.Paint.Align.LEFT
+                    // ⚠ 同 rememberSfChevronSpec：ss16 在完整 sf_pro_vf 上是
+                    //   「+1 放大变体」（×1.28），会让镂空图标的墨迹与
+                    //   SceneCupertinoGlyph 的 24.sp 矢量几何对不上。
+                }
+                val g = String(Character.toChars(0x10032E))
+                val b = android.graphics.Rect()
+                p.getTextBounds(g, 0, g.length, b)
+                val discPx = with(density) { discSize.toPx() }
+                val cx = discPx / 2f - (b.left + b.right) / 2f
+                val base = discPx / 2f - (b.top + b.bottom) / 2f
+                val ap = android.graphics.Path()
+                p.getTextPath(g, 0, g.length, cx, base, ap)
+                ap.asComposePath()
+            }
+        }
+        // 队列（歌单列表，最右按钮）选中态「镂空图标」：用与 [SceneCupertinoGlyph]
+        // 中 Queue 矢量字形**完全相同**的归一化几何（圆点 + 粗圆头横线，list.bullet
+        // 样式）在白色纱上挖洞，透出模糊背景 ⇒ 与歌词按钮一致的「真镂空」
+        // （2026-10-05 用户要求）。holePath 须位于圆盘坐标系（0..discPx）、与字形
+        // 同心，否则镂空位置会与未选中时的实色字形错位。
+        val queueHolePath = remember(density, glyphSize, discSize) {
+            val glyphPx = with(density) { glyphSize.toPx() }
+            val discPx = with(density) { discSize.toPx() }
+            val off = (discPx - glyphPx) / 2f
+            val lineStroke = 0.11f * glyphPx
+            val dotR = lineStroke * 0.62f
+            val halfStroke = lineStroke / 2f
+            val barX1 = off + 0.30f * glyphPx
+            val barX2 = off + 0.92f * glyphPx
+            val p = Path()
+            listOf(0.22f, 0.50f, 0.78f).forEach { yn ->
+                val cy = off + yn * glyphPx
+                p.addOval(
+                    Rect(
+                        left = off + 0.10f * glyphPx - dotR,
+                        top = cy - dotR,
+                        right = off + 0.10f * glyphPx + dotR,
+                        bottom = cy + dotR,
+                    ),
+                )
+                p.addRect(Rect(left = barX1, top = cy - halfStroke, right = barX2, bottom = cy + halfStroke))
+                p.addOval(Rect(left = barX1 - halfStroke, top = cy - halfStroke, right = barX1 + halfStroke, bottom = cy + halfStroke))
+                p.addOval(Rect(left = barX2 - halfStroke, top = cy - halfStroke, right = barX2 + halfStroke, bottom = cy + halfStroke))
+            }
+            p
+        }
         if (selected) {
             Box(
                 Modifier
                     .size(discSize)
                     .meloXScenePageDisc(
-                        surfaceColor = Color.White.copy(alpha = 0.22f),
+                        surfaceColor = Color.White.copy(alpha = 0.85f),
+                        holePath = when (kind) {
+                            SceneGlyphKind.Lyrics -> lyricsHolePath
+                            SceneGlyphKind.Queue -> queueHolePath
+                            else -> null
+                        },
                     )
-                    .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+                    // 上游边框原值白 alpha 0.22 叠在 0.85 半透明白盘上几乎看不出（≈不可见）；
+                    // 提亮到 0.9 才能在白盘外缘看到一圈白描边（宽度仍取上游 0.6dp）。
+                    .border(0.6.dp, Color.White.copy(alpha = 0.9f), CircleShape),
             )
         }
-        SceneCupertinoGlyph(
-            kind = kind,
-            useVectorGlyphs = useVectorGlyphs,
-            compact = compact,
-            modifier = Modifier.size(glyphSize),
-            color = when {
-                !enabled -> Color.White.copy(alpha = 0.26f)
-                selected -> Color.White.copy(alpha = 0.96f)
-                else -> Color.White.copy(alpha = 0.72f)
-            },
-        )
+        val glyphColor = when {
+            !enabled -> Color.White.copy(alpha = 0.26f)
+            selected -> Color.Black.copy(alpha = 0.82f) // 白盘上深色图标
+            else -> Color.White.copy(alpha = 0.72f)
+        }
+        if (!(selected && (kind == SceneGlyphKind.Lyrics || kind == SceneGlyphKind.Queue))) {
+            // ★ 2026-12-05（用户要求）：
+            //   ①「图标大小和位置跟左右对齐，文字单独往下一行」—— 图标固定居中的 glyphSize 盒
+            //     （与左右按钮完全同尺寸同位置）；耳机名 align(BottomCenter) 贴在按钮内底部，
+            //     **不参与图标定位**（上一版用 Column 把图标+文字整体居中，导致图标中心偏移）。
+            //   ②「外放和耳机图标切换之间要有过渡动画，不是跳变」—— kind/label 一起作为
+            //     targetState，切换时淡入淡出 + 轻微缩放；content 统一包进 buttonSize 盒
+            //     ⇒ AnimatedContent 尺寸恒定、无测量抖动。
+            AnimatedContent(
+                targetState = kind to label,
+                transitionSpec = {
+                    (
+                        fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                            scaleIn(
+                                initialScale = 0.86f,
+                                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            )
+                        ).togetherWith(fadeOut(tween(140)))
+                },
+                contentAlignment = Alignment.Center,
+                label = "scene-page-glyph-transition",
+            ) { (targetKind, targetLabel) ->
+                Box(
+                    modifier = Modifier.size(buttonSize),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SceneCupertinoGlyph(
+                        kind = targetKind,
+                        useVectorGlyphs = useVectorGlyphs,
+                        compact = compact,
+                        modifier = Modifier.size(glyphSize),
+                        color = glyphColor,
+                    )
+                    // 选中态（含耳机 AirPods+耳机名）：点击打开输出选择器后隐藏耳机名，
+                    // 只留白盘 + 图标，避免文字与选中态圆盘重叠。
+                    if (targetLabel != null && !selected) {
+                        Text(
+                            text = targetLabel,
+                            color = glyphColor.copy(alpha = 0.86f),
+                            fontSize = 8.sp,
+                            lineHeight = 9.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            // 宽度上限 112dp：中间按钮两侧空隙远大于此（SpaceBetween 间距
+                            // >100dp），文字溢出 buttonSize 盒不会与两侧按钮重叠；超长才省略。
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                // ★ 2026-12-06（用户「耳机名都独立成行了，宽度应该不限」）：
+                                //   去掉原来的 112dp 上限 —— `wrapContentWidth(unbounded = true)`
+                                //   让 Text 突破 Box(buttonSize) 的父级约束、按内容自然宽度单行
+                                //   排布，可向按钮两侧自由溢出（中间按钮两侧空隙 >100dp 足够）。
+                                //   maxLines=1 + ellipsis 只作极端兜底（真正超出屏幕时）。
+                                .wrapContentWidth(unbounded = true),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2212,6 +2464,14 @@ internal enum class SceneGlyphKind {
     SpeakerHigh,
     Lyrics,
     AirPlay,
+    /**
+     * 已连接耳机时替换中间按钮的 AirPlay 图标（2026-12-05 用户要求）。
+     *
+     * 矢量来自用户截图的**像素取证**：marching-squares 提轮廓 → DP 简化(ε=0.8)
+     * → Catmull-Rom 贝塞尔，重绘 mask 对原图 IoU **0.984**、边界平均偏差 **0.23px**
+     * （亚像素；ε 再减小无提升，瓶颈是原图 JPEG 抗锯齿噪声）。几何见 [MeloXAirPodsShapes]。
+     */
+    AirPods,
     Queue,
     Waveform,
 }
@@ -2221,8 +2481,210 @@ private val VECTOR_GLYPHS = setOf(
     SceneGlyphKind.SpeakerLow,
     SceneGlyphKind.SpeakerHigh,
     SceneGlyphKind.AirPlay,
+    SceneGlyphKind.AirPods,
     SceneGlyphKind.Queue,
 )
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AirPods 图标（2026-12-05 用户第二版截图 IMG_20261205_222615，要求「按照这个重绘」）
+//
+// 像素取证流程（可复现）：
+//   1. 截图二值化（灰度阈值 128）→ 白色图标 bbox 1065×798 px
+//   2. marching-squares 提轮廓 → **6 个外轮廓 + 4 个孔洞**
+//      （第二版柄与头部之间有真实缝隙、是独立连通域，与第一版「大头+柄连体」不同）：
+//        左耳头 + 传感器孔、右耳头 + 传感器孔、
+//        左耳塞圆 + 斜孔、右耳塞圆 + 斜孔、
+//        左柄、右柄（独立）
+//   3. Douglas-Peucker（ε=0.8px）+ Catmull-Rom → cubic 贝塞尔
+//   4. 归一化到 0..1 盒（宽高比 = 1065:798 ≈ 1.3346，见 [MeloXAirPodsInkAspect]）
+//
+// 精度实测：用本数据重绘 mask 对原图 mask 比对 —— IoU = **0.986**、
+//   差异像素 0.63%（边界亚像素级；ε 再减小无提升，瓶颈是原图抗锯齿噪声）。
+//   ⚠ 不要再加大 ε / 换成圆+矩形近似：耳塞斜孔、柄顶缺口会被磨平，
+//     用户明确拒绝低精度近似。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * 一条闭合轮廓：`[x0,y0,x1,y1,...]`，坐标已归一化到 0..1（x 按 597 宽、y 按 413 高）。
+ * [holes] 与外轮廓同盒；Path 以 EvenOdd 填充 ⇒ 孔洞透出底层背景（不是画底色）。
+ */
+private class MeloXAirPodsShape(
+    val outer: FloatArray,
+    val holes: List<FloatArray> = emptyList(),
+)
+
+private val MeloXAirPodsShapes: List<MeloXAirPodsShape> = listOf(
+    // shape 0: outer 64 pts, 1 hole(s)
+    MeloXAirPodsShape(
+        outer = floatArrayOf(
+            0.2817f, 0.0000f, 0.2807f, 0.0006f, 0.2601f, 0.0031f, 0.2366f, 0.0106f, 0.2009f, 0.0282f, 0.1859f, 0.0382f,
+            0.1728f, 0.0483f, 0.1437f, 0.0758f, 0.1286f, 0.0934f, 0.1094f, 0.1216f, 0.1333f, 0.1222f, 0.1343f, 0.1234f,
+            0.1437f, 0.1234f, 0.1587f, 0.1272f, 0.1803f, 0.1360f, 0.2019f, 0.1485f, 0.2263f, 0.1686f, 0.2460f, 0.1898f,
+            0.2671f, 0.2193f, 0.2803f, 0.2431f, 0.2878f, 0.2594f, 0.3000f, 0.2932f, 0.3085f, 0.3296f, 0.3113f, 0.3484f,
+            0.3122f, 0.3672f, 0.3131f, 0.3684f, 0.3131f, 0.4173f, 0.3122f, 0.4185f, 0.3103f, 0.4449f, 0.3019f, 0.4837f,
+            0.2925f, 0.5088f, 0.2873f, 0.5207f, 0.3033f, 0.5144f, 0.3192f, 0.5056f, 0.3399f, 0.4906f, 0.3418f, 0.4906f,
+            0.3559f, 0.4793f, 0.3765f, 0.4605f, 0.3925f, 0.4430f, 0.4164f, 0.4123f, 0.4277f, 0.3947f, 0.4399f, 0.3722f,
+            0.4502f, 0.3484f, 0.4587f, 0.3233f, 0.4653f, 0.2970f, 0.4699f, 0.2657f, 0.4699f, 0.2556f, 0.4709f, 0.2544f,
+            0.4709f, 0.2093f, 0.4643f, 0.1642f, 0.4559f, 0.1328f, 0.4484f, 0.1128f, 0.4361f, 0.0877f, 0.4277f, 0.0739f,
+            0.4141f, 0.0558f, 0.3981f, 0.0395f, 0.3812f, 0.0257f, 0.3793f, 0.0257f, 0.3775f, 0.0232f, 0.3653f, 0.0157f,
+            0.3493f, 0.0081f, 0.3296f, 0.0019f, 0.3145f, 0.0006f, 0.3136f, 0.0000f,
+        ),
+        holes = listOf(
+            floatArrayOf(
+                0.3610f, 0.1040f, 0.3737f, 0.1034f, 0.3869f, 0.1109f, 0.3958f, 0.1228f, 0.4014f, 0.1378f, 0.4014f, 0.1579f,
+                0.3995f, 0.1654f, 0.3948f, 0.1754f, 0.3822f, 0.1898f, 0.3765f, 0.1936f, 0.3709f, 0.1949f, 0.3700f, 0.1961f,
+                0.3578f, 0.1961f, 0.3455f, 0.1898f, 0.3357f, 0.1767f, 0.3310f, 0.1616f, 0.3310f, 0.1429f, 0.3376f, 0.1241f,
+                0.3493f, 0.1096f,
+            ),
+        ),
+    ),
+    // shape 1: outer 58 pts, 1 hole(s)
+    MeloXAirPodsShape(
+        outer = floatArrayOf(
+            0.6864f, 0.0000f, 0.6855f, 0.0006f, 0.6761f, 0.0006f, 0.6751f, 0.0019f, 0.6639f, 0.0031f, 0.6441f, 0.0094f,
+            0.6197f, 0.0219f, 0.6075f, 0.0307f, 0.5925f, 0.0445f, 0.5831f, 0.0545f, 0.5667f, 0.0764f, 0.5545f, 0.0977f,
+            0.5460f, 0.1165f, 0.5376f, 0.1416f, 0.5310f, 0.1679f, 0.5263f, 0.2005f, 0.5253f, 0.2469f, 0.5263f, 0.2481f,
+            0.5272f, 0.2669f, 0.5310f, 0.2907f, 0.5423f, 0.3333f, 0.5573f, 0.3697f, 0.5770f, 0.4035f, 0.6009f, 0.4355f,
+            0.6131f, 0.4492f, 0.6366f, 0.4718f, 0.6620f, 0.4919f, 0.6845f, 0.5069f, 0.7127f, 0.5207f, 0.7000f, 0.4887f,
+            0.6915f, 0.4549f, 0.6878f, 0.4311f, 0.6878f, 0.4223f, 0.6868f, 0.4210f, 0.6859f, 0.3897f, 0.6868f, 0.3885f,
+            0.6878f, 0.3571f, 0.6925f, 0.3246f, 0.7009f, 0.2907f, 0.7122f, 0.2594f, 0.7216f, 0.2394f, 0.7347f, 0.2168f,
+            0.7512f, 0.1936f, 0.7765f, 0.1660f, 0.7934f, 0.1523f, 0.8085f, 0.1422f, 0.8329f, 0.1297f, 0.8554f, 0.1234f,
+            0.8840f, 0.1216f, 0.8573f, 0.0846f, 0.8451f, 0.0708f, 0.8207f, 0.0483f, 0.7972f, 0.0307f, 0.7718f, 0.0169f,
+            0.7418f, 0.0056f, 0.7268f, 0.0019f, 0.7089f, 0.0006f, 0.7080f, 0.0000f,
+        ),
+        holes = listOf(
+            floatArrayOf(
+                0.6239f, 0.1040f, 0.6376f, 0.1034f, 0.6488f, 0.1084f, 0.6545f, 0.1134f, 0.6615f, 0.1228f, 0.6671f, 0.1366f,
+                0.6681f, 0.1516f, 0.6690f, 0.1529f, 0.6681f, 0.1541f, 0.6681f, 0.1629f, 0.6634f, 0.1767f, 0.6535f, 0.1898f,
+                0.6488f, 0.1936f, 0.6422f, 0.1961f, 0.6282f, 0.1961f, 0.6178f, 0.1911f, 0.6122f, 0.1861f, 0.6024f, 0.1729f,
+                0.5977f, 0.1592f, 0.5967f, 0.1441f, 0.6005f, 0.1278f, 0.6103f, 0.1122f, 0.6160f, 0.1071f,
+            ),
+        ),
+    ),
+    // shape 2: outer 52 pts, 1 hole(s)
+    MeloXAirPodsShape(
+        outer = floatArrayOf(
+            0.8845f, 0.1711f, 0.8836f, 0.1723f, 0.8723f, 0.1723f, 0.8714f, 0.1736f, 0.8601f, 0.1748f, 0.8488f, 0.1786f,
+            0.8310f, 0.1873f, 0.8094f, 0.2024f, 0.7944f, 0.2162f, 0.7812f, 0.2312f, 0.7648f, 0.2544f, 0.7470f, 0.2895f,
+            0.7347f, 0.3258f, 0.7282f, 0.3597f, 0.7282f, 0.3672f, 0.7263f, 0.3772f, 0.7263f, 0.4198f, 0.7272f, 0.4210f,
+            0.7282f, 0.4373f, 0.7366f, 0.4737f, 0.7441f, 0.4937f, 0.7498f, 0.5050f, 0.7700f, 0.5345f, 0.7887f, 0.5520f,
+            0.8028f, 0.5608f, 0.8141f, 0.5658f, 0.8263f, 0.5696f, 0.8413f, 0.5708f, 0.8657f, 0.5696f, 0.8911f, 0.5608f,
+            0.9042f, 0.5520f, 0.9061f, 0.5520f, 0.9174f, 0.5432f, 0.9399f, 0.5207f, 0.9629f, 0.4862f, 0.9751f, 0.4612f,
+            0.9873f, 0.4261f, 0.9892f, 0.4160f, 0.9911f, 0.4123f, 0.9967f, 0.3822f, 0.9967f, 0.3747f, 0.9986f, 0.3647f,
+            0.9986f, 0.3484f, 0.9995f, 0.3471f, 0.9977f, 0.3108f, 0.9901f, 0.2744f, 0.9761f, 0.2381f, 0.9714f, 0.2293f,
+            0.9568f, 0.2087f, 0.9371f, 0.1898f, 0.9127f, 0.1761f, 0.8976f, 0.1723f,
+        ),
+        holes = listOf(
+            floatArrayOf(
+                0.9047f, 0.3208f, 0.9099f, 0.3202f, 0.9174f, 0.3239f, 0.9263f, 0.3358f, 0.9291f, 0.3484f, 0.9291f, 0.3609f,
+                0.9272f, 0.3709f, 0.9235f, 0.3847f, 0.9160f, 0.4048f, 0.9000f, 0.4336f, 0.8948f, 0.4405f, 0.8854f, 0.4492f,
+                0.8798f, 0.4517f, 0.8751f, 0.4517f, 0.8695f, 0.4517f, 0.8610f, 0.4467f, 0.8540f, 0.4373f, 0.8512f, 0.4286f,
+                0.8512f, 0.4210f, 0.8502f, 0.4198f, 0.8521f, 0.4035f, 0.8568f, 0.3872f, 0.8634f, 0.3709f, 0.8784f, 0.3434f,
+                0.8873f, 0.3315f, 0.8939f, 0.3252f, 0.9005f, 0.3214f,
+            ),
+        ),
+    ),
+    // shape 3: outer 49 pts, 1 hole(s)
+    MeloXAirPodsShape(
+        outer = floatArrayOf(
+            0.1014f, 0.1723f, 0.0761f, 0.1811f, 0.0639f, 0.1886f, 0.0516f, 0.1986f, 0.0432f, 0.2074f, 0.0305f, 0.2243f,
+            0.0174f, 0.2494f, 0.0061f, 0.2832f, 0.0005f, 0.3208f, -0.0005f, 0.3459f, 0.0005f, 0.3471f, 0.0014f, 0.3734f,
+            0.0042f, 0.3935f, 0.0127f, 0.4286f, 0.0211f, 0.4511f, 0.0211f, 0.4536f, 0.0277f, 0.4687f, 0.0474f, 0.5038f,
+            0.0610f, 0.5219f, 0.0704f, 0.5320f, 0.0873f, 0.5470f, 0.1070f, 0.5595f, 0.1183f, 0.5645f, 0.1352f, 0.5696f,
+            0.1437f, 0.5696f, 0.1446f, 0.5708f, 0.1728f, 0.5696f, 0.1897f, 0.5645f, 0.2000f, 0.5595f, 0.2150f, 0.5495f,
+            0.2235f, 0.5420f, 0.2418f, 0.5201f, 0.2559f, 0.4950f, 0.2671f, 0.4637f, 0.2737f, 0.4311f, 0.2756f, 0.3922f,
+            0.2747f, 0.3910f, 0.2747f, 0.3747f, 0.2737f, 0.3734f, 0.2718f, 0.3534f, 0.2634f, 0.3183f, 0.2512f, 0.2857f,
+            0.2315f, 0.2494f, 0.2160f, 0.2287f, 0.2047f, 0.2162f, 0.1850f, 0.1986f, 0.1699f, 0.1886f, 0.1530f, 0.1798f,
+            0.1258f, 0.1723f,
+        ),
+        holes = listOf(
+            floatArrayOf(
+                0.0878f, 0.3208f, 0.0977f, 0.3214f, 0.1089f, 0.3302f, 0.1207f, 0.3459f, 0.1272f, 0.3571f, 0.1385f, 0.3810f,
+                0.1432f, 0.3947f, 0.1469f, 0.4135f, 0.1469f, 0.4261f, 0.1451f, 0.4336f, 0.1390f, 0.4442f, 0.1352f, 0.4480f,
+                0.1277f, 0.4517f, 0.1155f, 0.4505f, 0.1052f, 0.4430f, 0.0887f, 0.4198f, 0.0737f, 0.3847f, 0.0681f, 0.3622f,
+                0.0681f, 0.3459f, 0.0709f, 0.3358f, 0.0770f, 0.3264f, 0.0817f, 0.3227f,
+            ),
+        ),
+    ),
+    // shape 4: outer 23 pts, 0 hole(s)
+    MeloXAirPodsShape(
+        outer = floatArrayOf(
+            0.3399f, 0.5483f, 0.3296f, 0.5570f, 0.3014f, 0.5758f, 0.2629f, 0.5959f, 0.2601f, 0.5959f, 0.2422f, 0.6046f,
+            0.2235f, 0.6109f, 0.2038f, 0.6147f, 0.2028f, 0.6159f, 0.1962f, 0.6159f, 0.1948f, 0.6178f, 0.1948f, 0.9411f,
+            0.1995f, 0.9599f, 0.2061f, 0.9737f, 0.2103f, 0.9793f, 0.2207f, 0.9906f, 0.2376f, 0.9994f, 0.2958f, 0.9994f,
+            0.3080f, 0.9944f, 0.3221f, 0.9818f, 0.3310f, 0.9687f, 0.3376f, 0.9524f, 0.3404f, 0.9361f,
+        ),
+    ),
+    // shape 5: outer 20 pts, 0 hole(s)
+    MeloXAirPodsShape(
+        outer = floatArrayOf(
+            0.6582f, 0.5495f, 0.6577f, 0.9386f, 0.6606f, 0.9536f, 0.6653f, 0.9662f, 0.6751f, 0.9818f, 0.6873f, 0.9931f,
+            0.7014f, 0.9994f, 0.7596f, 0.9994f, 0.7737f, 0.9931f, 0.7883f, 0.9787f, 0.7967f, 0.9649f, 0.8024f, 0.9486f,
+            0.8042f, 0.9373f, 0.8042f, 0.6178f, 0.8019f, 0.6159f, 0.7897f, 0.6147f, 0.7718f, 0.6084f, 0.7681f, 0.6084f,
+            0.7221f, 0.5896f, 0.6948f, 0.5746f,
+        ),
+    ),
+)
+
+/**
+ * AirPods 图标盒宽高比（= 第二版截图墨迹 1065:798 ≈ 1.3346）。
+ * 绘制按「**高度撑满** + 水平居中」等比缩放 —— 与左右按钮图标同高对齐（用户要求），
+ * 宽度自然溢出 glyphSize 盒（中间按钮两侧空隙远大于溢出量，不会重叠）。
+ */
+private const val MeloXAirPodsInkAspect = 1065f / 798f
+
+/** 耳塞圆（speaker）在 [MeloXAirPodsShapes] 中的下标：2、3（0/1 = 头、4/5 = 柄）。 */
+private val MeloXAirPodsBudShapeIndices = setOf(2, 3)
+
+/**
+ * [MeloXAirPodsShapes] → 单条 Path（Catmull-Rom 转 cubic 贝塞尔）。
+ * [onlyBud] = true 只构建两个耳塞圆（画时 alpha 更低），false 构建头 + 柄。
+ * fillType = EvenOdd ⇒ 孔洞环自动挖空（透背景）。
+ */
+private fun buildMeloXAirPodsGlyphPath(onlyBud: Boolean): Path {
+    val path = Path()
+    path.fillType = PathFillType.EvenOdd
+    MeloXAirPodsShapes.forEachIndexed { index, shape ->
+        if ((index in MeloXAirPodsBudShapeIndices) != onlyBud) return@forEachIndexed
+        appendMeloXCatmullRing(path, shape.outer)
+        shape.holes.forEach { hole -> appendMeloXCatmullRing(path, hole) }
+    }
+    return path
+}
+
+/** 闭合 Catmull-Rom 点环 → Path 的 moveTo + cubicTo 序列。 */
+private fun appendMeloXCatmullRing(path: Path, pts: FloatArray) {
+    val n = pts.size / 2
+    if (n < 3) return
+    fun ix(i: Int): Float = pts[Math.floorMod(i, n) * 2]
+    fun iy(i: Int): Float = pts[Math.floorMod(i, n) * 2 + 1]
+    path.moveTo(ix(0), iy(0))
+    for (i in 0 until n) {
+        val p0x = ix(i - 1); val p0y = iy(i - 1)
+        val p1x = ix(i); val p1y = iy(i)
+        val p2x = ix(i + 1); val p2y = iy(i + 1)
+        val p3x = ix(i + 2); val p3y = iy(i + 2)
+        path.cubicTo(
+            p1x + (p2x - p0x) / 6f, p1y + (p2y - p0y) / 6f,
+            p2x - (p3x - p1x) / 6f, p2y - (p3y - p1y) / 6f,
+            p2x, p2y,
+        )
+    }
+    path.close()
+}
+
+/** 头 + 柄（进程级只构建一次，每帧绘制只做 canvas 变换）。 */
+private val MeloXAirPodsBodyPath: Path by lazy(LazyThreadSafetyMode.NONE) {
+    buildMeloXAirPodsGlyphPath(onlyBud = false)
+}
+
+/**
+ * 两个耳塞圆。绘制时 alpha 比头/柄低一档 ⇒「耳塞圈稍微透一点」
+ * （2026-12-06 用户要求；0.85 = 比主体透 15%）。
+ */
+private val MeloXAirPodsBudPath: Path by lazy(LazyThreadSafetyMode.NONE) {
+    buildMeloXAirPodsGlyphPath(onlyBud = true)
+}
 
 /**
  * 音量图标的**字体真轮廓**墨迹路径（2026-09-30 用户要求按参考截图高精度矢量还原）。
@@ -2466,6 +2928,31 @@ private fun SceneCupertinoGlyph(
                     drawPath(tri, color)
                 }
 
+                SceneGlyphKind.AirPods -> {
+                    // 用户第二版截图高精度矢量（像素取证 IoU 0.986，见 [MeloXAirPodsShapes]）。
+                    // ★ 2026-12-05（用户反馈「图标被拉直了，瘦瘦的」→ 实测是绘制数学错误）：
+                    //   数据是**非均匀归一化** —— x∈0..1 对应原图宽 1065px，y∈0..1 对应高 798px。
+                    //   因此绘制**必须按宽高比分别缩放**：x 缩放 = sy × 1.3346，y 缩放 = sy。
+                    //   ⛔ 不要写成 scale(s, s)：那会把 29.4dp 宽的图标压成 22dp 正方形
+                    //     （宽度压缩 25%，视觉上就是「瘦」/「拉直」）。
+                    // ★ 2026-12-05 二调（用户「图标大小需要调整，目前大了点」）：
+                    //   高度取盒子 0.9（竖屏 19.8dp / 横屏 16.2dp），垂直居中 ⇒ 中心位置
+                    //   仍与左右图标对齐，只是整体略小一圈（面积接近 22dp 方图标的视觉平衡）。
+                    val sy = h * 0.9f
+                    val sx = sy * MeloXAirPodsInkAspect
+                    val dx = (w - sx) / 2f
+                    val dy = (h - sy) / 2f
+                    withTransform({
+                        translate(dx, dy)
+                        scale(sx, sy, pivot = Offset.Zero)
+                    }) {
+                        drawPath(MeloXAirPodsBodyPath, color)
+                        // ★ 2026-12-06（用户「耳塞的两个耳塞圈稍微透一点」→ 追加「再透一点」）：
+                        //   耳塞圆单独用 0.75×alpha 绘制，比头/柄明显淡一档（首版 0.85 不够透）。
+                        drawPath(MeloXAirPodsBudPath, color.copy(alpha = color.alpha * 0.75f))
+                    }
+                }
+
                 SceneGlyphKind.Queue -> {
                     // 列表：圆点 + 粗圆头横线（list.bullet 样式）。
                     val lineStroke = 0.11f * h
@@ -2669,7 +3156,9 @@ private fun SceneCupertinoGlyph(
                 )
             }
 
-            SceneGlyphKind.AirPlay -> {
+            // Classic（无矢量）兜底：AirPods 只在竖屏 iOS 矢量路径出现；万一被
+            // 非矢量路径命中（useVectorGlyphs=false），画 AirPlay 同款，避免空白按钮。
+            SceneGlyphKind.AirPlay, SceneGlyphKind.AirPods -> {
                 drawArc(
                     color = color,
                     startAngle = 205f,

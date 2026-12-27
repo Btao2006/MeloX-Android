@@ -66,10 +66,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.time.DayOfWeek
+import java.text.DateFormatSymbols
+import java.util.Calendar
 import java.time.LocalDate
 import java.time.YearMonth
-import java.time.format.TextStyle
 import java.util.Locale
 
 /**
@@ -200,6 +200,8 @@ private fun DailyHistoryPage(
         title = title,
         onNavigateBack = onBack,
         bottomPadding = MeloXBottomContentClearance,
+        // 设置页返回键 = glasmio 材质（2026-12-13 用户要求）。
+        glasmioBackButton = true,
     ) {
         item(key = "history-month-header") {
             MonthHeader(
@@ -367,11 +369,12 @@ private fun MonthGrid(
     selected: LocalDate?,
     onSelect: (LocalDate) -> Unit,
 ) {
-    val weekdays = remember {
-        (0 until 7).map { offset ->
-            DayOfWeek.MONDAY.plus(offset.toLong())
-                .getDisplayName(TextStyle.NARROW, Locale.getDefault())
-        }
+    val locale = Locale.getDefault()
+    val weekdays = remember(locale) {
+        // Desugared DayOfWeek can request an unsupported standalone 'c' pattern.
+        // DateFormatSymbols indexes weekdays from Sunday, while cells start on Monday.
+        val names = DateFormatSymbols.getInstance(locale).shortWeekdays
+        (Calendar.MONDAY..Calendar.SATURDAY).map { names[it] } + names[Calendar.SUNDAY]
     }
     Column(
         modifier = Modifier

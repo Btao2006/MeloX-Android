@@ -8,15 +8,22 @@ import android.graphics.drawable.ColorDrawable
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import com.lladlam.melox.ui.layout.LocalMeloXListDetail
@@ -28,8 +35,11 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
+import com.lladlam.melox.ui.animation.MeloXMotion
 import com.lladlam.melox.ui.animation.MeloXPageSlideSpec
+import com.lladlam.melox.ui.animation.MeloXPageSpec
 import com.lladlam.melox.ui.animation.meloXPagePushSpec
+import com.lladlam.melox.ui.animation.meloXSettledMillis
 import com.lladlam.melox.ui.glass.finiteOrZero
 import com.lladlam.melox.ui.player.MeloSmoothCornerShape
 import com.lladlam.melox.ui.player.rememberMeloXDisplayCornerPx
@@ -37,6 +47,7 @@ import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
 import com.lladlam.melox.ui.settings.MeloXThemeMode
 import com.lladlam.melox.ui.theme.DarkColors
 import com.lladlam.melox.ui.theme.LightColors
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
@@ -342,10 +353,21 @@ internal fun MeloXInterruptiblePage(
     //  · 前台按返回 ⇒ onBack()（关闭）；
     //  · 退出途中再按返回 ⇒ 吞掉不穿透（否则会穿透到下层/Activity，表现为「连点把页面整个关掉」）。
     onBack: (() -> Unit)? = null,
+    /**
+     * **进入时是否走「从右侧满宽推入」**（2026-11-08）。
+     *
+     * 默认 true = 全部现有页面。传 false 时页面**自身不位移**，只用一条 alpha 恒为 1 的
+     * 350ms 空转维持 `transition` 时间轴 —— 给「卡片展开成全屏」（sharedBounds）让路：
+     * 展开动效只能有一条，页面再滑一下就是两条叠加。
+     *
+     * ⚠ 不能用 `EnterTransition.None` 代替：那会让 transition 时长为 0，`AnimatedVisibility`
+     *   瞬间到达 `Visible`，`sharedBounds` 的 morph 会被**瞬切**（没有时间轴可播）。
+     */
+    enterSlide: Boolean = true,
     content: @Composable AnimatedVisibilityScope.() -> Unit,
 ) {
     MeloXAdaptiveDetail(visible, onDismiss = onBack) { shown ->
-        MeloXInlinePage(shown, modifier, retreatProgress, onBack, content)
+        MeloXInlinePage(shown, modifier, retreatProgress, onBack, enterSlide, content)
     }
 }
 
@@ -355,8 +377,15 @@ private fun MeloXInlinePage(
     modifier: Modifier,
     retreatProgress: () -> Float,
     onBack: (() -> Unit)?,
+    enterSlide: Boolean,
     content: @Composable AnimatedVisibilityScope.() -> Unit,
 ) {
+    if (!enterSlide) {
+        MeloXCardExpandPage(visible, modifier, onBack, content)
+        return
+    }
+    // ⚠ 走到这里 `enterSlide` 恒为 true —— 卡片展开那条路已在上面被 [MeloXCardExpandPage] 接管，
+    //   下面 `if (enterSlide)` 的 false 分支是历史残留（保留只为不扩大 diff，别再往里加逻辑）。
     AnimatedContent(
         targetState = visible,
         transitionSpec = {
@@ -375,24 +404,37 @@ private fun MeloXInlinePage(
                 //   tween 在 `durationMillis` 处**精确等于目标**，尾巴恒为 0；而
                 //   [MeloXPageEasing] 本身就是 ζ=1 阻尼解按同一时标采样的形状 ⇒ 起步/中段
                 //   观感与弹簧一致，只是末端精确到位。
-                (slideIntoContainer(
-                    towards = AnimatedContentTransitionScope.SlideDirection.Start,
-                    animationSpec = MeloXPageSlideSpec,
-                ) togetherWith ExitTransition.None)
-                // ⚠ 显式**关掉尺寸动画**（2026-10-19）：`AnimatedContent` 默认带
-                //   `SizeTransform()`，会在两页尺寸不同时对**容器尺寸**做一条独立动画。
-                //   而 `slideIntoContainer` 的位移是按 `contentSize` 算的 ⇒ 容器宽度一旦
-                //   在动画中插值，位移目标每帧都在变，页面看起来就是「一边横移一边被
-                //   来回推」。两个分支本来就都是 `fillMaxSize()`、尺寸恒等，这条动画
-                //   从来没用，只会引入风险。
-                .using(null)
+                if (enterSlide) {
+                    (slideIntoContainer(
+                        towards = AnimatedContentTransitionScope.SlideDirection.Start,
+                        animationSpec = MeloXPageSlideSpec,
+                    ) togetherWith ExitTransition.None)
+                        // ⚠ 显式**关掉尺寸动画**（2026-10-19）：`AnimatedContent` 默认带
+                        //   `SizeTransform()`，会在两页尺寸不同时对**容器尺寸**做一条独立动画。
+                        //   而 `slideIntoContainer` 的位移是按 `contentSize` 算的 ⇒ 容器宽度一旦
+                        //   在动画中插值，位移目标每帧都在变，页面看起来就是「一边横移一边被
+                        //   来回推」。两个分支本来就都是 `fillMaxSize()`、尺寸恒等，这条动画
+                        //   从来没用，只会引入风险。
+                        .using(null)
+                } else {
+                    // 卡片展开入口：本页**不位移也不淡入**（alpha 恒 1），只保留 350ms 时间轴
+                    // 给 sharedBounds 的 morph 用。位移/尺寸全部由那张卡片长大的补间提供。
+                    (fadeIn(animationSpec = MeloXPageSpec, initialAlpha = 1f) togetherWith
+                        ExitTransition.None).using(null)
+                }
             } else {
                 // 关闭：详情滑回右侧；空占位（target 内容）用 EnterTransition.None 立即就位（本就不可见）。
                 // ⚠ `togetherWith` 左操作数必须是 **EnterTransition**：这里进入的是空占位、退出的是详情。
-                (EnterTransition.None togetherWith slideOutOfContainer(
-                    towards = AnimatedContentTransitionScope.SlideDirection.End,
-                    animationSpec = MeloXPageSlideSpec,
-                )).using(null)
+                if (enterSlide) {
+                    (EnterTransition.None togetherWith slideOutOfContainer(
+                        towards = AnimatedContentTransitionScope.SlideDirection.End,
+                        animationSpec = MeloXPageSlideSpec,
+                    )).using(null)
+                } else {
+                    // 卡片收回：同样不位移。详情仍要在场 350ms，卡片才有目标可缩回去。
+                    (EnterTransition.None togetherWith
+                        fadeOut(animationSpec = MeloXPageSpec, targetAlpha = 1f)).using(null)
+                }
             }
         },
         modifier = modifier,
@@ -435,6 +477,54 @@ private fun MeloXInlinePage(
             // 空占位：只为了让 AnimatedContent 有个「关闭态」内容可切（本身不可见）。
             Box(Modifier.fillMaxSize())
         }
+    }
+}
+
+/**
+ * **卡片展开入口（`enterSlide = false`）专用容器**：页面在场期间**完全不动**，
+ * 缩放 / 位移 / 圆角全部由详情页自己的 `graphicsLayer` 按展开进度补间。
+ *
+ * ### ⚠ 为什么不能沿用 [MeloXInlinePage] 那一套（两条都是用户 2026-11-08 报障的根因）
+ *
+ * 1. **不能再挂 `meloXPageSlideGeometry`** —— 它会在整段过渡里按**系统屏幕圆角**
+ *    （[MeloSmoothCornerShape] + `rememberMeloXDisplayCornerPx`，**屏幕坐标系**）再裁一层。
+ *    页面自己的圆角是「随卡片长大的圆角」，两者不同心也不同半径 ⇒ 四角有的被多切一刀
+ *    （页面内容顶到屏幕圆角上）、有的往里缩露出底页（漏缝）。这一条动效只能有**一层裁剪**。
+ *
+ * 2. **关闭时不能靠退出过渡撑时间** —— 页面本身不许有任何可见变化，但
+ *    `fadeOut(targetAlpha = 1f)` 是**空操作**：值不变 ⇒ Compose 判定「没有动画」⇒
+ *    退出过渡时长 0 ⇒ 内容**当场卸载** ⇒ 卡片收回的 morph 没有载体
+ *    （用户报「缺少返回动画」，真机连拍确认：按下返回后第一帧就已经是首页）。
+ *    ⇒ 现在用**常驻容器**（`visible = true`），内容的生命周期**完全交给调用方**：
+ *      `overlayCollection` 等收回补间真的跑完才置 null。
+ *
+ * ### ⚠⚠ 为什么不再自己 `delay(PageExitMillis)` 卸载（2026-11-09，修「返回时闪一下」）
+ * 旧实现用固定时长猜卸载点 —— 猜不准，而且**方向会错**：那条 delay 用协程的
+ * `MotionDurationScale` 折算，Compose 补间用的却是动画自己的 scale。实测 delay 到点时
+ * 补间还剩 73ms（logcat `MXFLASH`：`overlayCollection=null`、`unmount` 都早于
+ * `away=false`）⇒ **窗口先消失、源卡封面还藏着**，落定后整整 4 帧空白
+ * （22fps 录屏 rc3/098~101，用户口径「返回时会闪一下」）。
+ * 现在整个卸载只有**一个时序源**：调用方等 `expandWindowAway` 变 false（收回已收敛回
+ * 源卡矩形、同一帧源卡封面也恢复），再留一点点让重组落定。
+ *
+ * ⚠ `BackHandler` 必须跟着 `visible` 关掉：本容器常驻，无条件注册会让首页**永远吞掉返回键**
+ *   （内容已空但事件还在，退不出去）。
+ */
+@Composable
+private fun MeloXCardExpandPage(
+    visible: Boolean,
+    modifier: Modifier,
+    onBack: (() -> Unit)?,
+    content: @Composable AnimatedVisibilityScope.() -> Unit,
+) {
+    AnimatedVisibility(
+        visible = true,
+        modifier = modifier,
+        enter = EnterTransition.None,
+        exit = ExitTransition.None,
+    ) {
+        if (onBack != null && visible) BackHandler { onBack() }
+        content()
     }
 }
 

@@ -56,6 +56,17 @@ internal class MeloXFlowingLightGpu private constructor(
             shader.setFloatUniform("uColor$index", color.red, color.green, color.blue)
         }
         shader.setFloatUniform("uAverage", average.red, average.green, average.blue)
+        // 9 个光斑圆心：原先在 shader 里按像素现算（每像素 18 次 sin/cos），
+        // 现在每帧只算 9 组，直接传 uniform。参数表与旧 shader 逐项一致。
+        var index = 0
+        while (index < 9) {
+            shader.setFloatUniform(
+                "uCenter$index",
+                0.5f + 0.3f * kotlin.math.sin(phase * ROAM_FREQ_X[index] + ROAM_PHASE_X[index]),
+                0.5f + 0.3f * kotlin.math.cos(phase * ROAM_FREQ_Y[index] + ROAM_PHASE_Y[index]),
+            )
+            index++
+        }
     }
 
     companion object {
@@ -90,18 +101,31 @@ uniform vec3 uColor6;
 uniform vec3 uColor7;
 uniform vec3 uColor8;
 uniform vec3 uAverage;
+// 2026-11-30（K20 Pro 实测）：9 个光斑的圆心**由 CPU 每帧算好传进来**。
+// 原先在 shader 里用 `roamCenter(i, t)` 现算 = 每像素 18 次 sin/cos
+// （250 万像素 × 18 ≈ 4500 万次/帧，骁龙 855 上 gpu 15ms）。
+// 数学完全一致，只是把「每像素算」变成「每帧算 9 次」。
+uniform vec2 uCenter0;
+uniform vec2 uCenter1;
+uniform vec2 uCenter2;
+uniform vec2 uCenter3;
+uniform vec2 uCenter4;
+uniform vec2 uCenter5;
+uniform vec2 uCenter6;
+uniform vec2 uCenter7;
+uniform vec2 uCenter8;
 
 // Quarter-turn frequency multiples keep the 8pi phase wrap seamless.
 vec2 roamCenter(int index, float t) {
-    if (index == 0) return vec2(0.5 + 0.3 * sin(t * 0.50 + 0.0), 0.5 + 0.3 * cos(t * 0.25 + 0.0));
-    if (index == 1) return vec2(0.5 + 0.3 * sin(t * 0.25 + 1.7), 0.5 + 0.3 * cos(t * 0.75 + 0.9));
-    if (index == 2) return vec2(0.5 + 0.3 * sin(t * 0.75 + 3.4), 0.5 + 0.3 * cos(t * 0.50 + 1.8));
-    if (index == 3) return vec2(0.5 + 0.3 * sin(t * 0.50 + 5.1), 0.5 + 0.3 * cos(t * 0.75 + 2.7));
-    if (index == 4) return vec2(0.5 + 0.3 * sin(t * 0.25 + 6.8), 0.5 + 0.3 * cos(t * 0.50 + 3.6));
-    if (index == 5) return vec2(0.5 + 0.3 * sin(t * 0.75 + 8.5), 0.5 + 0.3 * cos(t * 0.25 + 4.5));
-    if (index == 6) return vec2(0.5 + 0.3 * sin(t * 0.50 + 10.2), 0.5 + 0.3 * cos(t * 0.50 + 5.4));
-    if (index == 7) return vec2(0.5 + 0.3 * sin(t * 0.25 + 11.9), 0.5 + 0.3 * cos(t * 0.25 + 6.3));
-    return vec2(0.5 + 0.3 * sin(t * 0.75 + 13.6), 0.5 + 0.3 * cos(t * 0.75 + 7.2));
+    if (index == 0) return uCenter0;
+    if (index == 1) return uCenter1;
+    if (index == 2) return uCenter2;
+    if (index == 3) return uCenter3;
+    if (index == 4) return uCenter4;
+    if (index == 5) return uCenter5;
+    if (index == 6) return uCenter6;
+    if (index == 7) return uCenter7;
+    return uCenter8;
 }
 
 vec3 colorAt(int index) {
@@ -162,3 +186,15 @@ half4 main(vec2 fragCoord) {
 """
     }
 }
+
+/**
+ * 9 个光斑的运动参数，与旧 shader 里 `roamCenter()` 的每一项**逐值对应**：
+ * 第 i 个圆心的 x = `0.5 + 0.3*sin(phase*FREQ_X[i] + PHASE_X[i])`，
+ * y = `0.5 + 0.3*cos(phase*FREQ_Y[i] + PHASE_Y[i])`。
+ *
+ * 这些常量原本硬编码在 GLSL 里，按像素求值；移到 CPU 后每帧只算 9 次。
+ */
+private val ROAM_FREQ_X = floatArrayOf(.50f, .25f, .75f, .50f, .25f, .75f, .50f, .25f, .75f)
+private val ROAM_PHASE_X = floatArrayOf(0f, 1.7f, 3.4f, 5.1f, 6.8f, 8.5f, 10.2f, 11.9f, 13.6f)
+private val ROAM_FREQ_Y = floatArrayOf(.25f, .75f, .50f, .75f, .50f, .25f, .50f, .25f, .75f)
+private val ROAM_PHASE_Y = floatArrayOf(0f, .9f, 1.8f, 2.7f, 3.6f, 4.5f, 5.4f, 6.3f, 7.2f)

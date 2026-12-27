@@ -22,6 +22,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import com.lladlam.melox.ui.sonify.TitleWithLazyVerticalGrid
@@ -38,6 +39,9 @@ internal fun SonifyCollectedAlbumsPage(
     refreshing: Boolean = false,
     loading: Boolean = false,
     error: String? = null,
+    // 2026-12-16：AM 外观「点封面 -> 详情页」卡片展开（见 SonifyPlaylistsPage 同名参数）。
+    onOpenAlbumWithBounds: ((SonifyAlbumTarget, Rect) -> Unit)? = null,
+    sourceArtworkHiddenKey: String? = null,
 ) {
     var searchText by rememberSaveable { mutableStateOf("") }
     var sortOrdinal by rememberSaveable { mutableIntStateOf(SonifyLibrarySort.Name.ordinal) }
@@ -112,6 +116,7 @@ internal fun SonifyCollectedAlbumsPage(
                 key = { index, album -> "collected-album-$index-${album.title}" },
                 contentType = { _, _ -> "collected_album_item" },
             ) { _, album ->
+                var artworkBounds by remember(album) { mutableStateOf(Rect.Zero) }
                 SonifyAlbumGridCard(
                     title = album.title,
                     artistOrCount = buildString {
@@ -120,8 +125,14 @@ internal fun SonifyCollectedAlbumsPage(
                         if (album.artistText.isNotBlank()) append(album.artistText)
                     },
                     artworkUrl = album.artworkUrl,
+                    artworkHidden = sourceArtworkHiddenKey == album.target.expandKey(),
+                    onArtworkPositioned = { artworkBounds = it },
                 ) {
-                    onOpenAlbum(album.target)
+                    if (onOpenAlbumWithBounds != null) {
+                        onOpenAlbumWithBounds(album.target, artworkBounds)
+                    } else {
+                        onOpenAlbum(album.target)
+                    }
                 }
             }
         }

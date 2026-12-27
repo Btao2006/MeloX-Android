@@ -32,7 +32,6 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lladlam.melox.ui.glass.MeloXGlassIconButton
@@ -42,6 +41,8 @@ import com.lladlam.melox.ui.meloXSelectionHaptic
 import com.lladlam.melox.ui.layout.MeloXWindowWidthClass
 import com.lladlam.melox.ui.layout.rememberMeloXWindowInfo
 import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
+import io.github.neoruaa.glasmio.glass.glasmioMenuAnchor
+import io.github.neoruaa.glasmio.glass.rememberGlasmioMenuAnchorState
 import kotlinx.coroutines.launch
 
 /** Classic shell preserves its visual language for every player page and window class. */
@@ -76,8 +77,22 @@ internal fun MeloXClassicNowPlayingScene(
                 Text("正在播放", color = MaterialTheme.colorScheme.onSurface.copy(alpha = .58f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 val anchorState = LocalMeloXSongActionsAnchor.current
                 val actionCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
-                Box(Modifier.onGloballyPositioned { actionCoords[0] = it }) {
+                // 🔴 2026-12-14（用户：「三点菜单呼出的菜单适配 glasmio 液态材质」）：
+                //   Classic 的 ⋯ 原来只往 `LocalMeloXSongActionsAnchor` 写 rect —— 而那个
+                //   local **全仓从未被 provide**（恒 null）⇒ 菜单拿不到 source/锚点，
+                //   真机表现就是「点了完全没反应」（已实测复现）。
+                //   iOS 外壳那枚 ⋯ 走的是 glasmio 的 `LocalActionsAnchorController` +
+                //   自持 `rememberGlasmioMenuAnchorState`：点击时 select 成活动 source，
+                //   库拿到真实按钮矩形做液体形变入口。这里补齐同一套接线。
+                val glasmioAnchor = rememberGlasmioMenuAnchorState()
+                val glasmioController = LocalActionsAnchorController.current ?: MeloXQuickMenuAnchorController
+                Box(
+                    Modifier
+                        .glasmioMenuAnchor(glasmioAnchor)
+                        .onGloballyPositioned { actionCoords[0] = it },
+                ) {
                     MeloXGlassIconButton(MeloXSymbol.Ellipsis, {
+                        glasmioController.select(glasmioAnchor)
                         anchorState?.value = actionCoords[0]?.takeIf { it.isAttached }?.boundsInWindow()
                         meloXSelectionHaptic(haptic)
                         onShowActions()
@@ -92,10 +107,11 @@ internal fun MeloXClassicNowPlayingScene(
                 ) {
                     Artwork(
                         state.artworkUrl,
-                        Modifier.weight(.46f).fillMaxWidth().classicArtworkGestures(state, page, onPageChanged).clip(RoundedCornerShape(18.dp)),
+                        fullCover = true,
+                        modifier = Modifier.weight(.46f).fillMaxWidth().classicArtworkGestures(state, page, onPageChanged).clip(RoundedCornerShape(18.dp)),
                     )
                     Column(Modifier.weight(.54f).widthIn(max = 560.dp), verticalArrangement = Arrangement.Center) {
-                        ClassicMetadata(state)
+                        ClassicMetadata(state) { onPageChanged(MeloXNowPlayingPage.Queue) }
                         Spacer(Modifier.height(20.dp))
                         MeloXNowPlayingCoreControls(state, page, onPageChanged, onShowQuality)
                     }
@@ -104,10 +120,11 @@ internal fun MeloXClassicNowPlayingScene(
                 Box(Modifier.weight(1f).fillMaxWidth().padding(top = 16.dp), contentAlignment = Alignment.Center) {
                     Artwork(
                         state.artworkUrl,
-                        Modifier.size(if (tabletPortrait) 420.dp else minOf(availableWidth - 38.dp, availableHeight * .43f)).classicArtworkGestures(state, page, onPageChanged).clip(RoundedCornerShape(18.dp)),
+                        fullCover = true,
+                        modifier = Modifier.size(if (tabletPortrait) 420.dp else minOf(availableWidth - 38.dp, availableHeight * .43f)).classicArtworkGestures(state, page, onPageChanged).clip(RoundedCornerShape(18.dp)),
                     )
                 }
-                ClassicMetadata(state)
+                ClassicMetadata(state) { onPageChanged(MeloXNowPlayingPage.Queue) }
                 Spacer(Modifier.height(8.dp))
                 MeloXNowPlayingCoreControls(state, page, onPageChanged, onShowQuality)
             } else if (wide) {
@@ -118,7 +135,8 @@ internal fun MeloXClassicNowPlayingScene(
                 ) {
                     Artwork(
                         state.artworkUrl,
-                        Modifier
+                        fullCover = true,
+                        modifier = Modifier
                             .weight(.40f)
                             .fillMaxWidth()
                             .classicArtworkGestures(state, page, onPageChanged)
@@ -133,7 +151,7 @@ internal fun MeloXClassicNowPlayingScene(
                     )
                 }
             } else {
-                ClassicMetadata(state)
+                ClassicMetadata(state) { onPageChanged(MeloXNowPlayingPage.Queue) }
                 ClassicAlternatePage(
                     state = state,
                     page = page,
@@ -215,7 +233,7 @@ private fun ClassicAlternatePage(
     compactQueueControls: Boolean = false,
 ) {
     Column(modifier) {
-        ClassicMetadata(state)
+        ClassicMetadata(state) { onPageChanged(MeloXNowPlayingPage.Queue) }
         Spacer(Modifier.height(12.dp))
         when (page) {
             MeloXNowPlayingPage.Lyrics -> MeloXIOSLyricsPanel(
@@ -244,9 +262,23 @@ private fun ClassicAlternatePage(
 }
 
 @Composable
-private fun ClassicMetadata(state: MeloXPlaybackUiState) {
-    Column(Modifier.fillMaxWidth()) {
-        Text(state.title, color = MaterialTheme.colorScheme.onSurface, fontSize = 23.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(state.artist, color = MaterialTheme.colorScheme.onSurface.copy(alpha = .56f), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+private fun ClassicMetadata(state: MeloXPlaybackUiState, onOpenQueue: () -> Unit) {
+    // 🔴 2026-12-14（用户：「给播放页的点击歌名和三点菜单呼出的菜单适配 glasmio 对应的
+    //   菜单液态材质」）：Classic 外壳原来这里是两个裸 `Text`（**不可点击**）—— 点歌名
+    //   什么都不发生，只有 iOS 外壳才有歌名菜单。
+    //   ⇒ 直接复用 iOS 外壳那套 `MeloXPlaybackTitleMenu`：它内部已是 glasmio 液态菜单
+    //     （`GlasmioMenu` + `LiquidMenuMorphMotion` 原生液体形变 + 文字下沉吸进菜单），
+    //     接线一行都不用重写，两个外壳从此同一份材质。
+    //   唯一差别是配色：iOS 标题压在封面图上取白色，Classic 标题在浅色页面底上取 onSurface
+    //   ⇒ 通过 `titleColor` / `artistColor` 传进去。
+    MeloXPlaybackTitleMenu(
+        state = state,
+        onOpenQueue = onOpenQueue,
+        titleSize = 23.sp,
+        titleLineHeight = 28.sp,
+        artistSize = 16.sp,
+        artistLineHeight = 20.sp,
+        titleColor = MaterialTheme.colorScheme.onSurface,
+        artistColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .56f),
+    )
 }

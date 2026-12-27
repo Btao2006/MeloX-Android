@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.lladlam.melox.core.network.thumbnailArtwork
 import com.lladlam.melox.R
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.network.MeloXCloudPage
@@ -79,7 +80,7 @@ fun MeloXCloudMusicScreen(
     val context = LocalContext.current
     val app = context.applicationContext
     val client = remember(app) {
-        NeteaseUniversalSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(app) })
+        NeteaseUniversalSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(app) }, context = app)
     }
     val scope = rememberCoroutineScope()
     var values by rememberRetainedPageState { mutableStateOf<List<MeloXCloudSong>>(emptyList()) }
@@ -577,7 +578,7 @@ private fun CloudSongRow(item: MeloXCloudSong, onDelete: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AsyncImage(
-            item.song.artworkUrl,
+            thumbnailArtwork(item.song.artworkUrl),
             null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)),

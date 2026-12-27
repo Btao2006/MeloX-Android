@@ -89,11 +89,30 @@ regionRestricted、copyrightRestricted、unavailable。playable 的 `headers` �
 当前图片请求尚未经过插件网络代理，Provider 会抑制插件封面，避免未经权限校验的 Coil 请求。
 标准 `total` 已保留到 MusicPage，目录详情的轨道页也保留总数。
 
+### 榜单完整快照（只读候选解码，尚未接入）
+
+现有 rankings(page, pageSize) 的标准响应不变。宿主有独立、按需调用的解码器可检查可选的
+rankingSnapshot 对象：{ version: 1, complete: true, total, items: [{ ranking, playlist? }] }。
+这不代表宿主路由会使用它，也不表示现有插件会发出它。只接受与请求一致的第 1 页；
+total 等于扩展条目数且不超过请求页宽（最多 100），整个响应仍遵守 128 KiB JSON 上限。
+保留扩展的顺序和重复项，不与标准 items 拼接；不使用标准页的 total 或 hasMore 推断扩展完整性。
+
+ranking 使用既有榜单对象。只有真实对应同一资源 ID 的歌单才提供 playlist；投影必须明确给出
+trackCount 和 playCount（可以是 0），描述不借用榜单副标题。投影只读，不授予编辑权限。
+无扩展返回缺失，不合规返回无效，有效空快照仍是完整结果；不截断或只取有效行。
+解码通过仅代表形状有效，不证明上游真的完整，也不改变包审核、会话与信任检查。
+无法安全完成一次完整读取、超过现有边界，或尚未审核来源时，不能以此替换旧来源。
+
 ### 本地音乐
 
 插件声明 `localMedia` 后可在 `search` 中调用 `host.localMedia.search` 分页读取宿主已索引的歌曲资料。授权通过插件安装页面确认。宿主只提供歌曲标识与目录资料。文件路径和 URI 留在宿主进程。
 
 `lyrics` 可用 `host.localMedia.lyrics(id)` 读取当前请求歌曲的本地缓存歌词。
+可选的只读能力 `favoriteTracksRead` 独立于 `favorites` 和 `libraryHistory`，只包含
+`favoriteTracksPage(page, pageSize)`。页码及每页大小为 1–100，按原请求返回曲目页和明确的
+`hasMore`；若提供 `total`，须是非负整数。完整空列表是成功，不得用空页表示权限或网络错误。
+该契约目前不接管任何旧来源，宿主调用方必须另外确认账号、授权及归档范围。
+
 `isFavorite` 和 `setFavorite` 可读写当前请求歌曲的收藏状态。宿主校验歌曲 ID 和写入值与原请求一致。
 歌单方法可调用一次 `host.localMedia.playlist()`。宿主使用本次调用的参数操作已有本地歌单。
 `resolvePlayback` 可返回 `{ type: "localTrack", id }`。该 ID 必须与本次请求相同，宿主按当前索引打开媒体。此能力与网络域名、局域网、外部回退及账号权限互斥。
@@ -129,13 +148,15 @@ UI 按声明隐藏未提供的栏目和操作。全部平台字段转换依然�
 
 | `slot` | 宿主位置 |
 | --- | --- |
-| `extensions`, `pluginDetails`, `services` | 设置扩展及其搜索、插件详情、音乐服务 |
+| `extensions`, `pluginDetails`, `services` | 设置扩展及其搜索、插件管理详情（也是旧版音源操作的兼容入口）、音乐服务中该插件音源的专属操作 |
 | `search` | 搜索页的插件扩展，进入时带入当前查询词 |
 | `home`, `explore`, `library` | 该插件作为音源时的首页、发现、音乐库 |
 | `songMenu`, `playerMenu` | 该插件曲目的歌曲菜单与播放器更多菜单 |
 | `playlist`, `album`, `artist` | 插件目录中的歌单、专辑、歌手详情 |
 | `lyrics`, `queue` | 该插件当前曲目的歌词与队列面板 |
 | `navigation`, `playerPage` | 主导航内的扩展入口、播放器页面选择器内的扩展入口 |
+
+Android 迁移分支在「音乐服务 → 音乐源」为每个已安装且提供音乐源的插件注册一行，与内置来源使用同一列表。启用并通过运行时校验后才可选为当前来源；安装不自动启用或切换来源。插件账号、局域网配置及该插件声明的 `services` / `pluginDetails` 操作出现在当前音源下方；新功能优先使用 `services`。仅解析器或通用 UI 扩展不注册为音乐源。安装、更新、权限、诊断和卸载仍由插件管理处理。
 
 `uiPage(request, context)` 返回 `UiPage`。请求包含入口 `entry`、当前页面 `page`、从 1 开始的页号 `index`、查询词 `query`。资源入口另附带 `scope`，包含本插件拥有的 `type` 和资源 `id`。首次打开时 `page` 等于入口 ID。`link` 将同插件子页加入返回栈。
 

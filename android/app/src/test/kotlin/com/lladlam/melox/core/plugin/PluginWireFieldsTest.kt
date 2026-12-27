@@ -18,6 +18,7 @@ class PluginWireFieldsTest {
         fun page(model: String) = JSONObject().put("items", JSONArray().put(models.getJSONObject(model)))
             .put("page", 1).put("pageSize", 10).put("total", 1).put("hasMore", false)
         values["searchPage"] = page("track")
+        values["favoriteTracksPage"] = page("track")
         listOf("playlist", "album", "artist", "ranking").forEach { values[it + "Page"] = page(it) }
         listOf("playlist", "album", "artist").forEach {
             values[it + "Detail"] = JSONObject().put("summary", models.getJSONObject(it)).put("tracks", page("track"))
@@ -49,6 +50,33 @@ class PluginWireFieldsTest {
             }
         }
     }
+    @Test fun catalogSearchOnlyEnablesItsDeclaredWireMethods() {
+        val file = generateSequence(File(requireNotNull(System.getProperty("user.dir")))) { it.parentFile }
+            .map { File(it, "plugin-sdk/test/fixtures/catalog-search-manifests.json") }.first { it.isFile }
+        val fixture = JSONObject(file.readText())
+        val legacy = PluginManifestParser.parse(fixture.getJSONObject("legacy").toString())
+        val candidate = PluginManifestParser.parse(fixture.getJSONObject("candidate").toString())
+        val methods = fixture.getJSONArray("methods").let { array ->
+            List(array.length()) { array.getString(it) }.toSet()
+        }
+        val previousMethods = setOf("search", "lyrics")
+        assertEquals(legacy.capabilities + PluginCapability.CatalogSearch, candidate.capabilities)
+        assertEquals(legacy.networkDomains, candidate.networkDomains)
+        assertNull(candidate.authentication)
+        assertEquals(methods, PluginCapability.CatalogSearch.methods)
+        PluginIpcPolicy.requireDeclaredMethods(legacy, previousMethods)
+        PluginIpcPolicy.requireDeclaredMethods(candidate, previousMethods + methods)
+        methods.forEach { method ->
+            assertFalse(PluginIpcPolicy.methodAllowed(legacy, method))
+            assertTrue(PluginIpcPolicy.methodAllowed(candidate, method))
+            assertTrue(runCatching {
+                PluginIpcPolicy.requireDeclaredMethods(candidate, previousMethods + (methods - method))
+            }.isFailure)
+        }
+        listOf("playlists", "playlistDetail", "albumDetail", "artistDetail", "homeFeed", "rankings",
+            "accountSummary", "resolvePlayback").forEach { assertFalse(PluginIpcPolicy.methodAllowed(candidate, it)) }
+    }
+
     private fun kind(v: Any): String = when (v) { JSONObject.NULL -> "null"; is JSONObject -> "object"; is JSONArray -> "array"; is String -> "string"; is Boolean -> "boolean"; else -> "number" }
     private fun visit(value: Any, path: List<String> = emptyList(), action: (List<String>, Any) -> Unit) {
         if (value !is JSONObject && value !is JSONArray) { action(path, value); return }

@@ -8,6 +8,7 @@ import com.lladlam.melox.core.lyrics.LyricTimingKind
 import com.lladlam.melox.core.lyrics.LyricsDocument
 import com.lladlam.melox.core.lyrics.LyricQuality
 import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
+import com.lladlam.melox.playback.AnalysisFile
 import java.io.File
 import kotlin.math.max
 import kotlin.math.roundToLong
@@ -79,18 +80,23 @@ internal object AutoSyncCoordinator {
         onProgress: ((Float) -> Unit)? = null,
     ): LyricsDocument? = generationLock.withLock {
         if (AutoSyncPlaybackBridge.isCurrentTrack?.invoke(trackKey) == false) return@withLock null
-        val audioKey = runCatching { AutoSyncPlaybackBridge.audioResolver?.invoke(trackKey) }
-            .getOrNull()
-            ?.let { "${it.name}:${it.length()}" }
-        applyStored(context, document, trackKey, audioKey)?.let { return@withLock it }
-        try {
-            generateUncached(context, document, trackKey, onProgress)
-        } finally {
-            // Keep at most one language session resident, and release native
-            // memory immediately after each serialized job (including cancel).
-            OnnxCtcEngine.releaseAll()
-            ZhAlignmentEngine.releaseAll()
-            System.gc()
+        val lease = runCatching { AutoSyncPlaybackBridge.audioResolver?.invoke(trackKey) }
+            .onFailure {
+                if (it is CancellationException) throw it
+                Log.w(TAG, "audio resolver failed", it)
+            }.getOrNull()
+        lease.use {
+            val audioFile = lease?.file
+            val audioKey = audioFile?.let { "${it.name}:${it.length()}" }
+            applyStored(context, document, trackKey, audioKey)?.let { return@withLock it }
+            if (audioFile == null) return@withLock null
+            try {
+                generateUncached(context, document, trackKey, onProgress, audioFile)
+            } finally {
+                OnnxCtcEngine.releaseAll()
+                ZhAlignmentEngine.releaseAll()
+                System.gc()
+            }
         }
     }
 
@@ -121,6 +127,7 @@ internal object AutoSyncCoordinator {
         document: LyricsDocument,
         trackKey: String,
         onProgress: ((Float) -> Unit)?,
+        audioFile: File,
     ): LyricsDocument? {
         if (!MeloXSettingsRuntime.autoSyncWordLyricsEnabled) return null
         if (document.lines.isEmpty()) return null
@@ -131,22 +138,7 @@ internal object AutoSyncCoordinator {
             Log.i(TAG, "nothing to align for $trackKey")
             return null
         }
-        val resolveStartedAt = android.os.SystemClock.elapsedRealtime()
-        val audioFile = runCatching { AutoSyncPlaybackBridge.audioResolver?.invoke(trackKey) }
-            .onFailure {
-                if (it is CancellationException) throw it
-                Log.w(TAG, "audio resolver failed", it)
-            }
-            .getOrNull()
-        if (audioFile == null || !audioFile.isFile || audioFile.length() == 0L) {
-            Log.i(TAG, "no cached audio available for alignment (${audioFile?.absolutePath ?: "null"})")
-            return null
-        }
-        Log.i(
-            TAG,
-            "audio resolved in ${android.os.SystemClock.elapsedRealtime() - resolveStartedAt}ms: " +
-                "${audioFile.name} ${audioFile.length()}B",
-        )
+        if (!audioFile.isFile || audioFile.length() == 0L) return null
 
         val range = decodeRange(document)
         val startedAt = android.os.SystemClock.elapsedRealtime()
@@ -675,7 +667,7 @@ internal object AutoSyncCoordinator {
 object AutoSyncPlaybackBridge {
     /** Resolves the currently playing track to a local file, if one is cached. */
     @Volatile
-    var audioResolver: (suspend (String) -> File?)? = null
+    internal var audioResolver: (suspend (String) -> AnalysisFile?)? = null
 
     @Volatile
     var isCurrentTrack: (suspend (String) -> Boolean)? = null

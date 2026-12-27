@@ -18,7 +18,7 @@ node tools/cli.mjs validate examples/test-tone/manifest.json
 node tools/cli.mjs pack examples/test-tone/manifest.json examples/test-tone/index.ts test-tone.melox-plugin
 ```
 
-On Android: Settings → Extensions → Music source plugins → Import, then Enable.
+On Android: Settings → Plugins → Import, then Enable.
 On Search, select the test-tone source and enter any nonblank query. Tap the
 result to enqueue it in Media3. The standard lyric line is supplied by the plugin.
 These are intended integration steps, **not a claim of successful device testing**.

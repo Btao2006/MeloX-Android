@@ -1,7 +1,6 @@
 package com.lladlam.melox.core.provider.local
 
 import android.content.Context
-import android.net.Uri
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.core.network.NeteaseSearchClient
 import com.lladlam.melox.core.lyrics.AmlldbLyricsClient
@@ -17,12 +16,15 @@ data class LocalRecognitionOutcome(
 class LocalRecognitionCoordinator(
     context: Context,
     private val repository: LocalMusicRepository = LocalMusicRepository(context),
+    private val allowPluginRanking: Boolean = true,
 ) {
     private val appContext = context.applicationContext
 
     suspend fun recognize(fileKey: String): LocalRecognitionOutcome {
         val local = repository.track(fileKey) ?: error("本地歌曲记录不存在")
-        val recognition = SongRecognitionClient(appContext)
+        val uri = LocalFileAccess.resolve(appContext, repository, local) ?: error("本地歌曲当前不可读取")
+        fun verifyPermission() = check(LocalFileAccess.permitted(appContext, repository, local)) { "本地音乐权限已撤回" }
+        val recognition = SongRecognitionClient(appContext, allowPluginRanking = allowPluginRanking)
         val result = try {
             val segmentLengthMs = 9_000L
             val lastStartMs = (local.durationMs - segmentLengthMs).coerceAtLeast(0L)
@@ -34,8 +36,9 @@ class LocalRecognitionCoordinator(
             var lastFailure: Throwable? = null
             var matched: com.lladlam.melox.core.recognition.SongRecognitionResult? = null
             for (startMs in starts) {
+                verifyPermission()
                 try {
-                    matched = recognition.recognizeLocal(Uri.parse(local.contentUri), local.durationMs, startMs)
+                    matched = recognition.recognizeLocal(uri, local.durationMs, startMs)
                         .firstOrNull()
                     if (matched != null) break
                 } catch (cancelled: CancellationException) {
@@ -49,6 +52,7 @@ class LocalRecognitionCoordinator(
         } finally {
             recognition.close()
         }
+        verifyPermission()
         val matched = result?.song?.let { recognized ->
             val candidates = NeteaseSearchClient(cookieProvider = { "" }).searchSongs(
                 "${recognized.name} ${recognized.artists}",
@@ -68,6 +72,7 @@ class LocalRecognitionCoordinator(
         val enriched = matched?.let {
             NeteaseSearchClient(cookieProvider = { "" }).ensureArtwork(it)
         }
+        verifyPermission()
         val saved = enriched?.let { repository.updateRecognition(local, it) }
         if (saved != null && enriched != null && saved.cachedLyrics == null) {
             val lyrics = try {

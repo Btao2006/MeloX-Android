@@ -34,17 +34,19 @@ import com.lladlam.melox.core.music.model.AudioQualityTier
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.PlaybackResolution
 import com.lladlam.melox.core.music.model.MusicTrack
+import com.lladlam.melox.core.music.provider.LegacyLyricCatalogs
 import com.lladlam.melox.core.music.provider.LyricsCapability
 import com.lladlam.melox.core.music.provider.MusicCapability
 import com.lladlam.melox.core.music.provider.MeloXMusicProviders
 import com.lladlam.melox.core.music.provider.PlaybackCapability
 import com.lladlam.melox.core.music.provider.SearchCapability
+import com.lladlam.melox.core.lyrics.lyricCatalogTextKey
+import com.lladlam.melox.core.provider.bilibili.bindBilibiliLyricConsensus
+import com.lladlam.melox.core.provider.bilibili.LegacyBilibiliLyricLookup
 import com.lladlam.melox.core.provider.bilibili.BilibiliLyricAlignment
 import com.lladlam.melox.core.provider.bilibili.BilibiliLyricSourceResult
 import com.lladlam.melox.core.provider.bilibili.BilibiliTitleCandidate
-import com.lladlam.melox.core.provider.bilibili.BilibiliPlaybackAssociation
-import com.lladlam.melox.core.provider.bilibili.BilibiliPlaybackAssociationStore
-import com.lladlam.melox.core.provider.bilibili.BilibiliProvider
+import com.lladlam.melox.core.provider.jellyfin.LegacyJellyfinSearch
 import com.lladlam.melox.core.provider.local.LocalMusicRepository
 import com.lladlam.melox.core.provider.local.LegacyLocalPlugin
 import com.lladlam.melox.core.recognition.SongRecognitionClient
@@ -53,6 +55,8 @@ import com.lladlam.melox.core.network.NeteaseSearchClient
 import com.lladlam.melox.playback.PlaybackTrackIdentity
 import com.lladlam.melox.playback.LegacyPluginLyrics
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -129,9 +133,13 @@ internal object MeloXProviderLyricsLoader {
     private const val AmllUpgradeMinLineRatio = 0.5
     private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
+    private val generation = LyricCacheGeneration()
+    val cacheGeneration = generation.updates
     private val inFlight = mutableMapOf<String, Deferred<LyricsDocument>>()
-    /** mediaId(encode) -> 当前真正显示给用户的文档；菜单投稿必须用它，而不是重新 load 一份。 */
-    private val shownDocuments = java.util.concurrent.ConcurrentHashMap<String, LyricsDocument>()
+    /** Recent documents accepted by the visible player, never by background loads. */
+    private val shownDocuments = object : LinkedHashMap<String, LyricsDocument>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricsDocument>?) = size > 8
+    }
     private var preloadJob: Job? = null
     private val recognitionInFlight = mutableSetOf<String>()
 
@@ -143,6 +151,7 @@ internal object MeloXProviderLyricsLoader {
     /** 投稿被撤回 / 版本被下架后，本机内存缓存必须失效，否则会继续显示旧歌词。 */
     fun invalidateSharedCache() {
         synchronized(lock) {
+            generation.advance()
             cache.clear()
             inFlight.clear()
             shownDocuments.clear()
@@ -150,12 +159,19 @@ internal object MeloXProviderLyricsLoader {
     }
 
     /** 屏幕上的那份歌词（可能来自 AMLL/QQ 逐字升级）；没有记录返回 null。 */
-    fun shownDocument(mediaId: String): LyricsDocument? = shownDocuments[mediaId]
+    fun shownDocument(mediaId: String): LyricsDocument? = synchronized(lock) { shownDocuments[mediaId] }
+
+    fun recordShownDocument(mediaId: String?, document: LyricsDocument?, observedGeneration: Long) {
+        if (mediaId.isNullOrBlank() || document == null) return
+        synchronized(lock) {
+            if (generation.isCurrent(observedGeneration)) shownDocuments[mediaId] = document
+        }
+    }
 
     private fun cached(key: String): LyricsDocument? = synchronized(lock) { cache[key] }
 
     private fun remember(key: String, document: LyricsDocument): LyricsDocument = synchronized(lock) {
-        cache[key] = document
+        if (generation.accepts(key)) cache[key] = document
         document
     }
 
@@ -215,12 +231,13 @@ internal object MeloXProviderLyricsLoader {
         forDownload: Boolean = false,
     ): LyricsDocument {
         val appContext = context.applicationContext
+        val observedGeneration = cacheGeneration.value
         // Every source — built-in or plugin — now flows through the same cached
         // pipeline below, so translation policy, script conversion and AutoSync
         // scheduling apply uniformly.
-        val localRecord = if (isLocalSource(resourceId.sourceId)) {
-            LocalMusicRepository(appContext).track(resourceId.value)
-        } else null
+        val localRecord = readNativeLyricsRecord(resourceId) { key ->
+            LocalMusicRepository(appContext).track(key)
+        }
         // Local has no independent online lyric catalog. Always use the common
         // AMLL -> QQ -> NetEase -> persisted-local chain, even when automatic
         // selection is disabled for ordinary provider tracks.
@@ -257,13 +274,15 @@ internal object MeloXProviderLyricsLoader {
             binding = binding,
             preference = preference,
             legacyScope = legacyScope,
+            generation = observedGeneration,
         )
-        return loadSnapshot(appContext, cacheKey, snapshot, onUpgrade, forDownload)
+        return loadSnapshot(appContext, LyricCacheGeneration.key(observedGeneration, cacheKey), snapshot, onUpgrade, forDownload)
     }
 
     fun preloadQueue(context: Context, state: MeloXPlaybackUiState, count: Int = 2) {
         val appContext = context.applicationContext
         val automaticSelectionEnabled = MeloXSettingsRuntime.automaticLyricSelectionEnabled
+        val observedGeneration = cacheGeneration.value
         val bilibiliAlignment = MeloXSettingsPreferences.boolean(appContext, "bilibili_lyric_audio_alignment", false)
         val snapshots = state.queue
             .drop((state.currentIndex + 1).coerceAtLeast(0))
@@ -288,6 +307,7 @@ internal object MeloXProviderLyricsLoader {
                     bilibiliAlignment = isBilibiliSource(resourceId.sourceId) && bilibiliAlignment,
                     binding = binding,
                     legacyScope = legacyLyricsCacheSuffix(appContext, resourceId, binding),
+                    generation = observedGeneration,
                 )
             }
             .distinctBy { "${it.resourceId.sourceId.value}:${it.resourceId.value}" }
@@ -310,29 +330,33 @@ internal object MeloXProviderLyricsLoader {
         onUpgrade: ((LyricsDocument) -> Unit)? = null,
         forDownload: Boolean = false,
     ): LyricsDocument {
+        fun samePrivateLibrary() = !snapshot.usesJellyfin || snapshot.legacyScope ==
+            legacyLyricsCacheSuffix(appContext, snapshot.resourceId, snapshot.binding)
+        fun requireCurrentLibrary() {
+            if (!samePrivateLibrary()) throw java.io.IOException("Jellyfin 曲库或插件已切换，请重新加载歌词")
+        }
+        requireCurrentLibrary()
+        val publishUpgrade: ((LyricsDocument) -> Unit)? = onUpgrade?.let { callback ->
+            { document -> if (generation.isCurrent(snapshot.generation) && samePrivateLibrary()) callback(document) }
+        }
         if (!forDownload && !com.lladlam.melox.core.network.MeloXNetworkAvailability.isOnline(appContext)) {
             val local = withContext(Dispatchers.IO) { downloadedLyrics(appContext, snapshot.resourceId) }
             if (local != null) return scripted(local)
         }
         fun display(document: LyricsDocument) = if (forDownload) document else scripted(document)
         cached(cacheKey)?.let { hit ->
-            if (onUpgrade != null) {
-                scheduleCachedUpgrade(appContext, cacheKey, snapshot, hit, onUpgrade)
+            if (publishUpgrade != null) {
+                scheduleCachedUpgrade(appContext, cacheKey, snapshot, hit, publishUpgrade)
             }
-            // ★ 缓存命中这条短路以前直接 return，导致「屏幕上显示的那份文档」没被登记，
-            //   菜单投稿只好重新 load()，于是拿到的是 provider 的逐行版而不是 AMLL 逐字版。
-            val shown = display(hit)
-            shownDocuments[com.lladlam.melox.playback.PlaybackTrackIdentity.encode(snapshot.resourceId)] = shown
-            return shown
+            return display(hit)
         }
         val deferred = synchronized(lock) {
-            cache[cacheKey]?.let {
-                val shown = display(it)
-                shownDocuments[com.lladlam.melox.playback.PlaybackTrackIdentity.encode(snapshot.resourceId)] = shown
-                return shown
+            if (!generation.isCurrent(snapshot.generation)) {
+                throw java.io.IOException("歌词来源已刷新，请重试")
             }
+            cache[cacheKey]?.let { return display(it) }
             inFlight[cacheKey] ?: workerScope.async {
-                LyricTimelineProcessor.process(loadDocument(appContext, snapshot, onUpgrade).withoutPlaceholderLyrics()).also { document ->
+                LyricTimelineProcessor.process(loadDocument(appContext, snapshot, publishUpgrade).withoutPlaceholderLyrics()).also { document ->
                     if (document.lines.isNotEmpty() && snapshot.legacyScope ==
                         legacyLyricsCacheSuffix(appContext, snapshot.resourceId, snapshot.binding)) {
                         remember(cacheKey, document)
@@ -355,45 +379,48 @@ internal object MeloXProviderLyricsLoader {
             Log.w("MeloXLyricsAuto", "Lyrics load timed out for $cacheKey")
             throw java.io.IOException("歌词加载超时")
         }
-        if (document.lines.isEmpty() && onUpgrade != null &&
+        if (!generation.isCurrent(snapshot.generation)) {
+            throw java.io.IOException("歌词来源已刷新，请重试")
+        }
+        requireCurrentLibrary()
+        if (document.lines.isEmpty() && publishUpgrade != null &&
             MeloXSettingsPreferences.boolean(appContext, "lyrics_recognition_fallback", false)
         ) {
-            scheduleRecognitionFallback(appContext, cacheKey, snapshot, onUpgrade)
+            scheduleRecognitionFallback(appContext, cacheKey, snapshot, publishUpgrade)
         }
-        if (onUpgrade != null) {
-            val trackKey = "${snapshot.resourceId.sourceId.value}:${snapshot.resourceId.value}"
+        if (publishUpgrade != null) {
+            val trackKey = snapshot.timingTrackKey()
             // A timeline generated on an earlier visit is reused with no model
             // work at all; generation only starts when nothing is stored.
             val stored = runCatching {
                 AutoSyncCoordinator.applyStored(appContext, document, trackKey)
             }.getOrNull()
-            val amllJob = scheduleWordTimingUpgrade(appContext, cacheKey, snapshot, stored ?: document, onUpgrade)
+            val amllJob = scheduleWordTimingUpgrade(appContext, cacheKey, snapshot, stored ?: document, publishUpgrade)
             if (stored != null) {
                 remember(cacheKey, stored)
             } else {
-                scheduleAutoSyncUpgrade(appContext, cacheKey, trackKey, document, amllJob, onUpgrade)
+                scheduleAutoSyncUpgrade(appContext, cacheKey, trackKey, document, amllJob, publishUpgrade)
             }
             val upgraded = scripted(stored ?: document)
-            shownDocuments[com.lladlam.melox.playback.PlaybackTrackIdentity.encode(snapshot.resourceId)] = upgraded
             if (!forDownload) {
                 // 共享库走「异步升级」：provider 的结果先显示，云端命中后再原地替换，
                 // 任何一次查询失败/超时都不会拖慢首屏。
-                scheduleSharedUpgrade(appContext, cacheKey, snapshot, stored ?: document, onUpgrade)
+                scheduleSharedUpgrade(appContext, cacheKey, snapshot, stored ?: document, publishUpgrade)
                 uploadSharedLyrics(appContext, snapshot, upgraded)
             }
             return upgraded
         }
         val finalDocument = display(document)
-        shownDocuments[com.lladlam.melox.playback.PlaybackTrackIdentity.encode(snapshot.resourceId)] = finalDocument
         if (!forDownload) uploadSharedLyrics(appContext, snapshot, finalDocument)
         return finalDocument
     }
 
     /** 把本次解析到的高质量逐字歌词匿名投稿到共享库（云控允许时才真的发）。 */
     private fun uploadSharedLyrics(appContext: Context, snapshot: LyricTrackSnapshot, document: LyricsDocument) {
-        if (document.lines.isEmpty()) return
+        if (snapshot.usesJellyfin || document.lines.isEmpty()) return
         if (document.source == LyricSource.Shared) return
         workerScope.launch {
+            if (!generation.isCurrent(snapshot.generation)) return@launch
             runCatching {
                 MeloXSharedLyrics.upload(
                     context = appContext,
@@ -431,7 +458,7 @@ internal object MeloXProviderLyricsLoader {
         snapshot: LyricTrackSnapshot,
         onUpgrade: (LyricsDocument) -> Unit,
     ) {
-        val trackKey = "${snapshot.resourceId.sourceId.value}:${snapshot.resourceId.value}"
+        val trackKey = snapshot.timingTrackKey()
         synchronized(lock) {
             if (!recognitionInFlight.add(trackKey)) return
         }
@@ -583,7 +610,9 @@ internal object MeloXProviderLyricsLoader {
         snapshot: LyricTrackSnapshot,
     ): PreparedRecognitionAudio? {
         if (isLocalSource(snapshot.resourceId.sourceId)) {
-            val record = LocalMusicRepository(appContext).track(snapshot.resourceId.value) ?: return null
+            val record = readNativeLyricsRecord(snapshot.resourceId) { key ->
+                LocalMusicRepository(appContext).track(key)
+            } ?: return null
             val uri = Uri.parse(record.contentUri)
             return PreparedRecognitionAudio(
                 uri = uri,
@@ -669,19 +698,19 @@ internal object MeloXProviderLyricsLoader {
             val query = listOf(song.name, song.artists)
                 .filter(String::isNotBlank)
                 .joinToString(" ")
-            val requestedTitle = BilibiliLyricAlignment.normalize(song.name)
-            val requestedArtist = BilibiliLyricAlignment.normalize(song.artists)
+            val requestedTitle = lyricCatalogTextKey(song.name)
+            val requestedArtist = lyricCatalogTextKey(song.artists)
             val matches = search.searchSongs(query, 1, 12).items
             val track = matches.firstOrNull { candidate ->
-                val title = BilibiliLyricAlignment.normalize(candidate.title)
-                val artist = BilibiliLyricAlignment.normalize(candidate.artistText)
+                val title = lyricCatalogTextKey(candidate.title)
+                val artist = lyricCatalogTextKey(candidate.artistText)
                 requestedTitle.isNotBlank() &&
                     (title.contains(requestedTitle) || requestedTitle.contains(title)) &&
                     (requestedArtist.isBlank() ||
                         artist.contains(requestedArtist) ||
                         requestedArtist.contains(artist))
             } ?: matches.firstOrNull { candidate ->
-                BilibiliLyricAlignment.normalize(candidate.title).contains(requestedTitle)
+                lyricCatalogTextKey(candidate.title).contains(requestedTitle)
             }
             Log.i(
                 "MeloXLyricsRecognition",
@@ -771,7 +800,7 @@ internal object MeloXProviderLyricsLoader {
         document: LyricsDocument,
         onUpgrade: (LyricsDocument) -> Unit,
     ) {
-        val trackKey = "${snapshot.resourceId.sourceId.value}:${snapshot.resourceId.value}"
+        val trackKey = snapshot.timingTrackKey()
         val stored = runCatching { AutoSyncCoordinator.applyStored(appContext, document, trackKey) }.getOrNull()
         if (stored != null) {
             remember(cacheKey, stored)
@@ -964,7 +993,13 @@ internal object MeloXProviderLyricsLoader {
         snapshot: LyricTrackSnapshot,
     ): LyricsDocument = coroutineScope {
         if (snapshot.durationMs <= 0L) return@coroutineScope LyricsDocument(emptyList())
-        val titleCandidates = BilibiliLyricAlignment.extractTitleCandidates(snapshot.title, snapshot.artist)
+        val registry = MeloXMusicProviders.create(appContext)
+        val consensusBinding = bindBilibiliLyricConsensus(appContext, registry, snapshot.resourceId, snapshot.durationMs) {
+            snapshot.automaticSelection && snapshot.bilibiliAlignment && MeloXSettingsRuntime.automaticLyricSelectionEnabled &&
+                MeloXSettingsPreferences.boolean(appContext, "bilibili_lyric_audio_alignment", false)
+        }
+        val titleCandidates = LegacyBilibiliLyricLookup
+            .terms(appContext, snapshot.resourceId, snapshot.title, snapshot.artist)
         Log.i(
             "MeloXBilibiliLyrics",
             "start id=${snapshot.resourceId.value} duration=${snapshot.durationMs} " +
@@ -974,7 +1009,6 @@ internal object MeloXProviderLyricsLoader {
         )
         if (titleCandidates.isEmpty()) return@coroutineScope LyricsDocument(emptyList())
         val focusedCandidates = titleCandidates.take(3)
-        val registry = MeloXMusicProviders.create(appContext)
         val neteaseProvider = resolveCatalogProvider(registry, MusicSource.Netease)
         val qqProvider = resolveCatalogProvider(registry, MusicSource.QQMusic)
         val neteaseSearch = neteaseProvider as? SearchCapability
@@ -987,7 +1021,7 @@ internal object MeloXProviderLyricsLoader {
 
         val qqResult = async {
             if (qqSearch == null || qqLyrics == null) return@async null
-            val track = findBilibiliLyricCatalogTrack(qqSearch, focusedCandidates) ?: return@async null
+            val track = LegacyBilibiliLyricLookup.catalogMatch(qqSearch, focusedCandidates) ?: return@async null
             runCatching { qqLyrics.lyrics(track) }
                 .onFailure { Log.w("MeloXBilibiliLyrics", "QQ primary lyric request failed: ${it.message}") }
                 .getOrNull()?.takeIf { it.lines.isNotEmpty() }
@@ -995,7 +1029,7 @@ internal object MeloXProviderLyricsLoader {
         }
         val neteaseTrackResult = async {
             if (neteaseSearch == null) return@async null
-            findBilibiliLyricCatalogTrack(neteaseSearch, focusedCandidates)
+            LegacyBilibiliLyricLookup.catalogMatch(neteaseSearch, focusedCandidates)
         }
         val neteasePrimaryResult = async {
             if (neteaseLyrics == null) return@async null
@@ -1051,7 +1085,7 @@ internal object MeloXProviderLyricsLoader {
         val initiallyMatchedNetease = neteaseTrackResult.await()
         val neteaseTrack = initiallyMatchedNetease
             ?.takeIf { BilibiliLyricAlignment.isSafeCatalogMatch(it, canonicalCandidate) }
-            ?: neteaseSearch?.let { findBilibiliLyricCatalogTrack(it, listOf(canonicalCandidate)) }
+            ?: neteaseSearch?.let { LegacyBilibiliLyricLookup.catalogMatch(it, listOf(canonicalCandidate)) }
         val neteaseResult = async {
             if (neteaseLyrics == null) return@async null
             val track = neteaseTrack ?: return@async null
@@ -1079,91 +1113,8 @@ internal object MeloXProviderLyricsLoader {
             results.ifEmpty { listOf(primary) }
                 .mapIndexed { priority, result -> AutoLyricCandidate(priority, result.document) },
         ) ?: LyricsDocument(emptyList())
-        val consensusDuration = BilibiliLyricAlignment.consensus(results)
-        Log.i(
-            "MeloXBilibiliLyrics",
-            "verification=${results.joinToString { result ->
-                val duration = BilibiliLyricAlignment.effectiveDuration(result.document)
-                "${result.source}:${duration?.durationMs ?: "none"}:${duration?.confidence ?: "none"}"
-            }} consensus=$consensusDuration " +
-                "audio=${snapshot.durationMs} selectedLines=${selectedLyrics.lines.size}",
-        )
-        if (consensusDuration != null &&
-            bilibiliLyricLoadPolicy(
-                snapshot.automaticSelection,
-                snapshot.bilibiliAlignment,
-                snapshot.durationMs,
-            ).saveReplacementAssociation &&
-            BilibiliLyricAlignment.audioClearlyMismatches(snapshot.durationMs, consensusDuration)
-        ) {
-            val original = BilibiliProvider.parseIdentity(snapshot.resourceId.value)
-            val canonical = canonicalCandidate
-            val bilibiliProvider = registry[snapshot.resourceId.sourceId]
-            if (original != null && bilibiliProvider != null) {
-                val query = listOf(canonical.title, canonical.artist).filterNotNull().filter(String::isNotBlank).joinToString(" ")
-                val candidates = runCatching {
-                    (bilibiliProvider as? BilibiliProvider)?.searchReplacementCandidates(query, 20)
-                        ?: (bilibiliProvider as? SearchCapability)?.searchSongs(query, 1, 20)?.items
-                        ?: emptyList()
-                }.getOrDefault(emptyList())
-                BilibiliLyricAlignment.selectReplacement(
-                    candidates = candidates,
-                    originalIdentity = snapshot.resourceId.value,
-                    title = canonical.title,
-                    artist = canonical.artist,
-                    consensusDurationMs = consensusDuration,
-                )?.track?.let { replacement ->
-                    BilibiliProvider.parseIdentity(replacement.id.value)?.let { physical ->
-                        val changed = BilibiliPlaybackAssociationStore.writeIfChanged(
-                            appContext,
-                            BilibiliPlaybackAssociation(
-                                originalBvid = original.first,
-                                originalCid = original.second,
-                                replacementBvid = physical.first,
-                                replacementCid = physical.second,
-                                title = canonical.title,
-                                consensusDurationMs = consensusDuration,
-                                replacementCatalogDurationMs = replacement.durationMs,
-                            ),
-                        )
-                        if (changed) {
-                            Log.i(
-                                "MeloXBilibiliLyrics",
-                                "Saved replacement association for ${snapshot.resourceId.value}; it will apply on the next source open",
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        consensusBinding?.verify(canonicalCandidate, results)
         selectedLyrics
-    }
-
-    private suspend fun findBilibiliLyricCatalogTrack(
-        search: SearchCapability,
-        candidates: List<com.lladlam.melox.core.provider.bilibili.BilibiliTitleCandidate>,
-    ): MusicTrack? {
-        for (candidate in candidates) {
-            val query = listOf(candidate.title, candidate.artist).filterNotNull().filter(String::isNotBlank).joinToString(" ")
-            val rawMatches = runCatching { search.searchSongs(query, 1, 12).items }
-                .onFailure {
-                    Log.w("MeloXBilibiliLyrics", "catalog search failed query=$query error=${it.message}")
-                }
-                .getOrDefault(emptyList())
-            val matches = rawMatches
-                .filter { BilibiliLyricAlignment.isSafeCatalogMatch(it, candidate) }
-            Log.i(
-                "MeloXBilibiliLyrics",
-                "catalog query=$query raw=${rawMatches.size} safe=${matches.size} " +
-                    "top=${rawMatches.take(3).joinToString(" | ") { it.title }}",
-            )
-            val best = matches.maxByOrNull { track ->
-                val exact = BilibiliLyricAlignment.normalize(track.title) == BilibiliLyricAlignment.normalize(candidate.title)
-                (if (exact) 100 else 50) + if (track.artists.isNotEmpty()) 10 else 0
-            }
-            if (best != null) return best
-        }
-        return null
     }
 
     private suspend fun loadAutomatic(
@@ -1408,13 +1359,7 @@ internal object MeloXProviderLyricsLoader {
         source: LyricAutoSource,
     ): ResolvedLyrics {
         val startedAt = SystemClock.elapsedRealtime()
-        val timeoutMs = when (source) {
-            LyricAutoSource.AmlL -> 6_000L
-            LyricAutoSource.QQMusic -> 12_000L
-            LyricAutoSource.Netease,
-            LyricAutoSource.Kugou,
-            LyricAutoSource.Current -> 8_000L
-        }
+        val timeoutMs = source.timeoutMs
         val resolved = runCatching {
             withTimeoutOrNull(timeoutMs) { loadMatchedSource(appContext, snapshot, source) }
         }.getOrNull()?.let { it.copy(document = it.document.withoutPlaceholderLyrics()) }
@@ -1437,6 +1382,10 @@ internal object MeloXProviderLyricsLoader {
         binding: LyricBinding?,
         document: LyricsDocument,
     ): LyricsDocument {
+        if (!generation.isCurrent(snapshot.generation) || (snapshot.usesJellyfin &&
+                snapshot.legacyScope != legacyLyricsCacheSuffix(appContext, snapshot.resourceId, snapshot.binding))) {
+            return LyricsDocument(emptyList())
+        }
         if (MeloXSettingsRuntime.lyricStrongBindingEnabled) {
             binding?.let { LyricBindingStore.write(appContext, snapshot.resourceId, it) }
         }
@@ -1469,12 +1418,7 @@ internal object MeloXProviderLyricsLoader {
                     providerSourceId = snapshot.resourceId.sourceId)
             })
         }
-        val musicSource = when (source) {
-            LyricAutoSource.QQMusic -> MusicSource.QQMusic
-            LyricAutoSource.Netease -> MusicSource.Netease
-            LyricAutoSource.Kugou -> MusicSource.Kugou
-            LyricAutoSource.Current -> return ResolvedLyrics.Empty // Handled above, including dynamic sources.
-        }
+        val musicSource = source.catalog?.primary ?: return ResolvedLyrics.Empty
         val registry = MeloXMusicProviders.create(appContext)
         val provider = resolveCatalogProvider(registry, musicSource) ?: return ResolvedLyrics.Empty
         if (provider.sourceId == snapshot.resourceId.sourceId || musicSource == snapshot.resourceId.sourceId.builtIn) {
@@ -1555,8 +1499,9 @@ internal object MeloXProviderLyricsLoader {
                 id.value.takeIf(String::isNotBlank)?.let(AmlldbLyricQuery::Spotify)
             id.sourceId.builtIn == MusicSource.AppleMusic ->
                 id.value.takeIf(String::isNotBlank)?.let(AmlldbLyricQuery::AppleMusic)
-            isLocalSource(id.sourceId) -> LocalMusicRepository(appContext).track(id.value)
-                ?.recognizedNeteaseId
+            isLocalSource(id.sourceId) -> readNativeLyricsRecord(id) { key ->
+                LocalMusicRepository(appContext).track(key)
+            }?.recognizedNeteaseId
                 ?.let(AmlldbLyricQuery::Netease)
             else -> null
         }
@@ -1676,11 +1621,14 @@ internal object MeloXProviderLyricsLoader {
     }
 
     private fun legacyLyricsCacheSuffix(context: Context, resource: MusicResourceId, binding: LyricBinding?): String {
+        fun scope(id: MusicResourceId) = if (LegacyJellyfinSearch.isJellyfin(id.sourceId)) {
+            LegacyJellyfinSearch.lyricsCacheScope(context, id)
+        } else LegacyPluginLyrics.provider(context, id)?.archiveDigest.orEmpty()
         val current = if (isLocalSource(resource.sourceId) && LegacyLocalPlugin.lyrics.accepts(resource.value)) {
             LegacyLocalPlugin.provider(context, LegacyLocalPlugin.lyrics, MusicCapability.Lyrics)?.archiveDigest.orEmpty()
-        } else LegacyPluginLyrics.provider(context, resource)?.archiveDigest.orEmpty()
+        } else scope(resource)
         val bound = binding?.providerSourceId?.let { source ->
-            LegacyPluginLyrics.provider(context, MusicResourceId(source, binding.resourceValue))?.archiveDigest
+            scope(MusicResourceId(source, binding.resourceValue))
         }.orEmpty()
         return if (current.isEmpty() && bound.isEmpty()) "" else ":legacy-lyrics:$current:$bound"
     }
@@ -1707,8 +1655,14 @@ internal object MeloXProviderLyricsLoader {
         val binding: LyricBinding?,
         val preference: MeloXLyricPreference = requestedLyricPreference(),
         val legacyScope: String = "",
+        val generation: Long,
     ) {
-        fun cacheKey(): String = lyricCacheKey(
+        val usesJellyfin: Boolean
+            get() = LegacyJellyfinSearch.isJellyfin(resourceId.sourceId) || LegacyJellyfinSearch.isJellyfin(binding?.providerSourceId)
+
+        fun timingTrackKey() = "${resourceId.sourceId.value}:${resourceId.value}" + if (usesJellyfin) legacyScope else ""
+
+        fun cacheKey(): String = LyricCacheGeneration.key(generation, lyricCacheKey(
             resourceId = resourceId,
             title = title,
             artist = artist,
@@ -1717,7 +1671,7 @@ internal object MeloXProviderLyricsLoader {
             bilibiliAlignment = bilibiliAlignment,
             binding = binding,
             preference = preference,
-        ) + legacyScope
+        ) + legacyScope)
     }
 
     private data class ResolvedLyrics(val document: LyricsDocument, val binding: LyricBinding?) {
@@ -1732,30 +1686,6 @@ internal fun requestedLyricPreference(): MeloXLyricPreference =
 
 internal fun applyLyricTranslationPreference(document: LyricsDocument, preference: MeloXLyricPreference): LyricsDocument =
     MeloXLyricScriptConverter.convert(LyricTranslationPolicy.filterTranslations(document, preference), preference.script)
-
-internal enum class LyricAutoSource { AmlL, QQMusic, Netease, Kugou, Current }
-
-internal fun automaticLyricSourcesFor(sourceId: com.lladlam.melox.core.music.model.SourceId): List<LyricAutoSource> = when {
-    sourceId.builtIn != null -> automaticLyricSourcesFor(sourceId.builtIn!!)
-    sourceId.value == "plugin:org.melox.qqmusic" -> automaticLyricSourcesFor(MusicSource.QQMusic)
-    sourceId.value == "plugin:org.melox.netease" -> automaticLyricSourcesFor(MusicSource.Netease)
-    sourceId.value == "plugin:org.melox.kugou" || sourceId.value == "plugin:org.melox.kugou-lite" -> automaticLyricSourcesFor(MusicSource.Kugou)
-    else -> listOf(LyricAutoSource.Current, LyricAutoSource.AmlL, LyricAutoSource.QQMusic, LyricAutoSource.Netease, LyricAutoSource.Kugou)
-}
-
-internal fun automaticLyricSourcesFor(source: MusicSource): List<LyricAutoSource> = buildList {
-    // The current provider's own lyrics are always preferred; the other
-    // platforms are only consulted when it has none.
-    add(LyricAutoSource.Current)
-    add(LyricAutoSource.AmlL)
-    if (source == MusicSource.QQMusic) {
-        add(LyricAutoSource.Netease)
-    } else {
-        add(LyricAutoSource.QQMusic)
-        if (source != MusicSource.Netease) add(LyricAutoSource.Netease)
-    }
-    if (source != MusicSource.Kugou && source != MusicSource.KugouLite) add(LyricAutoSource.Kugou)
-}.distinct()
 
 internal fun selectAutomaticLyrics(candidates: List<AutoLyricCandidate>): LyricsDocument? =
     selectAutomaticLyricCandidate(candidates)?.document
@@ -1908,19 +1838,8 @@ private fun isBilibiliSource(sourceId: com.lladlam.melox.core.music.model.Source
 private fun resolveCatalogProvider(
     registry: com.lladlam.melox.core.music.provider.MusicProviderRegistry,
     source: MusicSource,
-): com.lladlam.melox.core.music.provider.MusicProvider? {
-    val pluginCandidates = when (source) {
-        MusicSource.Netease -> listOf("plugin:org.melox.netease")
-        MusicSource.QQMusic -> listOf("plugin:org.melox.qqmusic")
-        MusicSource.Kugou, MusicSource.KugouLite -> listOf("plugin:org.melox.kugou-lite", "plugin:org.melox.kugou")
-        MusicSource.Bilibili -> listOf("plugin:org.melox.bilibili")
-        else -> emptyList()
-    }
-    return registry[com.lladlam.melox.core.music.model.SourceId.fromBuiltIn(source)]
-        ?: pluginCandidates.asSequence().mapNotNull { id ->
-            com.lladlam.melox.core.music.model.SourceId.parse(id)?.let { registry[it] }
-        }.firstOrNull()
-}
+): com.lladlam.melox.core.music.provider.MusicProvider? =
+    LegacyLyricCatalogs.resolve(source) { registry[it] }
 
 internal data class BilibiliLyricLoadPolicy(
     val loadMatchedLyrics: Boolean,

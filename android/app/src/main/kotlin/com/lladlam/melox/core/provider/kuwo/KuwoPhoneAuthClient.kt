@@ -1,6 +1,7 @@
 package com.lladlam.melox.core.provider.kuwo
 
 import com.lladlam.melox.core.network.MeloXHttpClient
+import com.lladlam.melox.core.network.singleDispatch
 import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -42,7 +43,7 @@ class KuwoPhoneAuthClient(
 
     /** 向指定手机号发送短信验证码。 */
     suspend fun sendCode(phone: String) = withContext(Dispatchers.IO) {
-        require(phone.length in 5..15) { "请输入有效手机号" }
+        require(phone.matches(Regex("[0-9]{5,15}"))) { "请输入有效手机号" }
         val tm = System.currentTimeMillis().toString()
         val params = authParams(mobile = phone, type = TYPE_REGISTER_LOGIN, tm = tm)
         val body = buildString {
@@ -65,9 +66,9 @@ class KuwoPhoneAuthClient(
      * 使用短信验证码登录，返回保存后的 [KuwoSession]。
      */
     suspend fun login(phone: String, code: String): KuwoSession = withContext(Dispatchers.IO) {
-        require(phone.length in 5..15) { "请输入有效手机号" }
-        require(code.length >= 4) { "请输入有效验证码" }
-        val tm = synchronized(smsTimestamps) { smsTimestamps[phone] }
+        require(phone.matches(Regex("[0-9]{5,15}"))) { "请输入有效手机号" }
+        require(code.matches(Regex("[0-9]{4,8}"))) { "请输入有效验证码" }
+        val tm = synchronized(smsTimestamps) { smsTimestamps.remove(phone) }
             ?: throw IOException("请先获取验证码")
         val body = buildString {
             append("mobile=").append(phone)
@@ -75,7 +76,7 @@ class KuwoPhoneAuthClient(
             append("&tm=").append(tm)
             appendCommonParams(includeUser = false)
         }
-        val response = get(LOGIN_SMS_PATH, body)
+        val response = get(LOGIN_SMS_PATH, body, noRetry = true)
         parseLoginResponse(response)
     }
 
@@ -95,7 +96,13 @@ class KuwoPhoneAuthClient(
             .get()
             .build()
 
-        return httpClient.newCall(request).execute().use { response ->
+        // GET is used for legacy SMS operations too. A network-level guard disallows any HTTP follow-up.
+        val sent = java.util.concurrent.atomic.AtomicBoolean()
+        val transport = if (!noRetry) httpClient else httpClient.singleDispatch().newBuilder().addNetworkInterceptor { chain ->
+            if (!sent.compareAndSet(false, true)) throw IOException("酷我登录请求不能重发")
+            chain.proceed(chain.request())
+        }.build()
+        return transport.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("酷我登录请求失败：HTTP ${response.code}")
             }

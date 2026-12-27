@@ -1,4 +1,5 @@
 package com.lladlam.melox.ui.collection
+import com.lladlam.melox.core.network.originalArtwork
 import com.lladlam.melox.ui.state.rememberRetainedPageState
 import android.app.Activity
 import android.content.Context
@@ -28,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.lladlam.melox.core.network.thumbnailArtwork
 import com.lladlam.melox.R
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.audio.MusicQualityPreferences
@@ -82,7 +84,7 @@ class MeloXCollectionDetailActivity : ComponentActivity() {
         private const val EXTRA_COVER = "cover"
         private const val EXTRA_COUNT = "count"
         private const val EXTRA_CREATOR = "creator"
-        fun launch(context: Context, item: MeloXSearchMediaItem) = launch(context, item.id, item.kind)
+        fun launch(context: Context, item: MeloXSearchMediaItem) = launch(context, item.id, item.kind, item)
         fun launchAlbum(context: Context, a: MeloXAlbumSummary) = launch(context, a.id, MeloXSearchKind.Albums)
         fun launchAlbum(context: Context, id: Long) = launch(context, id, MeloXSearchKind.Albums)
         fun launchArtist(context: Context, id: Long) = launch(context, id, MeloXSearchKind.Artists)
@@ -91,10 +93,16 @@ class MeloXCollectionDetailActivity : ComponentActivity() {
             val intent = Intent(context, MeloXCollectionDetailActivity::class.java).putExtra(EXTRA_ID, id).putExtra(EXTRA_PROGRAM, true).apply { if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
             context.startMeloXPage(intent)
         }
-        private fun launch(context: Context, id: Long, kind: MeloXSearchKind) {
+        private fun launch(context: Context, id: Long, kind: MeloXSearchKind, item: MeloXSearchMediaItem? = null) {
             val intent = Intent(context, MeloXCollectionDetailActivity::class.java)
                 .putExtra(EXTRA_ID, id)
                 .putExtra(EXTRA_KIND, kind.name)
+                .apply {
+                    if (item != null && kind == MeloXSearchKind.Artists) {
+                        putExtra(EXTRA_NAME, item.title)
+                        putExtra(EXTRA_COVER, item.artworkUrl)
+                    }
+                }
                 .apply { if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
             context.startMeloXPage(intent)
         }
@@ -109,7 +117,8 @@ internal fun MeloXCollectionDetailPage(intent: Intent, onBack: () -> Unit) {
     when {
         intent.getBooleanExtra("program", false) -> PodcastProgramScreen(id, onBack)
         kind == MeloXSearchKind.Albums -> MeloXUnifiedAlbumDetailScreen(id, onBack)
-        kind == MeloXSearchKind.Artists -> MeloXArtistDetailScreen(id, onBack)
+        kind == MeloXSearchKind.Artists -> MeloXArtistDetailScreen(id, onBack,
+            intent.getStringExtra("name"), intent.getStringExtra("cover"))
         kind == MeloXSearchKind.Playlists -> MeloXUnifiedPlaylistDetailScreen(
             playlist = NeteasePlaylistSummary(
                 id = id,
@@ -123,7 +132,7 @@ internal fun MeloXCollectionDetailPage(intent: Intent, onBack: () -> Unit) {
         kind == MeloXSearchKind.Podcasts -> MeloXPodcastScreen(initialPodcastId = id, onExit = onBack, bottomPadding = 32.dp)
     }
 }
-@Composable private fun Header(title: String, onBack: () -> Unit) = Row(Modifier.fillMaxWidth().height(58.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(44.dp).meloXLiquidButton(shape = CircleShape).clickable(onClick = onBack), contentAlignment = Alignment.Center) { MeloXActionIcon("‹", Modifier.size(20.dp), MaterialTheme.colorScheme.onSurface) }; Spacer(Modifier.width(12.dp)); Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+@Composable private fun Header(title: String, onBack: () -> Unit) = Row(Modifier.fillMaxWidth().height(58.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(com.lladlam.melox.ui.glass.MeloXTopBarButtonSize).offset(y = -com.lladlam.melox.ui.glass.MeloXTopBarButtonLift).meloXLiquidButton(shape = CircleShape).clickable(onClick = onBack), contentAlignment = Alignment.Center) { MeloXActionIcon("‹", Modifier.size(20.dp), MaterialTheme.colorScheme.onSurface) }; Spacer(Modifier.width(12.dp)); Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 @Composable
 private fun AlbumScreen(id: Long, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -160,7 +169,7 @@ private fun AlbumScreen(id: Long, onBack: () -> Unit) {
         detail?.let { value ->
             item {
                 Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    AsyncImage(value.album.artworkUrl, value.album.name, contentScale = ContentScale.Crop, modifier = Modifier.size(210.dp).clip(RoundedCornerShape(16.dp)))
+                    AsyncImage(originalArtwork(value.album.artworkUrl), value.album.name, contentScale = ContentScale.Crop, modifier = Modifier.size(210.dp).clip(RoundedCornerShape(16.dp)))
                     Text(value.album.name, Modifier.padding(top = 15.dp), fontSize = 23.sp, fontWeight = FontWeight.Bold, maxLines = 2)
                     Text(value.album.artistText, Modifier.padding(top = 5.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f))
                     value.album.releaseDate?.let {
@@ -227,7 +236,7 @@ private fun AlbumScreen(id: Long, onBack: () -> Unit) {
 @Composable private fun PodcastProgramScreen(id: Long, onBack: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext
-    val client = remember(app) { NeteaseUniversalSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(app) }) }
+    val client = remember(app) { NeteaseUniversalSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(app) }, context = app) }
     var program by rememberRetainedPageState(id) { mutableStateOf<MeloXPodcastProgram?>(null) }
     var loading by remember(id) { mutableStateOf(program == null) }
     var error by remember(id) { mutableStateOf<String?>(null) }
@@ -243,7 +252,7 @@ private fun AlbumScreen(id: Long, onBack: () -> Unit) {
         program?.let { value ->
             item {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    AsyncImage(value.artworkUrl, value.name, contentScale = ContentScale.Crop, modifier = Modifier
+                     AsyncImage(thumbnailArtwork(value.artworkUrl), value.name, contentScale = ContentScale.Crop, modifier = Modifier
                         .size(210.dp).clip(RoundedCornerShape(18.dp)))
                     Text(value.name, Modifier.padding(top = 14.dp), fontSize = 23.sp, fontWeight = FontWeight.Bold)
                     Text(value.radioName, Modifier.padding(top = 5.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f))
@@ -257,7 +266,7 @@ private fun AlbumScreen(id: Long, onBack: () -> Unit) {
         error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
     }
 }
-@Composable private fun PodcastScreen(id: Long, onBack: () -> Unit) { val context = LocalContext.current; val app = context.applicationContext; val client = remember(app) { NeteaseUniversalSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(app) }) }; val scope = rememberCoroutineScope(); var podcast by remember(id) { mutableStateOf<MeloXPodcast?>(null) }; var programs by remember(id) { mutableStateOf<List<MeloXPodcastProgram>>(emptyList()) }; var loading by remember(id) { mutableStateOf(true) }; var error by remember(id) { mutableStateOf<String?>(null) }; var subscribed by remember(id) { mutableStateOf(false) }; val podcastFallback = stringResource(R.string.artist_podcast); val playLabel = stringResource(R.string.artist_play); val subscribedLabel = stringResource(R.string.artist_subscribed); val subscribeLabel = stringResource(R.string.artist_subscribe); LaunchedEffect(id) { runCatching { client.podcastDetail(id) to client.podcastPrograms(id, limit = 100).values }.onSuccess { (p, list) -> podcast = p; subscribed = p?.subscribed == true; programs = list }.onFailure { error = it.message ?: context.getString(R.string.artist_podcast_failed) }; loading = false }; BackHandler(onBack = onBack); val playable = programs.mapNotNull(MeloXPodcastProgram::playbackSong); LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, MeloXBottomContentClearance)) { item { Header(podcast?.name ?: podcastFallback, onBack) }; podcast?.let { p -> item { Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) { AsyncImage(p.artworkUrl, null, contentScale = ContentScale.Crop, modifier = Modifier.size(190.dp).clip(RoundedCornerShape(18.dp))); Text(p.name, Modifier.padding(top = 12.dp), fontSize = 23.sp, fontWeight = FontWeight.Bold); Row { Action(playLabel) { playable.firstOrNull()?.let { PlaybackCommands.playQueue(context, playable, it.id) } }; Action(if (subscribed) subscribedLabel else subscribeLabel) { scope.launch { runCatching { client.setPodcastSubscribed(id, !subscribed) }.onSuccess { subscribed = !subscribed }.onFailure { error = it.message } } } }; p.description?.let { Text(it, Modifier.padding(top = 10.dp)) } } } }; if (loading) item { CircularProgressIndicator() }; error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }; items(programs, key = { "program-${it.id}" }) { pr -> pr.playbackSong?.let { song -> Track(song, { PlaybackCommands.playQueue(context, playable, song.id) }) } ?: Text(pr.name) } } }
+@Composable private fun PodcastScreen(id: Long, onBack: () -> Unit) { val context = LocalContext.current; val app = context.applicationContext; val client = remember(app) { NeteaseUniversalSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(app) }, context = app) }; val scope = rememberCoroutineScope(); var podcast by remember(id) { mutableStateOf<MeloXPodcast?>(null) }; var programs by remember(id) { mutableStateOf<List<MeloXPodcastProgram>>(emptyList()) }; var loading by remember(id) { mutableStateOf(true) }; var error by remember(id) { mutableStateOf<String?>(null) }; var subscribed by remember(id) { mutableStateOf(false) }; val podcastFallback = stringResource(R.string.artist_podcast); val playLabel = stringResource(R.string.artist_play); val subscribedLabel = stringResource(R.string.artist_subscribed); val subscribeLabel = stringResource(R.string.artist_subscribe); LaunchedEffect(id) { runCatching { client.podcastDetail(id) to client.podcastPrograms(id, limit = 100).values }.onSuccess { (p, list) -> podcast = p; subscribed = p?.subscribed == true; programs = list }.onFailure { error = it.message ?: context.getString(R.string.artist_podcast_failed) }; loading = false }; BackHandler(onBack = onBack); val playable = programs.mapNotNull(MeloXPodcastProgram::playbackSong); LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, MeloXBottomContentClearance)) { item { Header(podcast?.name ?: podcastFallback, onBack) }; podcast?.let { p -> item { Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) { AsyncImage(p.artworkUrl, null, contentScale = ContentScale.Crop, modifier = Modifier.size(190.dp).clip(RoundedCornerShape(18.dp))); Text(p.name, Modifier.padding(top = 12.dp), fontSize = 23.sp, fontWeight = FontWeight.Bold); Row { Action(playLabel) { playable.firstOrNull()?.let { PlaybackCommands.playQueue(context, playable, it.id) } }; Action(if (subscribed) subscribedLabel else subscribeLabel) { scope.launch { runCatching { client.setPodcastSubscribed(id, !subscribed) }.onSuccess { subscribed = !subscribed }.onFailure { error = it.message } } } }; p.description?.let { Text(it, Modifier.padding(top = 10.dp)) } } } }; if (loading) item { CircularProgressIndicator() }; error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }; items(programs, key = { "program-${it.id}" }) { pr -> pr.playbackSong?.let { song -> Track(song, { PlaybackCommands.playQueue(context, playable, song.id) }) } ?: Text(pr.name) } } }
 @Composable
 private fun Track(
     song: SearchSong,
@@ -266,7 +275,7 @@ private fun Track(
     activeDownload: MeloXActiveDownload? = null,
     onDownload: (() -> Unit)? = null,
 ) = Row(Modifier.fillMaxWidth().clickable(onClick = onPlay).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-    AsyncImage(song.artworkUrl, null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)))
+    AsyncImage(thumbnailArtwork(song.artworkUrl), null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)))
     Column(Modifier.weight(1f).padding(start = 10.dp)) { Text(song.name, maxLines = 1); Text(song.artists, fontSize = 12.sp) }
     onDownload?.let { click ->
         when {

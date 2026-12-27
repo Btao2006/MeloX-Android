@@ -11,7 +11,13 @@ class MeloXMeiScreenMigrationTest {
         val library = File("src/main/kotlin/com/lladlam/melox/ui/library/LibraryScreen.kt").readText()
 
         assertTrue(activity.contains("MeloXUnifiedAlbumDetailScreen(id, onBack)"))
-        assertTrue(activity.contains("MeloXArtistDetailScreen(id, onBack)"))
+        val artistRoute = activity.substringAfter("kind == MeloXSearchKind.Artists ->").trimStart()
+        assertTrue(artistRoute.startsWith("MeloXArtistDetailScreen(id, onBack,"))
+        assertTrue(artistRoute.substringBefore("\n        kind ==").contains(
+            """intent.getStringExtra("name"), intent.getStringExtra("cover")"""
+        ))
+        assertTrue(activity.contains("putExtra(EXTRA_NAME, item.title)"))
+        assertTrue(activity.contains("putExtra(EXTRA_COVER, item.artworkUrl)"))
         assertTrue(library.contains("internal fun MeloXUnifiedProviderAlbumDetailScreen"))
     }
 

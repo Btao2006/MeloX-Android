@@ -23,14 +23,14 @@ internal object PluginRcFaultChecks {
         )
         bodies.forEach { (name, body) ->
             val script = "globalThis.meloxPlugin={search:()=>{$body}};"
-            PluginRuntime(test.targetContext, PluginArchiveReader.Package(manifest, script)).use { runtime ->
+            fixtureRuntime(test.targetContext, PluginArchiveReader.Package(manifest, script)).use { runtime ->
                 val attempt = runCatching { runtime.invoke("search", JSONArray().put("fixture").put(1).put(10)) }
                 // Deep string is a legal JSON string, but not a search result. Validate the returned
                 // structural contract as well as the native runtime boundary.
                 check(attempt.isFailure || runCatching { PluginWireContract.check("search", attempt.getOrThrow()) }.isFailure) { "$name was accepted" }
             }
             val healthy = "globalThis.meloxPlugin={search:()=>({items:[],page:1,pageSize:10,hasMore:false})};"
-            PluginRuntime(test.targetContext, PluginArchiveReader.Package(manifest, healthy)).use { runtime ->
+            fixtureRuntime(test.targetContext, PluginArchiveReader.Package(manifest, healthy)).use { runtime ->
                 PluginWireContract.check("search", runtime.invoke("search", JSONArray().put("recovery").put(1).put(10)))
             }
             evidence += "PASS isolated fault: $name rejected and subsequent fresh worker usable"

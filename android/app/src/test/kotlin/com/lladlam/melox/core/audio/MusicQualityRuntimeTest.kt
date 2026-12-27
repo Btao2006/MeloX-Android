@@ -58,4 +58,18 @@ class MusicQualityRuntimeTest {
 
         assertNull(MusicQualityRuntime.actualFor(songId))
     }
+
+    @Test
+    fun unknownForegroundQualityOverridesPreviouslyConfirmedLabelWithoutLosingBitrate() {
+        val songId = 123L
+        MusicQualityRuntime.selected = MusicQuality.HiResolution
+        MusicQualityRuntime.recordActual(songId, MusicQuality.HiResolution, MusicQuality.HiResolution)
+        MusicQualityRuntime.recordActual(songId, MusicQuality.HiResolution, null, 128_000, "mp3")
+        assertNull(MusicQualityRuntime.actualFor(songId))
+        assertEquals(128_000, MusicQualityRuntime.bitrateFor(songId))
+        assertNull(resolveDisplayedQuality(null, null, null, MusicQuality.HiResolution,
+            actualUnknown = MusicQualityRuntime.actualIsUnknown(songId)))
+        assertNull(resolveDisplayedQuality(null, null, null, MusicQuality.HiResolution, downloadedSource = true))
+    }
+
 }

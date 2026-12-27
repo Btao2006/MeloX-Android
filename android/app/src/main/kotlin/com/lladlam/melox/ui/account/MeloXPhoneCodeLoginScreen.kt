@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -402,7 +403,10 @@ fun MeloXPhoneCodeLoginScreen(
             onClick = onClose,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(8.dp),
+                .padding(8.dp)
+                // 🔴 2026-12-14：所有返回按钮统一 40dp + 上移 2dp。
+                .size(com.lladlam.melox.ui.glass.MeloXTopBarButtonSize)
+                .offset(y = -com.lladlam.melox.ui.glass.MeloXTopBarButtonLift),
             contentDescription = closeLoginDescription,
         )
     }

@@ -47,8 +47,9 @@ internal object PluginRcOAuthChecks {
         }
         fun begin(account: String, allow: Boolean = true, replace: Boolean = false): String {
             captured = null
-            if (replace) PluginOAuth.beginReplacement(context, manifest, requireNotNull(vault.lease()))
-            else PluginOAuth.begin(context, manifest, "Synthetic $account")
+            val expected = manager.plugins.value.getValue(source)
+            if (replace) PluginOAuth.beginReplacement(context, expected, requireNotNull(vault.lease()))
+            else PluginOAuth.begin(context, expected, "Synthetic $account")
             val authorization = requireNotNull(captured).toHttpUrl()
             check(authorization.queryParameter("code_challenge_method") == "S256")
             check(authorization.queryParameter("redirect_uri") == PluginOAuth.REDIRECT_URI)
@@ -83,18 +84,18 @@ internal object PluginRcOAuthChecks {
                 check(runCatching { stale.request(JSONObject().put("url", "$base/api/me").put("credential", "active").toString()) }.isFailure)
                 val selectedProvider = com.lladlam.melox.core.music.provider.MeloXMusicProviders.create(test.targetContext)[source] as PluginMusicProvider
                 val alphaScope = PluginPackageTrust.sha256((source.value + "\n" + alpha.account.id).toByteArray(Charsets.UTF_8))
-                val rejected = runCatching { selectedProvider.mediaBroker(alphaScope).close() }.exceptionOrNull()
+                val rejected = runCatching { selectedProvider.mediaBroker(PluginBrokerUse.Download, alphaScope).close() }.exceptionOrNull()
                 check(rejected?.message == "DOWNLOAD_ACCOUNT_CHANGED")
             }
             check(vault.accounts().size == 2)
             vault.activate(alpha.account.id); manager.accountChanged(source)
             check(vault.sessionStamp() != staleStamp)
             val oldLease = requireNotNull(vault.lease())
-            val refreshed = PluginHttpBroker(manifest, oldLease).use { PluginOAuth.refresh(manifest, oldLease, it) }
+            val refreshed = PluginHttpBroker(manifest, oldLease, use = PluginBrokerUse.OAuthRefresh).use { PluginOAuth.refresh(manifest, oldLease, it) }
             val rotated = vault.replaceTokens(oldLease, refreshed)
             check(rotated.selectionStamp != oldLease.selectionStamp)
             check(profile(rotated) == "alpha")
-            check(runCatching { PluginHttpBroker(manifest, oldLease).use { PluginOAuth.refresh(manifest, oldLease, it) } }.isFailure)
+            check(runCatching { PluginHttpBroker(manifest, oldLease, use = PluginBrokerUse.OAuthRefresh).use { PluginOAuth.refresh(manifest, oldLease, it) } }.isFailure)
             check(vault.lease()?.token == rotated.token) // Failed refresh/replay never clears the good account.
             val cancelled = begin("alpha"); PluginOAuth.cancel(source)
             check(runCatching { PluginOAuth.complete(test.targetContext, cancelled) }.isFailure)
@@ -110,7 +111,7 @@ internal object PluginRcOAuthChecks {
                     browser.newCall(Request.Builder().url("$base/admin/control").header("X-RC-Admin", secret).post(body).build()).execute().use { check(it.code == 200) }
                 }
                 control("fail-refresh"); control("expire")
-                check(runCatching { PluginHttpBroker(manifest, rotated).use { PluginOAuth.refresh(manifest, rotated, it) } }.isFailure)
+                check(runCatching { PluginHttpBroker(manifest, rotated, use = PluginBrokerUse.OAuthRefresh).use { PluginOAuth.refresh(manifest, rotated, it) } }.isFailure)
                 check(vault.lease()?.token == rotated.token)
                 vault.replaceTokens(rotated, PluginOAuth.Tokens(rotated.token, rotated.refreshToken, System.currentTimeMillis() - 1))
                 val provider = com.lladlam.melox.core.music.provider.MeloXMusicProviders.create(test.targetContext)[source] as PluginMusicProvider

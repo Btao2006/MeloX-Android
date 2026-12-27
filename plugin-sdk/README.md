@@ -147,7 +147,7 @@ manifest fixtures, not generated classes. Full model conformance is still pendin
 
 ## Install, update and debug
 
-Android Settings → Extensions → Music source plugins has Import/Update, Enable,
+Android Settings → Plugins has Import/Update, Enable,
 Disable and Uninstall actions. New installs are disabled. Enabling first loads the
 entry and checks declared methods in the worker, then registers the Provider.
 Select an enabled source in the service center, plugin Settings or existing Search screen.
@@ -172,3 +172,14 @@ See [protocol](../docs/plugin-system/03-protocol-v1.md),
 ### 界面扩展
 
 声明可选的 `ui` 能力与 `contributions`，实现 `uiPage` 和 `uiAction` 后，宿主可渲染插件页面并派发操作。查看 [界面示例](examples/ui/README.md) 和 [V1 界面协议](../docs/plugin-system/03-protocol-v1.md#声明式界面扩展)。
+
+`catalogSearch` declares only `searchPlaylists`, `searchAlbums`, and `searchArtists`. It does not declare lists, details, home, rankings, account access, or playback. Retain the previous package for older hosts that reject this new capability.
+
+### V1 library collection exclusions
+
+A V1 plugin with `userLibrary` may list one or both unsupported optional reads in
+`"unsupportedLibraryCollections": ["savedAlbums", "followedArtists"]`. The host hides those
+collections and refuses those calls; the field cannot add an operation or permission.
+Omit it for legacy behavior. Keep all four V1 exports for installation on older hosts;
+unsupported reads should return `UNSUPPORTED_OPERATION`, not a made-up empty collection.
+V2 catalog manifests do not use this field.

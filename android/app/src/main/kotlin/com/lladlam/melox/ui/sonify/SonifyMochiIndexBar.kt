@@ -408,6 +408,7 @@ object AlphabetIndex {
     }
 
     private fun icuTransliterate(c: Char): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val trans = icuTransliterator ?: return null
         val out = runCatching { trans.transliterate(c.toString()) }.getOrNull() ?: return null
         val normalized = Normalizer.normalize(out, Normalizer.Form.NFD)

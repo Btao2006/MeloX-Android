@@ -3,7 +3,8 @@ package com.lladlam.melox.core.plugin
 /** Comparisons use parsed permissions, never publisher descriptions. */
 object PluginPermissions {
     fun expands(previous: PluginManifest, next: PluginManifest): Boolean =
-        !previous.networkDomains.containsAll(next.networkDomains) ||
+        previous.apiVersion != next.apiVersion || !previous.catalogReads.containsAll(next.catalogReads) ||
+            !previous.networkDomains.containsAll(next.networkDomains) ||
             !previous.mediaDomainSuffixes.containsAll(next.mediaDomainSuffixes) ||
             !previous.capabilities.containsAll(next.capabilities) ||
             previous.authentication != next.authentication || previous.lanCookie != next.lanCookie ||
@@ -13,6 +14,13 @@ object PluginPermissions {
     fun describe(manifest: PluginManifest): String = buildString {
         append("API ").append(manifest.apiVersion)
         append("\n能力：").append(manifest.capabilities.joinToString { it.wireName }.ifEmpty { "无" })
+        if (manifest.apiVersion == 2) {
+            append("\n仅供核对，未授权、不能安装。没有通用 HTTP、媒体、文件或帐号接口。")
+            for (r in manifest.catalogReads) append("\n").append(r.capability.wireName).append(" / ").append(r.entry)
+                .append(" → ").append(r.operation).append(" v").append(r.revision).append(" (").append(r.identityPolicy).append(')')
+                .append(r.descriptorSha256?.let { " · 描述 SHA-256: $it" }.orEmpty())
+            return@buildString
+        }
         append("\n网络域名：").append(manifest.networkDomains.sorted().joinToString().ifEmpty { "无网络权限" })
         if (manifest.mediaDomainSuffixes.isNotEmpty()) {
             append("\n媒体域名后缀（仅匿名 HTTPS 音流）：").append(manifest.mediaDomainSuffixes.sorted().joinToString { "*.$it" })

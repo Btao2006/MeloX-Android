@@ -13,6 +13,8 @@ import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -171,6 +173,12 @@ class PublicInteractiveHighlight(
     private val pressAnimation = Animatable(0f, 0.001f)
     private val positionAnimation = Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
     private var startPosition = Offset.Zero
+
+    // 🔴 2026-11-28（puff 移植）：手指按下/抬起的布尔状态，供底栏水珠的
+    //   platterPuff 动画驱动（对应 glasmio demo 的 interactiveHighlight.isPressed）。
+    //   仅由 gestureModifier 的 down/end/cancel 置位，不影响 pressAnimation 本身。
+    private val _isPressed = mutableStateOf(false)
+    val isPressed: State<Boolean> get() = _isPressed
 
     val pressProgress: Float get() = pressAnimation.value
     val offset: Offset get() = positionAnimation.value - startPosition
@@ -331,18 +339,21 @@ half4 main(float2 coord) {
         publicInspectDragGestures(
             onDragStart = { down ->
                 startPosition = down
+                _isPressed.value = true
                 animationScope.launch {
                     launch { pressAnimation.animateTo(1f, pressSpec) }
                     launch { positionAnimation.snapTo(startPosition) }
                 }
             },
             onDragEnd = {
+                _isPressed.value = false
                 animationScope.launch {
                     launch { pressAnimation.animateTo(0f, pressSpec) }
                     launch { positionAnimation.animateTo(startPosition, positionSpec) }
                 }
             },
             onDragCancel = {
+                _isPressed.value = false
                 animationScope.launch {
                     launch { pressAnimation.animateTo(0f, pressSpec) }
                     launch { positionAnimation.animateTo(startPosition, positionSpec) }

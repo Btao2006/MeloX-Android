@@ -1,6 +1,8 @@
 package com.lladlam.melox.core.provider.local
 
-import android.content.ContentResolver
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.content.Context
 import android.database.Cursor
 import android.media.MediaMetadataRetriever
@@ -8,12 +10,20 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.lladlam.melox.core.lyrics.LyricFileParser
+import com.lladlam.melox.core.network.readBoundedBytes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.IOException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -27,23 +37,52 @@ class LocalMediaScanner(
 ) {
     private val artworkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    suspend fun scanAll(): List<LocalTrackRecord> = withContext(Dispatchers.IO) {
-        val records = coroutineScope {
-            val mediaStore = async(Dispatchers.IO) { scanMediaStore() }
-            val trees = repository.scanRoots().map { root ->
-                async(Dispatchers.IO) {
-                    val tree = Uri.parse(root.uri)
-                    scanTree(tree, tree)
-                }
+    suspend fun scanAll(): List<LocalTrackRecord> = scanReport().records
+
+    internal suspend fun scanReport(current: () -> Boolean = { true }): LocalScanReport = withContext(Dispatchers.IO) {
+        scanLock.withLock {
+            val caller = currentCoroutineContext()
+            fun checkCurrent() {
+                caller.ensureActive()
+                if (!current()) throw CancellationException("本地扫描已取消")
             }
-            (listOf(mediaStore.await()) + trees.awaitAll()).flatten().distinctBy(LocalTrackRecord::fileKey)
+            checkCurrent()
+            val snapshot = repository.scanSnapshot()
+            val storeAllowed = hasMediaStorePermission(context)
+            val grants = context.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri.toString() }.toSet()
+            val batches = mutableListOf<LocalScanBatch>()
+            batches += if (!storeAllowed) LocalScanBatch(null, emptyList(), false) else try {
+                LocalScanBatch(null, scanMediaStore(::checkCurrent), true)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { LocalScanBatch(null, emptyList(), false) }
+            val metadataSlots = Semaphore(4)
+            for (root in snapshot.roots) {
+                checkCurrent()
+                val tree = Uri.parse(root.uri)
+                if (root.uri !in grants || tree.scheme != "content") {
+                    batches += LocalScanBatch(root.uri, emptyList(), false)
+                    continue
+                }
+                val records = mutableListOf<LocalTrackRecord>()
+                val complete = try {
+                    scanTree(tree, tree, metadataSlots, records, HashSet(), ::checkCurrent)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { false }
+                batches += LocalScanBatch(root.uri, records, complete)
+            }
+            checkCurrent()
+            val currentGrants = context.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri.toString() }.toSet()
+            check(storeAllowed == hasMediaStorePermission(context) && snapshot.roots.all { (it.uri in grants) == (it.uri in currentGrants) }) {
+                "本地扫描授权已变化，请重新扫描"
+            }
+            val report = repository.applyScan(snapshot, batches) { caller.isActive && current() }
+            val scanned = batches.flatMap { it.records }.map { it.fileKey }.toSet()
+            artworkScope.launch { extractMissingArtwork(report.records.filter { it.fileKey in scanned }) }
+            report
         }
-        val indexed = repository.replaceTracks(records)
-        artworkScope.launch { extractMissingArtwork(indexed) }
-        indexed
     }
 
-    private fun scanMediaStore(): List<LocalTrackRecord> {
+    private fun scanMediaStore(current: () -> Unit): List<LocalTrackRecord> {
         val projection = arrayOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.DISPLAY_NAME,
@@ -57,16 +96,19 @@ class LocalMediaScanner(
         )
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
         val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        return queryRecords(uri, projection, selection, null, null, null)
+        return queryRecords(uri, projection, selection, null, null, null, current)
     }
 
-    private suspend fun scanTree(treeUri: Uri, documentUri: Uri, depth: Int = 0): List<LocalTrackRecord> = coroutineScope {
-        if (depth > 8) return@coroutineScope emptyList()
+    private suspend fun scanTree(treeUri: Uri, documentUri: Uri, fileSlots: Semaphore, output: MutableList<LocalTrackRecord>,
+        visited: MutableSet<String>, current: () -> Unit, depth: Int = 0): Boolean = coroutineScope {
+        current()
+        if (depth > 8) return@coroutineScope false
         val documentId = if (depth == 0) {
             DocumentsContract.getTreeDocumentId(treeUri)
         } else {
             DocumentsContract.getDocumentId(documentUri)
         }
+        if (!visited.add(documentId)) return@coroutineScope false
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -78,52 +120,61 @@ class LocalMediaScanner(
         val directories = mutableListOf<Uri>()
         val files = mutableListOf<DocumentAudio>()
         val lyricFiles = mutableListOf<Pair<Uri, String>>()
-        runCatching {
-            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                while (cursor.moveToNext()) {
-                    val childId = cursor.string(projection, DocumentsContract.Document.COLUMN_DOCUMENT_ID) ?: continue
-                    val name = cursor.string(projection, DocumentsContract.Document.COLUMN_DISPLAY_NAME).orEmpty()
-                    val mime = cursor.string(projection, DocumentsContract.Document.COLUMN_MIME_TYPE).orEmpty()
-                    val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        directories += childUri
-                    } else if (isAudio(name, mime)) {
-                        files += DocumentAudio(
-                            childUri, name, mime,
-                            cursor.long(projection, DocumentsContract.Document.COLUMN_SIZE),
-                            cursor.long(projection, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
-                        )
-                    } else if (name.substringAfterLast('.', "").lowercase() in setOf("lrc", "krc", "qrc", "ttml", "lys", "lyl", "txt")) {
-                        lyricFiles += childUri to name
-                    }
+        val cursor = context.contentResolver.query(childrenUri, projection, null, null, null)
+            ?: throw IOException("本地文件夹暂时无法读取")
+        cursor.use {
+            while (cursor.moveToNext()) {
+                current()
+                val childId = cursor.string(projection, DocumentsContract.Document.COLUMN_DOCUMENT_ID) ?: continue
+                val name = cursor.string(projection, DocumentsContract.Document.COLUMN_DISPLAY_NAME).orEmpty()
+                val mime = cursor.string(projection, DocumentsContract.Document.COLUMN_MIME_TYPE).orEmpty()
+                val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    directories += childUri
+                } else if (isAudio(name, mime)) {
+                    files += DocumentAudio(
+                        childUri, name, mime,
+                        cursor.long(projection, DocumentsContract.Document.COLUMN_SIZE),
+                        cursor.long(projection, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                    )
+                } else if (name.substringAfterLast('.', "").lowercase() in setOf("lrc", "krc", "qrc", "ttml", "lys", "lyl", "txt")) {
+                    lyricFiles += childUri to name
                 }
             }
         }
-        val fileSlots = Semaphore(4)
-        val nested = directories.map { child ->
-            async(Dispatchers.IO) { scanTree(treeUri, child, depth + 1) }
-        }
-        val current = files.map { (uri, name, mime, size, modified) ->
-            async(Dispatchers.IO) {
+        val lyricsByName = lyricFiles.groupBy { (_, name) -> name.substringBeforeLast('.').lowercase(java.util.Locale.ROOT) }
+        var complete = true
+        for (chunk in files.chunked(32)) {
+            current()
+            val results = chunk.map { (uri, name, mime, size, modified) -> async(Dispatchers.IO) {
                 fileSlots.withPermit {
+                    current()
                     val record = readMetadata(uri, name, mime, treeUri.toString(), size, modified) ?: return@withPermit null
-                    val documents = lyricFiles.filter { (_, lyricName) ->
-                        lyricName.substringBeforeLast('.').equals(name.substringBeforeLast('.'), ignoreCase = true)
-                    }.mapNotNull { (lyricUri, _) ->
-                        runCatching {
-                            context.contentResolver.openInputStream(lyricUri)?.use {
-                                LyricFileParser.parse(it.readBytes())
-                            }
-                        }.getOrNull()?.takeIf { it.lines.isNotEmpty() }
-                    }
+                    val documents = lyricsByName[name.substringBeforeLast('.').lowercase(java.util.Locale.ROOT)].orEmpty()
+                        .mapNotNull { (lyricUri, _) ->
+                            current()
+                            runCatching {
+                                context.contentResolver.openInputStream(lyricUri)?.use {
+                                    LyricFileParser.parse(it.readBoundedBytes(2 * 1024 * 1024))
+                                }
+                            }.getOrElse { if (it is CancellationException) throw it else null }?.takeIf { it.lines.isNotEmpty() }
+                        }
                     val lyrics = documents.maxByOrNull { document ->
                         document.lines.count { it.syllables.isNotEmpty() } * 100 + document.lines.size
                     }
                     record.copy(cachedLyrics = lyrics)
                 }
-            }
+            } }.awaitAll()
+            if (results.any { it == null }) complete = false
+            output.addAll(results.filterNotNull())
         }
-        current.awaitAll().filterNotNull() + nested.awaitAll().flatten()
+        for (child in directories) {
+            val finished = try { scanTree(treeUri, child, fileSlots, output, visited, current, depth + 1) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+            if (!finished) complete = false
+        }
+        complete
     }
 
     private fun queryRecords(
@@ -133,10 +184,14 @@ class LocalMediaScanner(
         selectionArgs: Array<String>?,
         sortOrder: String?,
         rootUri: String?,
+        current: () -> Unit,
     ): List<LocalTrackRecord> {
         val result = mutableListOf<LocalTrackRecord>()
-        context.contentResolver.query(uri, projection, selection, selectionArgs, sortOrder)?.use { cursor ->
+        val rows = context.contentResolver.query(uri, projection, selection, selectionArgs, sortOrder)
+            ?: throw IOException("系统音频索引暂时不可用")
+        rows.use { cursor ->
             while (cursor.moveToNext()) {
+                current()
                 val id = cursor.string(projection, MediaStore.Audio.Media._ID) ?: continue
                 val contentUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI.buildUpon().appendPath(id).build()
                 val name = cursor.string(projection, MediaStore.Audio.Media.DISPLAY_NAME).orEmpty()
@@ -209,7 +264,7 @@ class LocalMediaScanner(
         val retriever = MediaMetadataRetriever()
         return runCatching {
             retriever.setDataSource(context, uri)
-            val bytes = retriever.embeddedPicture ?: return@runCatching null
+            val bytes = retriever.embeddedPicture?.takeIf { it.size in 1..8 * 1024 * 1024 } ?: return@runCatching null
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
             val file = File(context.filesDir, "local-artwork-$digest.jpg")
             if (!file.isFile) {
@@ -228,6 +283,13 @@ class LocalMediaScanner(
     private fun stableKey(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
+
+    companion object {
+        private val scanLock = Mutex()
+        internal fun hasMediaStorePermission(context: Context) = context.checkSelfPermission(
+            if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
 
     private fun Cursor.string(projection: Array<String>, column: String): String? =
         getColumnIndex(column).takeIf { it >= 0 }?.let(::getString)

@@ -18,7 +18,7 @@ internal class LegacyQishuiHome(private val context: Context, private val sessio
         if (!binding.enabled.value || limit !in 1..50) return@withContext null
         val snapshot = session()
         if (snapshot.isLoggedIn) return@withContext null
-        val registry = MeloXMusicProviders.create(context)
+        val registry = MeloXMusicProviders.pluginsOnly
         val plugin = registry[binding.source] as? PluginMusicProvider ?: return@withContext null
         fun current() = binding.approved(plugin.archiveDigest) && registry[binding.source] === plugin && session() == snapshot
         if (!plugin.supports(MusicCapability.HomeRecommendations) || !current()) return@withContext null
@@ -38,6 +38,6 @@ internal class LegacyQishuiHome(private val context: Context, private val sessio
 
     companion object {
         val binding = Binding(MusicSource.Qishui, "org.melox.qishui", Regex("[1-9][0-9]{0,31}"),
-            setOf(LegacyQishuiSearch.PLAYBACK_DIGEST), "legacy_guest_home")
+            setOf(LegacyQishuiSearch.PLAYBACK_DIGEST) + com.lladlam.melox.core.music.provider.ReviewedMigrationPackages.approved(MusicSource.Qishui), "legacy_guest_home")
     }
 }

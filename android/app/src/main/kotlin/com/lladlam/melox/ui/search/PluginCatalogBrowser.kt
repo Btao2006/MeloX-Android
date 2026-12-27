@@ -33,12 +33,14 @@ internal fun PluginCatalogBrowser(
     sourceValue: String,
     query: String,
     generation: Long,
-    initialSection: String = "songs",
+    surface: PluginCatalogSurface = PluginCatalogSurface.Search,
+    header: (@Composable () -> Unit)? = null,
+    onOpenServices: (() -> Unit)? = null,
     trackContent: @Composable (List<MusicTrack>, Boolean) -> Unit,
 ) {
     val provider = SourceId.parse(sourceValue)?.let { registry[it] }
-    key(sourceValue, generation) {
-        PluginCatalogContent(registry, sourceValue, query, generation, initialSection, provider, trackContent)
+    key(sourceValue, generation, surface) {
+        PluginCatalogContent(registry, sourceValue, query.trim(), generation, surface, provider, header, onOpenServices, trackContent)
     }
 }
 
@@ -48,28 +50,33 @@ private fun PluginCatalogContent(
     sourceValue: String,
     query: String,
     generation: Long,
-    initialSection: String,
+    surface: PluginCatalogSurface,
     provider: MusicProvider?,
+    header: (@Composable () -> Unit)?,
+    onOpenServices: (() -> Unit)?,
     trackContent: @Composable (List<MusicTrack>, Boolean) -> Unit,
 ) {
-    var section by rememberSaveable(sourceValue, initialSection) { mutableStateOf(initialSection) }
-    var collection by rememberRetainedPageState(sourceValue, section, query) { mutableStateOf<Any?>(null) }
-    var page by rememberSaveable(sourceValue, section, query, collection) { mutableIntStateOf(1) }
-    var rows by rememberRetainedPageState(sourceValue) { mutableStateOf<List<Any>>(emptyList()) }
-    var tracks by rememberRetainedPageState(sourceValue) { mutableStateOf<List<MusicTrack>>(emptyList()) }
-    var hasMore by rememberRetainedPageState(sourceValue) { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var accountName by rememberSaveable(sourceValue) { mutableStateOf<String?>(null) }
-    var loadedRequest by rememberRetainedPageState(sourceValue) { mutableStateOf<List<Any?>?>(null) }
+    var section by rememberSaveable(sourceValue, generation, surface, query) { mutableStateOf("") }
+    var collection by rememberRetainedPageState(sourceValue, generation, surface, section, query) { mutableStateOf<Any?>(null) }
+    // Page is session-local. Restoring a counter without a live cursor can emit the wrong window.
+    var page by remember(section, query, collection) { mutableIntStateOf(1) }
+    var revision by rememberSaveable(sourceValue, generation, surface) { mutableIntStateOf(0) }
+    val resultKey = listOf(sourceValue, generation, surface, query, section, collection, page, revision)
+    var rows by remember(resultKey) { mutableStateOf<List<Any>>(emptyList()) }
+    var tracks by remember(resultKey) { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var hasMore by remember(resultKey) { mutableStateOf(false) }
+    var loading by remember(resultKey) { mutableStateOf(false) }
+    var error by remember(resultKey) { mutableStateOf<String?>(null) }
+    var needsAccount by remember(resultKey) { mutableStateOf(false) }
+    var accountName by remember(resultKey) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    var revision by rememberSaveable(sourceValue, generation) { mutableIntStateOf(0) }
-    var editablePlaylist by rememberRetainedPageState(sourceValue, generation, collection, page, revision) { mutableStateOf<MusicPlaylistSummary?>(null) }
-    var members by rememberRetainedPageState(sourceValue, generation, collection, page, revision) { mutableStateOf<List<Pair<String, MusicTrack>>>(emptyList()) }
+    var editablePlaylist by remember(resultKey) { mutableStateOf<MusicPlaylistSummary?>(null) }
+    var members by remember(resultKey) { mutableStateOf<List<Pair<String, MusicTrack>>>(emptyList()) }
     var reorderOpen by remember(collection, page) { mutableStateOf(false) }
     var reorderError by remember(collection, page) { mutableStateOf<String?>(null) }
     var removeOpen by remember(collection, page) { mutableStateOf(false) }
     var removeError by remember(collection, page) { mutableStateOf<String?>(null) }
+    var removeNeedsRefresh by remember(collection, page, revision) { mutableStateOf(false) }
     var deleteOpen by remember(collection, page) { mutableStateOf(false) }
     var deleteError by remember(collection, page) { mutableStateOf<String?>(null) }
     var renameOpen by remember(collection, page) { mutableStateOf(false) }
@@ -92,31 +99,27 @@ private fun PluginCatalogContent(
     val delete = (provider as? PlaylistDeleteCapability)?.takeIf { provider.supports(MusicCapability.PlaylistDelete) }
     val remove = (provider as? PlaylistRemoveMemberCapability)?.takeIf { provider.supports(MusicCapability.PlaylistRemoveMember) }
     val reorder = (provider as? PlaylistReorderCapability)?.takeIf { provider.supports(MusicCapability.PlaylistReorder) }
-    val sections = buildList {
-        if (search != null) add("songs" to "歌曲")
-        if (playlists != null && (query.isBlank() || catalogSearch != null)) add("playlists" to "歌单")
-        if (albums != null && catalogSearch != null) add("albums" to "专辑")
-        if (artists != null && catalogSearch != null) add("artists" to "歌手")
-        if (rankings != null) add("rankings" to "榜单")
-        if (home != null) add("home" to "推荐")
-        if (library != null) add("library" to "我的歌单")
-        if (collections != null) {
-            add("savedAlbums" to "收藏专辑")
-            add("followedArtists" to "关注歌手")
-        }
+    val localMedia = provider?.supports(MusicCapability.IndexedLocalLibrary) == true
+    val labels = buildMap {
+        if (search != null) put("songs", "歌曲")
+        if (playlists != null && (surface != PluginCatalogSurface.Search || catalogSearch != null)) put("playlists", "歌单")
+        if (albums != null && catalogSearch != null) put("albums", "专辑")
+        if (artists != null && catalogSearch != null) put("artists", "歌手")
+        if (rankings != null) put("rankings", "榜单")
+        if (home != null) put("home", "推荐")
+        if (library != null) put("library", "我的歌单")
+        if (localMedia && search != null) put("localTracks", "本地歌曲")
+        if (localMedia && playlists != null) put("localPlaylists", "本地歌单")
+        if (collections?.offersSavedAlbums == true) put("savedAlbums", "收藏专辑")
+        if (collections?.offersFollowedArtists == true) put("followedArtists", "关注歌手")
     }
-    LaunchedEffect(sourceValue, generation, sections) {
-        if (sections.none { it.first == section }) section = sections.firstOrNull()?.first ?: "songs"
+    val sections = surface.sections(labels.keys)
+    LaunchedEffect(sections) {
+        if (section !in sections) section = sections.firstOrNull().orEmpty()
     }
-    LaunchedEffect(sourceValue, query, generation, section, collection, page, revision) {
-        val requestKey = listOf(sourceValue, query, generation, section, collection, page, revision)
-        if (loadedRequest == requestKey) return@LaunchedEffect
-        loadedRequest = null
-        editablePlaylist = null
-        members = emptyList()
-        rows = emptyList(); tracks = emptyList(); error = null; hasMore = false; accountName = null
-        if (provider == null) { error = "音源已禁用或卸载：$sourceValue"; return@LaunchedEffect }
-        if (sections.none { it.first == section }) return@LaunchedEffect
+    val searchIdle = surface == PluginCatalogSurface.Search && query.isBlank()
+    LaunchedEffect(resultKey) {
+        if (provider == null || searchIdle || section !in sections) return@LaunchedEffect
         loading = true
         try {
             delay(250)
@@ -142,7 +145,9 @@ private fun PluginCatalogContent(
                 is MusicRankingSummary -> apply(requireNotNull(provider as? RankingCapability).rankingTracks(selected, page, size))
                 else -> when (section) {
                     "songs" -> if (query.isNotBlank()) apply(requireNotNull(search).searchSongs(query.trim(), page, size))
-                    "playlists" -> apply(if (query.isBlank()) requireNotNull(playlists).playlists(page, size) else requireNotNull(catalogSearch).searchPlaylists(query.trim(), page, size))
+                    "localTracks" -> apply(requireNotNull(indexedLocalTracks(registry, provider.sourceId, page, size)))
+                    "localPlaylists" -> apply(requireNotNull(playlists).playlists(page, size))
+                    "playlists" -> apply(if (surface != PluginCatalogSurface.Search) requireNotNull(playlists).playlists(page, size) else requireNotNull(catalogSearch).searchPlaylists(query.trim(), page, size))
                     "albums" -> apply(requireNotNull(catalogSearch).searchAlbums(query.trim(), page, size))
                     "artists" -> apply(requireNotNull(catalogSearch).searchArtists(query.trim(), page, size))
                     "rankings" -> apply(requireNotNull(rankings).rankings(page, size))
@@ -155,22 +160,40 @@ private fun PluginCatalogContent(
             if (registry.generation != generation || registry[provider.sourceId] !== provider) {
                 rows = emptyList(); tracks = emptyList(); error = "音源状态已变化"
             }
-            if (error == null) loadedRequest = requestKey
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = com.lladlam.melox.core.plugin.PluginErrors.describe(failure) }
+        catch (failure: Exception) {
+            accountName = null
+            error = PluginErrors.describe(failure)
+            needsAccount = PluginErrors.code(failure) == "LOGIN_REQUIRED"
+        }
         finally { loading = false }
     }
     Column(Modifier.fillMaxSize()) {
-        LazyRow(contentPadding = PaddingValues(horizontal = 12.dp)) {
-            items(sections) { (key, label) -> TextButton(onClick = { section = key }) { Text(if (section == key) "✓ $label" else label) } }
+        header?.invoke()
+        if (provider == null || sections.isEmpty() || searchIdle) {
+            Text(stringResource(when {
+                provider == null -> R.string.provider_plugin_source_unavailable
+                sections.isEmpty() -> R.string.provider_plugin_tab_unsupported
+                else -> R.string.provider_plugin_search_prompt
+            }), Modifier.padding(20.dp))
+            if (provider == null && onOpenServices != null) {
+                TextButton(onClick = onOpenServices) { Text(stringResource(R.string.tab_services)) }
+            }
+            return@Column
+        }
+        if (sections.size > 1) LazyRow(contentPadding = PaddingValues(horizontal = 12.dp)) {
+            items(sections, key = { it }) { key ->
+                val label = labels.getValue(key)
+                TextButton(enabled = !mutationBusy, onClick = { section = key }) { Text(if (section == key) "✓ $label" else label) }
+            }
         }
         when (val selected = collection) {
             is MusicPlaylistSummary -> PluginUiEntries(PluginUiSlot.Playlist, resource = selected.id, compact = true)
             is MusicAlbumSummary -> PluginUiEntries(PluginUiSlot.Album, resource = selected.id, compact = true)
             is MusicArtistSummary -> PluginUiEntries(PluginUiSlot.Artist, resource = selected.id, compact = true)
         }
-        if (collection != null) TextButton(onClick = { collection = null }) { Text("返回列表") }
-        if (section == "library" && collection == null && provider != null && create != null) {
+        if (collection != null) TextButton(enabled = !mutationBusy, onClick = { collection = null }) { Text("返回列表") }
+        if (section in setOf("library", "localPlaylists") && collection == null && provider != null && create != null) {
             TextButton(enabled = !mutationBusy, onClick = {
                 createName = ""
                 createError = null
@@ -269,7 +292,7 @@ private fun PluginCatalogContent(
                 }
             }
             if (remove != null && members.isNotEmpty()) {
-                TextButton(enabled = !mutationBusy, onClick = { removeError = null; removeOpen = true }) {
+                TextButton(enabled = !mutationBusy, onClick = { if (!removeNeedsRefresh) removeError = null; removeOpen = true }) {
                     Text(stringResource(R.string.player_remove_from_playlist))
                 }
                 MeloXAlertDialog(
@@ -288,9 +311,12 @@ private fun PluginCatalogContent(
                 ) {
                     LazyColumn(Modifier.heightIn(max = 360.dp)) {
                         removeError?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
+                        if (removeNeedsRefresh) item {
+                            TextButton(onClick = { removeOpen = false; revision++ }) { Text(stringResource(R.string.action_refresh)) }
+                        }
                         items(members, key = { it.first }) { (memberId, track) ->
-                            TextButton(enabled = !mutationBusy, onClick = {
-                                if (!mutationBusy && registry[provider.sourceId] === provider) {
+                            TextButton(enabled = !mutationBusy && !removeNeedsRefresh, onClick = {
+                                if (!mutationBusy && !removeNeedsRefresh && registry[provider.sourceId] === provider) {
                                     mutationBusy = true
                                     removeError = null
                                     scope.launch {
@@ -300,7 +326,10 @@ private fun PluginCatalogContent(
                                             if (members.size == 1 && page > 1 && !hasMore) page--
                                             revision++
                                         } catch (cancelled: CancellationException) { throw cancelled }
-                                        catch (failure: Exception) { removeError = PluginErrors.describe(failure) }
+                                        catch (failure: Exception) {
+                                            removeError = PluginErrors.describe(failure)
+                                            removeNeedsRefresh = PluginErrors.code(failure) in setOf("WRITE_OUTCOME_UNKNOWN", "CONFLICT")
+                                        }
                                         finally { mutationBusy = false }
                                     }
                                 }
@@ -384,13 +413,21 @@ private fun PluginCatalogContent(
             )
         }
         accountName?.let { Text(it, Modifier.padding(horizontal = 20.dp)) }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(enabled = page > 1 && !loading, onClick = { page-- }) { Text("上一页") }
+        if (surface == PluginCatalogSurface.Library && section in sections) {
+            TextButton(enabled = !mutationBusy && !loading, onClick = { page = 1; revision++ }) {
+                Text(stringResource(R.string.action_refresh))
+            }
+        }
+        if (page > 1 || hasMore) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(enabled = page > 1 && !loading && !mutationBusy, onClick = { page-- }) { Text("上一页") }
             Text("第 $page 页", Modifier.padding(12.dp))
-            TextButton(enabled = hasMore && !loading, onClick = { page++ }) { Text("下一页") }
+            TextButton(enabled = hasMore && !loading && !mutationBusy, onClick = { page++ }) { Text("下一页") }
         }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error) }
+        if (needsAccount && onOpenServices != null) {
+            TextButton(onClick = onOpenServices) { Text(stringResource(R.string.tab_services)) }
+        }
         if (rows.isNotEmpty()) LazyColumn(Modifier.weight(if (tracks.isEmpty()) 1f else .45f)) {
             items(rows) { value ->
                 val title = when (value) {
@@ -407,7 +444,7 @@ private fun PluginCatalogContent(
                     is MusicRankingSummary -> value.artworkUrl
                     else -> null
                 }
-                com.lladlam.melox.ui.glass.MeloXIosListRow(title = title, onClick = { collection = value }, leading = {
+                com.lladlam.melox.ui.glass.MeloXIosListRow(title = title, onClick = if (mutationBusy) null else ({ collection = value }), leading = {
                     if (artwork != null) coil3.compose.AsyncImage(model = artwork, contentDescription = null, modifier = Modifier.size(44.dp))
                 })
             }

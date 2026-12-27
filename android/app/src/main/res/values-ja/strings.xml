@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="player_quality_unknown">音質不明</string>
+    <string name="mv_cover_title">Bilibili 動画カバー（試験版）</string>
+    <string name="mv_cover_note">従量制でない Wi-Fi 接続時に曲名とアーティストを Bilibili に送信して検索します。カバーでは原曲、MV では動画の音声を再生します。</string>
+    <string name="mv_unavailable">動画を再生できないため、元の曲に戻りました。</string>
+</resources>

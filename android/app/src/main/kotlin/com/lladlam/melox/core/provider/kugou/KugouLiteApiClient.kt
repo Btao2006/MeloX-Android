@@ -1,5 +1,6 @@
 package com.lladlam.melox.core.provider.kugou
 
+import com.lladlam.melox.core.music.provider.ReviewedMediaSelection
 import android.util.Base64
 import com.lladlam.melox.core.music.model.AudioQualityTier
 import com.lladlam.melox.core.music.model.MusicAlbumRef
@@ -39,13 +40,14 @@ internal class KugouLiteApiClient(
     private val persistVip: (KugouLiteVip) -> Unit = {},
     private val persistDfid: (String) -> Unit = {},
     private val onAuthExpired: () -> Unit = {},
+    private val context: android.content.Context? = null,
 ) {
     private val requests = KugouRequestClient(sessionProvider, httpClient)
     private val anonymousPlayback = KugouAnonymousPlaybackClient(httpClient)
     private val catalog = KugouCatalogClient(sessionProvider, httpClient, MusicSource.KugouLite)
     private val lyrics = KugouLyricsClient(sessionProvider, httpClient, MusicSource.KugouLite)
     private val playlists = KugouPlaylistClient(sessionProvider, httpClient, MusicSource.KugouLite)
-    private val playlistWrites = KugouPlaylistWriteClient(sessionProvider, httpClient, MusicSource.KugouLite)
+    private val playlistWrites = KugouPlaylistWriteClient(sessionProvider, httpClient, MusicSource.KugouLite, context)
     private val rankings = KugouRankingClient(sessionProvider, httpClient, MusicSource.KugouLite)
     private val discovery = KugouDiscoveryClient(sessionProvider, httpClient, MusicSource.KugouLite)
 
@@ -140,9 +142,11 @@ internal class KugouLiteApiClient(
     suspend fun resolvePlayback(
         track: MusicTrack,
         quality: AudioQualityTier,
+        requireAuthorized: Boolean = false,
     ): PlaybackResolution {
         val metadata = track.requireKugouLiteMetadata()
         val session = sessionProvider()
+        if (requireAuthorized && !session.isLoggedIn) return PlaybackResolution.LoginRequired
         // 未登录：公共 tracker 无需 dfid/签名，免费曲目直接返回完整音频；
         // 会员曲目 status != 1，不会绕过限制。失败再走下面的设备注册流程。
         if (!session.isLoggedIn) {
@@ -173,16 +177,20 @@ internal class KugouLiteApiClient(
         var authError: Throwable? = null
         var previewUrl: String? = null
 
-        val ordered = specs.sortedBy { spec ->
-            val item = privilege?.qualities?.firstOrNull { it.quality == spec.apiValue }
-            when {
-                item == null -> 100
+        fun current() = sessionProvider().let { it.userId == session.userId && it.token == session.token && it.platform == session.platform }
+        fun priority(spec: KugouLiteQualitySpec): Int {
+            val item = privilege?.qualities?.firstOrNull { it.quality == spec.apiValue } ?: return 100
+            return when {
                 item.playableFor(vip) || item.freeListen -> 0
                 item.exists -> 10
                 else -> 100
             }
         }
+        val ordered = ReviewedMediaSelection.order(context, MusicSource.KugouLite, quality, specs.sortedBy(::priority), ::current) {
+            ReviewedMediaSelection.Choice(it.tier, codec = it.apiValue, priority = priority(it))
+        }
         for (spec in ordered) {
+            check(current()) { "酷狗概念版播放账号已切换" }
             val item = privilege?.qualities?.firstOrNull { it.quality == spec.apiValue }
             if (item != null && !item.exists) continue
             if (item != null && !decoderSupports(item.extname)) {
@@ -227,13 +235,26 @@ internal class KugouLiteApiClient(
                         throw error
                     }
                 }.onFailure { lastError = it.message }.getOrNull()
+                check(current()) { "酷狗概念版播放账号已切换" }
                 if (resolved != null) {
-                    if (resolved.full) {
+                    val durationOk = track.durationMs?.let { expected ->
+                        expected <= 15_000 || resolved.durationMs == null || resolved.durationMs >= expected * .8
+                    } != false
+                    if (resolved.full && durationOk && (!requireAuthorized || resolved.explicitFull)) {
+                        val delivered = if (requireAuthorized) {
+                            val outputFormat = formatFromUrl(resolved.url) ?: item?.extname
+                            when {
+                                spec.tier > AudioQualityTier.Lossless && resolved.quality == spec.apiValue -> spec.tier
+                                resolved.bitrate != null || item?.bitrate != null || outputFormat.equals("flac", true) ->
+                                    minOf(kugouAnonymousActualTier(resolved.bitrate ?: item?.bitrate, outputFormat), spec.tier)
+                                else -> continue
+                            }
+                        } else spec.tier
                         return PlayableFactory.create(
                             url = resolved.url,
                             requested = quality,
-                            actual = spec.tier,
-                            bitrate = item?.bitrate,
+                            actual = delivered,
+                            bitrate = resolved.bitrate ?: item?.bitrate,
                             format = formatFromUrl(resolved.url) ?: item?.extname,
                             headers = playbackHeaders(),
                         )
@@ -244,7 +265,7 @@ internal class KugouLiteApiClient(
             // Anonymous URL is still useful for genuinely free tracks and for
             // the 30-second preview of paid tracks. It is never used to bypass
             // a signed-in failure.
-            if (authError !is KugouAuthException) {
+            if (!requireAuthorized && authError !is KugouAuthException) {
                 val resolved = runCatching { anonymousUrl(metadata, spec.apiValue) }
                     .recoverCatching { error ->
                         if (error.message?.contains("验证") == true) {
@@ -256,6 +277,7 @@ internal class KugouLiteApiClient(
                     }
                     .onFailure { lastError = it.message }
                     .getOrNull()
+                check(current()) { "酷狗概念版播放账号已切换" }
                 if (resolved != null) {
                     if (resolved.full) {
                         return PlayableFactory.create(
@@ -284,12 +306,12 @@ internal class KugouLiteApiClient(
         }
     }
 
-    suspend fun accountSummary() = discovery.accountSummary()
+    suspend fun accountSummary(expected: KugouSession = sessionProvider()) = discovery.accountSummary(expected)
 
     suspend fun homeFeedNewSongs(limit: Int): List<MusicTrack> =
         runCatching { freeListenSongs(1, limit.coerceIn(1, 50)).items }.getOrDefault(emptyList())
 
-    suspend fun userPlaylists(page: Int, pageSize: Int) = discovery.userPlaylists(page, pageSize)
+    suspend fun userPlaylists(page: Int, pageSize: Int, expected: KugouSession = sessionProvider()) = discovery.userPlaylists(page, pageSize, expected)
 
     suspend fun recommendedPlaylists(limit: Int) = runCatching {
         discovery.homeFeed(playlistLimit = limit, newSongLimit = 0, rankingLimit = 0)
@@ -304,7 +326,8 @@ internal class KugouLiteApiClient(
         playlist: com.lladlam.melox.core.music.model.MusicPlaylistSummary,
         page: Int,
         pageSize: Int,
-    ) = playlists.detail(playlist, page, pageSize)
+        expected: KugouSession = sessionProvider(),
+    ) = playlists.detail(playlist, page, pageSize, expected)
 
     suspend fun rankingTracks(
         ranking: com.lladlam.melox.core.music.model.MusicRankingSummary,
@@ -344,6 +367,8 @@ internal class KugouLiteApiClient(
     ) = playlistWrites.addTrackToPlaylist(track, playlist)
 
     /** Returns the concept VIP state. Results are cached briefly to avoid a request per track. */
+    internal fun invalidateVip() { vipCache = null }
+
     suspend fun vipStatus(force: Boolean = false): KugouLiteVip {
         val now = System.currentTimeMillis()
         val session = sessionProvider()
@@ -367,7 +392,7 @@ internal class KugouLiteApiClient(
                 freeListen = session.freeListenEligible,
             )
         }
-        if (sessionProvider().let { "${it.platform}:${it.userId}:${it.token}" } != accountKey) return value
+        check(sessionProvider().let { "${it.platform}:${it.userId}:${it.token}" } == accountKey) { "酷狗概念版账号已切换" }
         vipCache = value
         vipCacheAt = now
         vipCacheAccount = accountKey
@@ -380,6 +405,7 @@ internal class KugouLiteApiClient(
         if (!session.isLoggedIn) throw KugouAuthException("请先登录酷狗概念版")
         return withContext(Dispatchers.IO) {
             requests.postWithoutBody(
+                expected = session,
                 path = "/youth/v1/recharge/receive_vip_listen_song",
                 params = mapOf(
                     "source_id" to "90139",
@@ -402,6 +428,7 @@ internal class KugouLiteApiClient(
         if (!session.isLoggedIn) throw KugouAuthException("请先登录酷狗概念版")
         return withContext(Dispatchers.IO) {
             requests.postWithoutBody(
+                expected = session,
                 path = "/youth/v1/listen_song/upgrade_vip_reward",
                 params = mapOf("kugouid" to session.userId.toString(), "ad_type" to "1"),
             )
@@ -415,6 +442,10 @@ internal class KugouLiteApiClient(
     }
 
     private suspend fun fetchVipStatus(): KugouLiteVip {
+        val before = sessionProvider()
+        try { LegacyLiteReward.membership(context, sessionProvider)?.let { return it } }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { check(sessionProvider() == before) { "账号已更换" } }
         val response = requests.get(
             baseUrl = "https://kugouvip.kugou.com",
             path = "/v1/get_union_vip",
@@ -503,7 +534,7 @@ internal class KugouLiteApiClient(
         val item = (0 until data.length())
             .mapNotNull(data::optJSONObject)
             .firstOrNull { it.optString("hash").equals(hash, ignoreCase = true) }
-            ?: (0 until data.length()).mapNotNull(data::optJSONObject).firstOrNull()
+            ?: (0 until data.length()).mapNotNull(data::optJSONObject).singleOrNull()?.takeIf { it.has("hash").not() }
             ?: JSONObject()
         return KugouLiteParsing.parsePrivilege(item, hash)
     }
@@ -692,11 +723,13 @@ internal class KugouLiteApiClient(
 
     private fun parseResolvedUrl(response: JSONObject): ResolvedUrl? {
         val url = KugouLiteParsing.findPlaybackUrl(response) ?: return null
-        val fullFlag = response.optInt("is_full_audio", -1)
+        val data = response.optJSONObject("data") ?: response
+        val fullFlag = data.optInt("is_full_audio", response.optInt("is_full_audio", -1))
+        val explicitlyFull = fullFlag == 1 || data.opt("is_full_audio") == true
         val full = when {
-            fullFlag == 1 -> true
-            fullFlag == 0 -> false
-            "/p_0_" in url -> false
+            "/p_0_" in url || data.optInt("is_trial", 0) == 1 || data.opt("is_trial") == true ||
+                data.optInt("is_preview", 0) == 1 || data.opt("is_preview") == true -> false
+            fullFlag == 0 || data.opt("is_full_audio") == false -> false
             else -> true
         }
         val durationSeconds = firstLong(response, "timeLength", "timelength", "duration")
@@ -705,6 +738,10 @@ internal class KugouLiteApiClient(
             url = url,
             full = full,
             durationMs = durationSeconds?.times(1_000L),
+            explicitFull = explicitlyFull,
+            bitrate = data.optLong("bitrate", data.optLong("bitRate", 0)).let { if (it in 1..9999) it * 1000 else it }
+                .takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt(),
+            quality = data.optString("quality").takeIf(String::isNotBlank),
         )
     }
 
@@ -749,6 +786,9 @@ internal class KugouLiteApiClient(
         val url: String,
         val full: Boolean,
         val durationMs: Long?,
+        val explicitFull: Boolean = false,
+        val bitrate: Int? = null,
+        val quality: String? = null,
     )
 }
 

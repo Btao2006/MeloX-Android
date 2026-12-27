@@ -26,7 +26,7 @@ class PluginLanTokenPolicyTest {
     @Test fun lanTokenCannotReachAnUnapprovedOrigin() {
         val parsed = PluginManifestParser.parse(manifest().toString())
         val approved = PluginLan.parse("http://192.168.1.42:8096")
-        PluginHttpBroker(parsed, lanOrigin = approved).use { broker ->
+        PluginHttpBroker(parsed, lanOrigin = approved, use = PluginBrokerUse.ResolvingHttp).use { broker ->
             broker.authorizeMediaUrl("http://192.168.1.42:8096/Audio/demo/universal")
             assertThrows(IllegalArgumentException::class.java) {
                 broker.authorizeMediaUrl("http://192.168.1.42:8097/Audio/demo/universal")

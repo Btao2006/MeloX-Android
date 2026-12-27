@@ -54,6 +54,19 @@ class LegacyBilibiliSearchTest {
         assertEquals(42, detail.tracks.size)
         assertEquals(MusicResourceId(MusicSource.Bilibili, "BV1234567890:621"), detail.tracks.last().id)
         assertEquals(false, detail.hasMore)
+        assertNull(detail.total)
+        assertTrue(detail.preservesRepeatedTracks)
+    }
+
+    @Test fun folderDetailRejectsConflictingVideoCountsWithinTheRequestedWindow() = runBlocking {
+        val folder = MusicPlaylistSummary(MusicResourceId(MusicSource.Bilibili, "7"), "Folder")
+        val pluginId = MusicResourceId(LegacyBilibiliSearch.library.source, "7")
+        val result = runCatching {
+            LegacyBilibiliSearch.loadFolderDetail(folder, 1, 20) { wire ->
+                MusicPlaylistDetail(folder.copy(id = pluginId, trackCount = 50 + wire), emptyList(), hasMore = true)
+            }
+        }
+        assertEquals("CONFLICT", result.exceptionOrNull()?.message)
     }
 
 }

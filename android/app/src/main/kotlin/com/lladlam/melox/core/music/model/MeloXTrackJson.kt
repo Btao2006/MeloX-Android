@@ -54,13 +54,18 @@ internal object MeloXTrackJson {
                     put("bestQuality", original.get("bestQuality"))
                 val oldArtists = original.optJSONArray("artists")
                 val newArtists = getJSONArray("artists")
+                fun artistKey(item: JSONObject) = Triple(
+                    item.optString("name"), item.optString("artistSource"), item.optString("artistId"),
+                )
+                // Match repeated credits by occurrence, never reuse another credit's opaque fields.
+                val priorCredits = mutableMapOf<Triple<String, String, String>, ArrayDeque<JSONObject>>()
+                for (i in 0 until (oldArtists?.length() ?: 0)) {
+                    val item = oldArtists?.optJSONObject(i) ?: continue
+                    priorCredits.getOrPut(artistKey(item)) { ArrayDeque() }.addLast(item)
+                }
                 for (i in 0 until newArtists.length()) {
                     val fresh = newArtists.getJSONObject(i)
-                    val old = (0 until (oldArtists?.length() ?: 0)).mapNotNull { oldArtists?.optJSONObject(it) }.firstOrNull {
-                        it.optString("name") == fresh.optString("name") && it.optString("artistSource") == fresh.optString("artistSource") &&
-                            it.optString("artistId") == fresh.optString("artistId")
-                    }
-                    if (old != null) copyUnknown(old, fresh, artistKeys)
+                    priorCredits[artistKey(fresh)]?.removeFirstOrNull()?.let { copyUnknown(it, fresh, artistKeys) }
                 }
                 val oldAlbum = original.optJSONObject("album")
                 val freshAlbum = optJSONObject("album")
@@ -133,6 +138,8 @@ internal object MeloXTrackJson {
         )
     }
 
+    fun copyUnknownTrackFields(old: JSONObject, fresh: JSONObject) = copyUnknown(old, fresh, trackKeys)
+
     private val trackKeys = setOf("source", "id", "title", "artists", "album", "artwork", "durationMs", "availability", "bestQuality", "bestBitrate", "metadata", "albumTrackId", "isrc")
     private val artistKeys = setOf("name", "artistSource", "artistId")
     private val albumKeys = setOf("name", "albumSource", "albumId", "artworkUrl")
@@ -142,7 +149,7 @@ internal object MeloXTrackJson {
         "kugou" -> setOf("hash", "albumAudioId", "albumId")
         "kuwo" -> setOf("mid")
         "apple" -> setOf("catalogId", "storefront", "previewUrl")
-        "bilibili" -> setOf("bvid", "cid", "aid", "page")
+        "bilibili" -> setOf("bvid", "cid", "aid", "page", "tag")
         "spotify" -> setOf("trackId", "isrc")
         "youtube" -> setOf("videoId", "setVideoId")
         "local" -> setOf("contentUri", "fileKey")
@@ -198,6 +205,7 @@ internal object MeloXTrackJson {
                 put("cid", metadata.cid)
                 metadata.aid?.let { put("aid", it) }
                 put("page", metadata.page)
+                metadata.tag.takeIf { it.isNotBlank() }?.let { put("tag", it) }
             }
             is ProviderTrackMetadata.Spotify -> {
                 put("type", "spotify")
@@ -254,6 +262,7 @@ internal object MeloXTrackJson {
                         cid = cid,
                         aid = value.optLong("aid", 0L).takeIf { it > 0L },
                         page = value.optInt("page", 1).coerceAtLeast(1),
+                        tag = value.optString("tag"),
                     )
                 }
             }

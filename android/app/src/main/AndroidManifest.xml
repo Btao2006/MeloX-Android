@@ -114,7 +114,7 @@
             android:alwaysRetainTaskState="true"
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -203,6 +203,17 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
+            <!--
+                vivo OriginOS: com.vivo.musicwidgetmix only routes a player through its
+                lyric-aware CooperateController when the player exposes a MediaBrowserService
+                with this action. Without it the host falls back to a plain MediaSession
+                controller that never reads lyric extras, so the music card, lock screen and
+                island show no lyrics. The host caches the package list at startup, so a
+                reboot (or a musicwidgetmix restart) is required after the first install.
+            -->
+            <intent-filter>
+                <action android:name="com.vivo.musicwidgetmix.support.service" />
+            </intent-filter>
         </service>
 
         <service
@@ -212,6 +223,15 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Shows the currently playing lyric in a user-enabled overlay." />
+        </service>
+
+        <service
+            android:name=".platform.floating.MeloXStatusBarLyricsService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Status-bar lyrics overlay with per-character highlighting." />
         </service>
 
         <!-- 小米超级岛：服务类已随 b67a94c 摘入，此处补声明（暂未在播放服务里接线）。 -->

@@ -13,7 +13,13 @@
         <item name="android:windowActionModeOverlay">true</item>
     </style>
 
-    <style name="Theme.MeloX" parent="Theme.MeloX.Base" />
+    <!-- 🔴🔴🔴 2026-12-09（用户：「背景颜色根据系统深浅模式来」）：
+         主 Activity 启动首帧 windowBackground 跟随页面底色资源（浅色 #FFF7F7FA /
+         深色 #FF0B0B0D），与系统 splash、自绘遮罩三者一致。
+         ⚠ 只改主 Theme；`Theme.MeloX.Page`（其它整页 Activity）本就用这个色，不变。 -->
+    <style name="Theme.MeloX" parent="Theme.MeloX.Base">
+        <item name="android:windowBackground">@color/melox_page_background</item>
+    </style>
 
     <!-- 整页推入/退回的页面 Activity 主题。
          ⚠⚠ 2026-10-02：**从半透明改成不透明**，转场完全交给平台。

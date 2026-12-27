@@ -37,6 +37,7 @@ data class SongRecognitionResult(
 class SongRecognitionClient(
     private val context: Context,
     private val httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+    private val allowPluginRanking: Boolean = true,
 ) : AutoCloseable {
     private val fingerprintRuntime = FingerprintRuntime(context.applicationContext)
 
@@ -154,7 +155,7 @@ class SongRecognitionClient(
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android) MeloX/1.0")
                 .get()
                 .build()
-            httpClient.newCall(request).execute().use { response ->
+            val matches = httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("听歌识曲请求失败：HTTP ${response.code}")
                 val root = JSONObject(response.body.string())
                 if (root.optInt("code", 200) != 200) {
@@ -171,6 +172,8 @@ class SongRecognitionClient(
                     }
                 }
             }
+            if (allowPluginRanking) com.lladlam.melox.core.provider.netease.LegacyNeteaseRecognition.order(context.applicationContext, matches)
+            else matches
         }
 
     private fun parseSong(value: JSONObject?): SearchSong? {

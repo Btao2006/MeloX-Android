@@ -13,10 +13,10 @@ internal object PluginRcMediaRevocationChecks {
         val origin = originText.toHttpUrl()
         val base = origin.toString().removeSuffix("/")
         val manifest = PluginManifestParser.parse("""{"id":"org.melox.rc.revocation","name":"Revocation","version":"1.0.0","apiVersion":1,"entry":"index.js","capabilities":[],"networkDomains":["${origin.host}"]}""")
-        val runtime = PluginRuntime(test.targetContext, PluginArchiveReader.Package(manifest, "globalThis.meloxPlugin={};"))
+        val runtime = fixtureRuntime(test.targetContext, PluginArchiveReader.Package(manifest, "globalThis.meloxPlugin={};"))
         val executor = Executors.newSingleThreadExecutor()
         try {
-            runtime.mediaBroker().use { broker ->
+            runtime.mediaBroker(PluginBrokerUse.Playback).use { broker ->
                 broker.mediaClient().newCall(Request.Builder().url("$base/fault/stall").build()).execute().use { response ->
                     check(response.code == 200)
                     val body = requireNotNull(response.body)
@@ -31,7 +31,7 @@ internal object PluginRcMediaRevocationChecks {
                     check(pending.get(2, TimeUnit.SECONDS)) { "runtime shutdown did not revoke streaming read" }
                 }
             }
-            check(runCatching { runtime.mediaBroker() }.isFailure)
+            check(runCatching { runtime.mediaBroker(PluginBrokerUse.Playback) }.isFailure)
             evidence += "PASS real stalled media response is cancelled on runtime shutdown before 15s socket timeout; closed runtime cannot create a broker"
         } finally { runtime.close(); executor.shutdownNow() }
     }

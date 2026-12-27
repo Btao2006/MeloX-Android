@@ -37,17 +37,29 @@ data class MeloXListenTogetherSnapshot(
 
 /** Complete Together transport mirroring MeloX's command and playlist protocol. */
 class NeteaseListenTogetherTransport(
-    cookieProvider: () -> String,
+    private val cookieProvider: () -> String,
     httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+    context: android.content.Context? = null,
 ) {
+    private val migration = com.lladlam.melox.core.provider.netease.LegacyNeteaseCommunity(context, cookieProvider)
     private val eapi = NeteaseAuthenticatedEapi(cookieProvider, httpClient)
 
-    suspend fun playback(roomId: String): MeloXListenTogetherSnapshot = withContext(Dispatchers.IO) {
+    private suspend fun plan(action: String, roomId: String, expected: String): com.lladlam.melox.core.provider.netease.LegacyNeteaseMutation {
+        require(roomId.isNotBlank() && roomId.length <= 256 && roomId.none(Char::isISOControl))
+        check(cookieProvider() == expected)
+        val input = JSONObject().put("action", action).put("room", roomId)
+        return migration.mutation(input, action, JSONObject().put("roomId", roomId)).also {
+            check(cookieProvider() == expected && it.current())
+        }
+    }
+
+    suspend fun playback(roomId: String, expected: String = cookieProvider()): MeloXListenTogetherSnapshot = withContext(Dispatchers.IO) {
         val data = eapi.post(
             "/api/listen/together/sync/playlist/get",
-            JSONObject().put("roomId", roomId),
+            JSONObject().put("roomId", roomId), expected = expected,
         ).optJSONObject("data") ?: throw IOException("房间暂时没有播放数据")
 
+        check(cookieProvider() == expected) { "网易云账号已切换" }
         val playlist = data.optJSONObject("playlist") ?: JSONObject()
         val command = data.optJSONObject("playCommand") ?: JSONObject()
         val displayIds = parseSongList(playlist.opt("displayList"))
@@ -76,6 +88,7 @@ class NeteaseListenTogetherTransport(
         version: Int,
         displaySongIds: List<Long>,
         randomSongIds: List<Long>,
+        expected: String = cookieProvider(),
     ) = withContext(Dispatchers.IO) {
         val display = displaySongIds.filter { it > 0L }.distinct()
         if (display.isEmpty()) return@withContext
@@ -89,10 +102,10 @@ class NeteaseListenTogetherTransport(
             .put("randomList", JSONArray(random.map(Long::toString)))
             .put("displayList", JSONArray(display.map(Long::toString)))
 
-        val response = eapi.post(
-            "/api/listen/together/sync/list/command/report",
-            JSONObject().put("roomId", roomId).put("playlistParam", playlist.toString()),
-        )
+        val plan = plan("roomQueue", roomId, expected)
+        val response = eapi.post("/api/listen/together/sync/list/command/report",
+            plan.payload.put("playlistParam", playlist.toString()), expected = expected, current = plan.current)
+        check(plan.current())
         validateAction(response, "同步一起听队列失败")
     }
 
@@ -104,6 +117,7 @@ class NeteaseListenTogetherTransport(
         formerSongId: Long?,
         targetSongId: Long,
         clientSequence: Int,
+        expected: String = cookieProvider(),
     ) = withContext(Dispatchers.IO) {
         if (targetSongId <= 0L) return@withContext
         val command = JSONObject()
@@ -114,10 +128,10 @@ class NeteaseListenTogetherTransport(
             .put("targetSongId", targetSongId.toString())
             .put("clientSeq", clientSequence.coerceAtLeast(1))
 
-        val response = eapi.post(
-            "/api/listen/together/play/command/report",
-            JSONObject().put("roomId", roomId).put("commandInfo", command.toString()),
-        )
+        val plan = plan("roomCommand", roomId, expected)
+        val response = eapi.post("/api/listen/together/play/command/report",
+            plan.payload.put("commandInfo", command.toString()), expected = expected, current = plan.current)
+        check(plan.current())
         validateAction(response, "同步一起听播放操作失败")
     }
 
@@ -126,16 +140,15 @@ class NeteaseListenTogetherTransport(
         songId: Long,
         isPlaying: Boolean,
         progressMs: Long,
+        expected: String = cookieProvider(),
     ) = withContext(Dispatchers.IO) {
         if (songId <= 0L) return@withContext
-        val response = eapi.post(
-            "/api/listen/together/heartbeat",
-            JSONObject()
-                .put("roomId", roomId)
-                .put("songId", songId)
-                .put("playStatus", if (isPlaying) "PLAY" else "PAUSE")
-                .put("progress", progressMs.coerceAtLeast(0L)),
-        )
+        // Heartbeats are frequent; keep them in the native transport rather than waking JS every tick.
+        val response = eapi.post("/api/listen/together/heartbeat",
+            JSONObject().put("roomId", roomId).put("songId", songId)
+                .put("playStatus", if (isPlaying) "PLAY" else "PAUSE").put("progress", progressMs.coerceAtLeast(0L)),
+            expected = expected)
+        check(cookieProvider() == expected)
         validateAction(response, "一起听心跳失败")
     }
 

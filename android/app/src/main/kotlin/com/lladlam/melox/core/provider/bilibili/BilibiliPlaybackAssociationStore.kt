@@ -39,11 +39,20 @@ object BilibiliPlaybackAssociationStore {
         writeIfChanged(context, association)
     }
 
+    @Synchronized
+    internal fun writeIfCurrent(context: Context, association: BilibiliPlaybackAssociation, guard: () -> Boolean): Boolean {
+        if (!guard()) return false
+        return writeIfChanged(context, association)
+    }
+
+    @Synchronized
     fun writeIfChanged(context: Context, association: BilibiliPlaybackAssociation): Boolean {
         val current = read(context, association.originalBvid, association.originalCid)
         if (current?.replacementBvid == association.replacementBvid &&
             current.replacementCid == association.replacementCid &&
-            current.algorithmVersion == association.algorithmVersion
+            current.algorithmVersion == association.algorithmVersion &&
+            current.consensusDurationMs == association.consensusDurationMs &&
+            current.replacementCatalogDurationMs == association.replacementCatalogDurationMs
         ) return false
         val json = JSONObject()
             .put("replacementBvid", association.replacementBvid)
@@ -60,6 +69,7 @@ object BilibiliPlaybackAssociationStore {
     fun clear(context: Context) = mutate(context) { clear() }
     fun revision(context: Context): Long = preferences(context).getLong(RevisionKey, 0L)
 
+    @Synchronized
     private fun mutate(context: Context, mutation: android.content.SharedPreferences.Editor.() -> Unit) {
         val preferences = preferences(context)
         preferences.edit().apply(mutation).putLong(RevisionKey, preferences.getLong(RevisionKey, 0L) + 1L).apply()

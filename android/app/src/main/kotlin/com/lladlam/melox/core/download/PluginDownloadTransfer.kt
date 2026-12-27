@@ -98,7 +98,9 @@ internal object PluginDownloadTransfer {
                         var lastPublishedAt = SystemClock.elapsedRealtime()
                         while (true) {
                             check(active() && scope() == initialScope && !Thread.currentThread().isInterrupted) { "SOURCE_UNAVAILABLE" }
-                            val count = input.read(buffer); if (count < 0) break
+                            val count = input.read(buffer)
+                            check(active()) { "SOURCE_UNAVAILABLE" }
+                            if (count < 0) break
                             received += count
                             require(received <= MAX_BYTES && (total < 0 || received <= total)) { "INVALID_ARGUMENT" }
                             output.write(buffer, 0, count)

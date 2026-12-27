@@ -27,8 +27,8 @@ class KugouDiscoveryClient(
 ) {
     private val requests = KugouRequestClient(sessionProvider, httpClient)
 
-    suspend fun accountSummary(): MusicAccountSummary? {
-        val session = sessionProvider()
+    suspend fun accountSummary(session: KugouSession = sessionProvider()): MusicAccountSummary? {
+        check(sessionProvider() == session) { "酷狗账号已切换，请刷新" }
         if (!session.isLoggedIn) return null
         return MusicAccountSummary(
             source = source,
@@ -62,8 +62,9 @@ class KugouDiscoveryClient(
     suspend fun userPlaylists(
         page: Int = 1,
         pageSize: Int = 30,
+        session: KugouSession = sessionProvider(),
     ): MusicPage<MusicPlaylistSummary> {
-        val session = sessionProvider()
+        check(sessionProvider() == session) { "酷狗账号已切换，请刷新" }
         val safePage = page.coerceAtLeast(1)
         val safeSize = pageSize.coerceIn(1, 50)
         if (!session.isLoggedIn) return MusicPage(emptyList(), safePage, safeSize, 0)
@@ -84,7 +85,9 @@ class KugouDiscoveryClient(
             ),
             body = body,
             headers = mapOf("x-router" to "cloudlist.service.kugou.com"),
+            expected = session,
         )
+        check(sessionProvider() == session) { "酷狗账号已切换，请刷新" }
         val candidates = flattenObjects(response)
             .mapNotNull(::parsePlaylist)
             .distinctBy { it.id.value }
@@ -207,6 +210,12 @@ class KugouDiscoveryClient(
         if (title.isBlank()) return null
         return MusicPlaylistSummary(
             id = MusicResourceId(source, id),
+            privateCollectionId = sequenceOf("global_collection_id", "global_specialid").mapNotNull { key ->
+                when (val value = item.opt(key)) {
+                    is String, is Int, is Long -> value.toString().takeIf { it == id && it.matches(Regex("[A-Za-z0-9_-]{1,128}")) }
+                    else -> null
+                }
+            }.firstOrNull(),
             title = title,
             artworkUrl = kugouArtworkUrl(item),
             creatorName = firstString(item, "nickname", "nick_name", "username", "author_name")

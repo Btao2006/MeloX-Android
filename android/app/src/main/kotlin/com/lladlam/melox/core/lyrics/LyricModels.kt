@@ -143,6 +143,7 @@ fun LyricsDocument.withPseudoTiming(): LyricsDocument {
             val totalWeight = weights.sum().coerceAtLeast(1.0)
             var consumed = 0.0
             line.copy(
+                timingKind = LyricTimingKind.LineSynchronized,
                 syllables = graphemes.mapIndexed { graphemeIndex, text ->
                     val startMs = line.timeMs + (duration * consumed / totalWeight).toLong()
                     consumed += weights[graphemeIndex]
@@ -193,6 +194,8 @@ object NeteaseLyricParser {
                     romanizationSyllables = romanizationLine?.syllables.orEmpty(),
                 )
             },
+            quality = if (primary.any { it.syllables.isNotEmpty() }) LyricQuality.WordSynchronized
+                else LyricQuality.LineSynchronized,
         )
     }
 

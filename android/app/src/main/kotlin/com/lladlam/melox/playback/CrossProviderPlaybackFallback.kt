@@ -12,25 +12,45 @@ import com.lladlam.melox.core.music.model.TrackAvailability
 import com.lladlam.melox.core.music.provider.MusicProvider
 import com.lladlam.melox.core.music.provider.MusicProviderRegistry
 import com.lladlam.melox.core.music.provider.PlaybackCapability
+import com.lladlam.melox.core.music.provider.PlaybackTrackMatcher
 import com.lladlam.melox.core.music.provider.SearchCapability
 import com.lladlam.melox.core.music.provider.TrackAggregation
-import com.lladlam.melox.core.provider.spotify.SpotifyTrackMatcher
 import com.lladlam.melox.core.remoteconfig.MeloXRemoteConfigDefaults
 import com.lladlam.melox.core.remoteconfig.MeloXRemoteFallbackConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.abs
 
 object CrossProviderPlaybackPreferences {
     private const val PreferencesName = "melox_playback"
     private const val EnabledKey = "cross_provider_unavailable_fallback"
 
-    fun enabled(context: Context): Boolean = context.applicationContext
+    /**
+     * 无 Context 的进程内镜像。2026-12-17：pyncmd 开关并入这个开关后，本地第三方裁决层
+     * （跑在 ExoPlayer 加载线程、手上没有 Context）也要读它，故照搬原 PyncmdApiStore 的
+     * 缓存口径 —— 写入时（setEnabled / initialize）同步刷新，两个入口都覆盖。
+     */
+    @Volatile
+    private var enabledCached: Boolean = false
+
+    /** App 首帧后调一次；与 [enabled] / [setEnabled] 一起保持缓存和偏好一致。 */
+    fun initialize(context: Context) {
+        enabledCached = readStored(context)
+    }
+
+    private fun readStored(context: Context): Boolean = context.applicationContext
         .getSharedPreferences(PreferencesName, Context.MODE_PRIVATE)
         .getBoolean(EnabledKey, false)
+
+    /** 无 Context 可读的门控（裁决层用）；默认 false。 */
+    fun isEnabled(): Boolean = enabledCached
+
+    fun enabled(context: Context): Boolean {
+        val stored = readStored(context)
+        enabledCached = stored
+        return stored
+    }
 
     fun setEnabled(context: Context, enabled: Boolean) {
         context.applicationContext
@@ -38,20 +58,7 @@ object CrossProviderPlaybackPreferences {
             .edit()
             .putBoolean(EnabledKey, enabled)
             .apply()
-    }
-}
-
-object CrossProviderPlaybackRuntime {
-    private val sourceByNeteaseSong = ConcurrentHashMap<Long, MusicSource>()
-
-    fun record(songId: Long, source: MusicSource) {
-        sourceByNeteaseSong[songId] = source
-    }
-
-    fun sourceFor(songId: Long?): MusicSource? = songId?.let(sourceByNeteaseSong::get)
-
-    fun clear(songId: Long? = null) {
-        if (songId == null) sourceByNeteaseSong.clear() else sourceByNeteaseSong.remove(songId)
+        enabledCached = enabled
     }
 }
 
@@ -71,8 +78,9 @@ internal data class CrossProviderFallbackResult(
     val resourceId: String,
     val url: String,
     val requestHeaders: Map<String, String>,
-    val actualQuality: AudioQualityTier,
+    val actualQuality: AudioQualityTier?,
     val expiresAtEpochMs: Long?,
+    val nativeMediaCurrent: (() -> Boolean)? = null,
 )
 
 class CrossProviderPlaybackFallbackResolver(
@@ -160,13 +168,11 @@ class CrossProviderPlaybackFallbackResolver(
                     }
                     eventLogger("search ${provider.source.storageValue}: ${candidates.size} candidates")
                     val ranked: List<MusicTrack> = if (provider.source == MusicSource.Bilibili) {
-                        // Bilibili titles are often uploader-formatted
-                        // ("尽情享受吧！因为『今天不是明天』…"). Exact title
-                        // matching rejects the official video, so use a
-                        // contained-title plus uploader/duration gate.
-                        rankBilibiliMatches(sourceTrack, candidates)
+                        // B站标题常是 UP 主自拟格式，走合进来的本地 accuracy 判据
+                        // （含 tag 现场版识别 + 时长精度分档），而不是通用严格匹配。
+                        rankBilibiliMatches(request, candidates)
                     } else {
-                        SpotifyTrackMatcher.rank(sourceTrack, candidates).let { matches ->
+                        PlaybackTrackMatcher.rank(sourceTrack, candidates, excludedSource = MusicSource.Spotify).let { matches ->
                             if (sourceTrack.durationMs != null) {
                                 matches
                             } else {
@@ -190,7 +196,7 @@ class CrossProviderPlaybackFallbackResolver(
                                 for (candidateQuality in qualities) {
                                     lastQuality = candidateQuality
                                     val attempt = playback.resolvePlayback(match, candidateQuality)
-                                    if (attempt is PlaybackResolution.Playable) {
+                                    if (attempt is PlaybackResolution.Playable && attempt.nativeMediaCurrent?.invoke() != false) {
                                         return@withTimeoutOrNull attempt
                                     }
                                     lastResolution = attempt
@@ -211,15 +217,16 @@ class CrossProviderPlaybackFallbackResolver(
                             )
                             continue
                         }
-                        if (resolution is PlaybackResolution.Playable) {
+                        if (resolution is PlaybackResolution.Playable && resolution.nativeMediaCurrent?.invoke() != false) {
                             eventLogger("resolved song=${request.songId} via ${provider.source.storageValue}")
                             return@withTimeoutOrNull CrossProviderFallbackResult(
                                 source = provider.source,
                                 resourceId = match.id.value,
                                 url = resolution.url,
                                 requestHeaders = resolution.requestHeaders,
-                                actualQuality = resolution.actualQuality ?: resolution.requestedQuality,
+                                actualQuality = resolution.actualQuality,
                                 expiresAtEpochMs = resolution.expiresAtEpochMs,
+                                nativeMediaCurrent = resolution.nativeMediaCurrent,
                             )
                         }
                         eventLogger(
@@ -271,72 +278,63 @@ class CrossProviderPlaybackFallbackResolver(
         else -> ProviderTrackMetadata.Empty
     }
 
+    /**
+     * 2026-12-17：本地 B站匹配算法合进跨平台链 —— 直接复用 [ThirdPartyArbiter.accuracy]，
+     * 两条链从此用**同一份**判据，不再各自维护一套会漂移的规则。
+     *
+     * 本地判据比原先上游这套强在：
+     *  · 现场版：读平台 tag（[ProviderTrackMetadata.Bilibili.tag]）。标题一字不差、
+     *    时长只差 5.7% 的现场录音也能判死；
+     *  · 时长精度分档：≤0.5s / ≤1.5s 真加分，亚秒级一致才压得过码率差；
+     *  · 中点归一化（·/・/•）、单双字歌名独立成词、无时长时的装饰残留护栏；
+     *  · 更大的二创词表 + 官方搬运正向标记。
+     * 上游的 [MusicTrack] 带齐了 title / 上传者 / 时长 / tag，足够喂给 accuracy。
+     *
+     * [request] 就是跨平台兜底这一步的原始请求，audio quality 不参与 accuracy，无需另造。
+     */
     private fun rankBilibiliMatches(
-        source: MusicTrack,
+        request: CrossProviderFallbackRequest,
         candidates: List<MusicTrack>,
     ): List<MusicTrack> {
-        val titleKeys = bilibiliTitleKeys(source.title)
-        if (titleKeys.isEmpty()) return emptyList()
-        val sourceTitleLower = source.title.lowercase()
-        val sourceArtists = source.artists
-            .map { TrackAggregation.normalizeArtist(it.name) }
-            .filter(String::isNotBlank)
+        // ⚠ 2026-12-18：本地 accuracy 只拿「主歌手」比，而网易云的 artist 串可能把 feat. 歌手
+        //   排在前面（`电音联盟 / 兰音Reine`），B站标题又常把 `(feat. …)` 挂在歌名后面。
+        //   直接把原始 request 喂进去会两处同时落空 → 合作曲 / feat 曲在 B站 被整类漏掉。
+        //   ⇒ 对「每个挂名歌手 × 去掉括号片段的歌名」各算一次 accuracy 取最高分，等价于旧上游
+        //   「任一歌手匹配上传者 + 括号前歌名可命中」的能力，但复用的是本地这套强判据。
+        val titleVariants = listOf(
+            request.title,
+            PARENTHETICAL_SEGMENT.replace(request.title, " ").trim(),
+        ).filter { it.isNotBlank() }.distinct()
+        val artistVariants = request.artist
+            .split(ARTIST_SEPARATOR)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .ifEmpty { listOf(request.artist) }
+        val requests = artistVariants.flatMap { artist ->
+            titleVariants.map { title -> request.copy(title = title, artist = artist) }
+        }
         return candidates.mapNotNull { candidate ->
-            val candidateTitleLower = candidate.title.lowercase()
-            // 排除 B 站二创/变速/空灵/翻唱/DJ/伴奏等非原声版本（若原曲标题本身带该词则放行）。
-            val hasUnexpectedDerivative = BilibiliDerivativeTokens.any { token ->
-                candidateTitleLower.contains(token) && !sourceTitleLower.contains(token)
-            }
-            if (hasUnexpectedDerivative) return@mapNotNull null
-
-            val candidateTitle = TrackAggregation.normalize(candidate.title)
-            val titleMatches = titleKeys.any { key ->
-                key.length >= 3 && candidateTitle.contains(key)
-            }
-            if (!titleMatches) return@mapNotNull null
-
-            val candidateArtists = candidate.artists
-                .map { TrackAggregation.normalizeArtist(it.name) }
-                .filter(String::isNotBlank)
-            val artistMatchesUploader = sourceArtists.any { sourceArtist ->
-                candidateArtists.any { candidateArtist ->
-                    candidateArtist == sourceArtist ||
-                        candidateArtist.contains(sourceArtist) ||
-                        sourceArtist.contains(candidateArtist)
-                }
-            }
-            val artistMatchesTitle = sourceArtists.any { sourceArtist ->
-                sourceArtist.length >= 2 && candidateTitle.contains(sourceArtist)
-            }
-            val durationDiff = if (source.durationMs != null && candidate.durationMs != null) {
-                abs(source.durationMs - candidate.durationMs)
-            } else {
-                null
-            }
-            val durationMatches = durationDiff != null && durationDiff <= BilibiliDurationToleranceMs
-            // 原曲提供时长时，必须同时满足时长误差约束，杜绝变速/剪辑版混入。
-            val accepted = if (source.durationMs != null) {
-                durationMatches && (artistMatchesUploader || artistMatchesTitle)
-            } else {
-                artistMatchesUploader
-            }
-            if (!accepted) return@mapNotNull null
-            val score = (if (artistMatchesUploader) 40 else 0) +
-                (if (artistMatchesTitle) 25 else 0) +
-                (if (durationDiff != null) (BilibiliDurationToleranceMs - durationDiff).toInt() / 100 else 0)
-            candidate to score
-        }.sortedByDescending { it.second }
-            .map { it.first }
+            val adapted = ThirdPartyCandidate(
+                sourceId = BilibiliPlaybackResolver.SOURCE_ID,
+                sourceLabel = "哔哩哔哩",
+                url = "",
+                title = candidate.title,
+                artist = candidate.artistText,
+                durationSec = candidate.durationMs?.takeIf { it > 0 }?.div(1000)?.toInt(),
+                // B站口径：标题或上传者里得出现歌手，但不强制歌手字面出现（见 accuracy 的注释）。
+                artistRequired = false,
+                // 现场版判据的唯一可靠来源，由 BilibiliProvider.mapTrack 从搜索 JSON 带进来。
+                context = (candidate.providerMetadata as? ProviderTrackMetadata.Bilibili)?.tag.orEmpty(),
+            )
+            val best = requests.maxOfOrNull { ThirdPartyArbiter.accuracy(adapted, it) } ?: 0
+            best.takeIf { it >= ThirdPartyArbiter.MIN_ACCURACY }?.to(candidate)
+        }.sortedByDescending { it.first }.map { it.second }
     }
 
-    private fun bilibiliTitleKeys(value: String): Set<String> = buildList {
-        add(value)
-        for (delimiter in listOf('(', '（', '[', '【', '『')) {
-            add(value.substringBefore(delimiter))
-        }
-    }.map(TrackAggregation::normalize)
-        .filter { it.length >= 3 }
-        .toSet()
+    /** 歌名里 `(feat. X)` / `（…）` / `【…】` / `『…』` 这类片段 —— 括号内容不算歌名。 */
+    private val PARENTHETICAL_SEGMENT = Regex("[（(\\[【『][^）)\\]】』]*[）)\\]】』]")
+
+    private val ARTIST_SEPARATOR = Regex("\\s*(?:/|、|，|,|&)\\s*")
 
     private fun artistSet(track: MusicTrack): Set<String> = track.artists
         .map { TrackAggregation.normalizeArtist(it.name) }
@@ -344,18 +342,6 @@ class CrossProviderPlaybackFallbackResolver(
         .toSet()
 
     companion object {
-        private const val BilibiliDurationToleranceMs = 5_000L
-
-        private val BilibiliDerivativeTokens = listOf(
-            "翻唱", "cover", "变速", "加速", "减速", "慢放", "快放",
-            "0.75x", "0.8x", "0.85x", "0.9x", "1.1x", "1.2x", "1.25x", "1.5x",
-            "speed up", "speedup", "sped up", "spedup", "nightcore", "slowed", "reverb",
-            "空灵", "立体声", "环绕", "3d环绕", "8d",
-            "伴奏", "消音", "纯音乐", "instrumental", "karaoke", "ktv",
-            "dj", "remix", "串烧", "剪辑", "鬼畜", "ai翻唱", "ai版", "ai歌手",
-            "live", "现场", "演唱会", "钢琴版", "吉他版", "唢呐", "二胡", "古筝", "八音盒",
-        )
-
         /**
          * Sources that can return a complete, directly playable audio URL.
          *

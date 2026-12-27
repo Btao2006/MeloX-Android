@@ -30,6 +30,8 @@ import com.lladlam.melox.core.music.model.TrackAvailability
 import com.lladlam.melox.core.plugin.*
 import com.lladlam.melox.ui.glass.MeloXAlertButton
 import com.lladlam.melox.ui.glass.MeloXAlertDialog
+import com.lladlam.melox.ui.glass.MeloXIosGroupedList
+import com.lladlam.melox.ui.glass.MeloXIosListRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -58,6 +60,7 @@ internal fun PluginUiEntries(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     entryLabel: String = "扩展",
+    groupedRows: Boolean = false,
 ) {
     if (slot.contextType != null && resource == null) return
     val context = LocalContext.current
@@ -76,7 +79,19 @@ internal fun PluginUiEntries(
     if (entries.isEmpty()) return
     var opened by remember(slot, resource, owner) { mutableStateOf<Pair<SourceId, PluginUiEntry>?>(null) }
     var choose by remember(slot, resource, owner) { mutableStateOf(false) }
-    if (compact) {
+    if (groupedRows) {
+        Column(modifier) {
+            MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
+                entries.forEachIndexed { index, (state, entry) ->
+                    MeloXIosListRow(
+                        title = entry.title,
+                        onClick = { opened = state.manifest.sourceId to entry },
+                        showTopSeparator = index > 0,
+                    )
+                }
+            }
+        }
+    } else if (compact) {
         TextButton(modifier = modifier, onClick = { choose = true }) { Text(entryLabel) }
     } else {
         Column(modifier) {
@@ -220,28 +235,34 @@ private fun PluginUiDialog(
                     repeat(rows.length()) { item ->
                         val row = rows.getJSONObject(item)
                         key(page, row.getString("id")) {
-                            PluginUiControl(row, !working, onLink = {
-                                if (stack.size < 12) {
-                                    content = null
-                                    stack = stack + it
-                                    index = 1
-                                    message = null
+                            if (row.optString("type") == "nativeSignIn") {
+                                if (entry.slot == PluginUiSlot.PluginDetails && entry.id == "login" && stack.size == 1) {
+                                    PluginNativeSignInControl(manager, state, row, !working) { status -> message = status; revision++ }
                                 }
-                            }) { value ->
-                                if (!working) {
-                                    val activeState = manager.plugins.value[sourceId]?.takeIf { it.status == PluginManager.Status.Enabled } ?: return@PluginUiControl
-                                    working = true
-                                    message = null
-                                    val action = request().put("control", row.getString("id"))
-                                    if (value != null) action.put("value", value)
-                                    scope.launch {
-                                        try {
-                                            val result = manager.invokeUi(activeState, "uiAction", action)
-                                            message = result.optString("message").takeIf(String::isNotBlank)
-                                            if (result.optBoolean("refresh", true)) revision++
-                                        } catch (cancelled: CancellationException) { throw cancelled }
-                                        catch (failure: Exception) { message = PluginErrors.describe(failure) }
-                                        finally { working = false }
+                            } else {
+                                PluginUiControl(row, !working, onLink = {
+                                    if (stack.size < 12) {
+                                        content = null
+                                        stack = stack + it
+                                        index = 1
+                                        message = null
+                                    }
+                                }) { value ->
+                                    if (!working) {
+                                        val activeState = manager.plugins.value[sourceId]?.takeIf { it.status == PluginManager.Status.Enabled } ?: return@PluginUiControl
+                                        working = true
+                                        message = null
+                                        val action = request().put("control", row.getString("id"))
+                                        if (value != null) action.put("value", value)
+                                        scope.launch {
+                                            try {
+                                                val result = manager.invokeUi(activeState, "uiAction", action)
+                                                message = result.optString("message").takeIf(String::isNotBlank)
+                                                if (result.optBoolean("refresh", true)) revision++
+                                            } catch (cancelled: CancellationException) { throw cancelled }
+                                            catch (failure: Exception) { message = PluginErrors.describe(failure) }
+                                            finally { working = false }
+                                        }
                                     }
                                 }
                             }

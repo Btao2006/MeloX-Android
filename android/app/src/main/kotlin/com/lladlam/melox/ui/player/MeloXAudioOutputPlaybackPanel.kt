@@ -94,11 +94,13 @@ internal fun MeloXAudioOutputPlaybackPanel(
     val nextPulse = rememberMeloXConveyorPulse()
     val fallbackBackdrop = rememberCanvasBackdrop(MaterialTheme.colorScheme.background)
     // Dialog 是独立窗口，采样前必须换算跨窗口坐标。
-    val backdrop = io.github.neoruaa.glasmio.glass.rememberCrossWindowBackdrop(
+    val crossWindow = io.github.neoruaa.glasmio.glass.rememberCrossWindowBackdrop(
         com.lladlam.melox.ui.glass.LocalPlayerGlasmioBackdrop.current ?: fallbackBackdrop,
     )
     val materialContext = rememberGlassMaterialContext(inheritLuminance = false)
     com.lladlam.melox.ui.glass.MeloXGlasmioCaptureWhile(true)
+    val backdrop = com.lladlam.melox.ui.glass.rememberPlayerSnapshotBackdrop() ?: crossWindow
+    if (!com.lladlam.melox.ui.glass.playerGlassReady(true)) return
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),

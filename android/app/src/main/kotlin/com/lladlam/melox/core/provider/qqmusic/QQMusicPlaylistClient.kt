@@ -1,13 +1,9 @@
 package com.lladlam.melox.core.provider.qqmusic
 
-import com.lladlam.melox.core.music.model.MusicAlbumRef
-import com.lladlam.melox.core.music.model.MusicArtistRef
 import com.lladlam.melox.core.music.model.MusicPlaylistDetail
 import com.lladlam.melox.core.music.model.MusicPlaylistSummary
 import com.lladlam.melox.core.music.model.MusicResourceId
 import com.lladlam.melox.core.music.model.MusicSource
-import com.lladlam.melox.core.music.model.MusicTrack
-import com.lladlam.melox.core.music.model.ProviderTrackMetadata
 import java.io.IOException
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -24,6 +20,7 @@ class QQMusicPlaylistClient(
         playlist: MusicPlaylistSummary,
         page: Int = 1,
         pageSize: Int = 100,
+        session: QQMusicSession = sessionProvider(),
     ): MusicPlaylistDetail {
         require(playlist.id.source == MusicSource.QQMusic)
         val playlistId = playlist.id.value.toLongOrNull()
@@ -33,95 +30,49 @@ class QQMusicPlaylistClient(
         val data = postMusicu(
             module = "music.srfDissInfo.DissInfo",
             method = "CgiGetDiss",
+            session = session,
             param = JSONObject()
                 .put("disstid", playlistId)
                 .put("dirid", 0)
                 .put("tag", true)
-                .put("song_begin", (safePage - 1) * safeSize)
+                .put("song_begin", (safePage - 1L) * safeSize)
                 .put("song_num", safeSize)
                 .put("userinfo", true)
                 .put("orderlist", true)
                 .put("onlysonglist", false),
         )
         val info = data.optJSONObject("dirinfo")
-        val summary = info?.let(::parseSummary) ?: playlist
+        val summary = (info?.let(::parseSummary) ?: playlist).also { require(it.id == playlist.id) { "QQ 音乐歌单已变化，请刷新" } }
         val songs = data.optJSONArray("songlist") ?: JSONArray()
         val tracks = buildList {
             for (index in 0 until songs.length()) {
-                songs.optJSONObject(index)?.let(::parseTrack)?.let(::add)
+                songs.optJSONObject(index)?.let(QQMusicPlaylistTracks::parse)?.let(::add)
             }
         }
-        return MusicPlaylistDetail(
-            summary = summary,
-            tracks = tracks,
-            total = data.optLong("total_song_num", tracks.size.toLong()),
-        )
+        val total = data.optLong("total_song_num", -1L).takeIf { it >= 0 }
+        return MusicPlaylistDetail(summary, tracks, total,
+            hasMore = total?.let { (safePage - 1L) * safeSize + songs.length() < it } ?: (songs.length() == safeSize),
+            preservesRepeatedTracks = true)
     }
 
     private fun parseSummary(item: JSONObject): MusicPlaylistSummary? {
-        val id = firstLong(item, "id", "tid", "dissid", "disstid").takeIf { it > 0 }?.toString()
-            ?: firstString(item, "id", "tid", "dissid", "disstid").takeIf(String::isNotBlank)
+        val id = qqPlaylistNumber(item, "id", "tid", "dissid", "disstid").takeIf { it > 0 }?.toString()
+            ?: qqPlaylistText(item, "id", "tid", "dissid", "disstid").takeIf(String::isNotBlank)
             ?: return null
         val creator = item.optJSONObject("creator")
         return MusicPlaylistSummary(
             id = MusicResourceId(MusicSource.QQMusic, id),
-            title = firstString(item, "title", "dissname", "name").ifBlank { "QQ音乐歌单" },
-            artworkUrl = firstString(item, "picurl", "picUrl", "logo", "cover").takeIf(String::isNotBlank)?.let(::secureUrl),
-            creatorName = creator?.let { firstString(it, "nick", "nickname", "name") }?.takeIf(String::isNotBlank),
-            description = firstString(item, "desc", "description").takeIf(String::isNotBlank),
-            trackCount = firstLong(item, "songnum", "songNum", "song_cnt").takeIf { it >= 0 }?.toInt(),
-            playCount = firstLong(item, "listennum", "playCnt", "play_cnt").takeIf { it >= 0 },
+            title = qqPlaylistText(item, "title", "dissname", "name").ifBlank { "QQ音乐歌单" },
+            artworkUrl = qqPlaylistText(item, "picurl", "picUrl", "logo", "cover").takeIf(String::isNotBlank)?.let(::secureUrl),
+            creatorName = creator?.let { qqPlaylistText(it, "nick", "nickname", "name") }?.takeIf(String::isNotBlank),
+            description = qqPlaylistText(item, "desc", "description").takeIf(String::isNotBlank),
+            trackCount = qqPlaylistNumber(item, "songnum", "songNum", "song_cnt").takeIf { it >= 0 }?.toInt(),
+            playCount = qqPlaylistNumber(item, "listennum", "playCnt", "play_cnt").takeIf { it >= 0 },
         )
     }
 
-    private fun parseTrack(item: JSONObject): MusicTrack? {
-        val songMid = item.optString("mid")
-            .ifBlank { item.optString("songmid") }
-            .ifBlank { item.optJSONObject("mid")?.optString("song").orEmpty() }
-        if (songMid.isBlank()) return null
-        val title = firstString(item, "name", "title", "songname").ifBlank { "未知歌曲" }
-        val singers = item.optJSONArray("singer") ?: item.optJSONArray("singers") ?: JSONArray()
-        val artists = buildList {
-            for (index in 0 until singers.length()) {
-                val singer = singers.optJSONObject(index) ?: continue
-                val name = firstString(singer, "name", "title")
-                if (name.isBlank()) continue
-                val mid = singer.optString("mid").takeIf(String::isNotBlank)
-                add(MusicArtistRef(id = mid?.let { MusicResourceId(MusicSource.QQMusic, it) }, name = name))
-            }
-        }.ifEmpty { listOf(MusicArtistRef(name = "未知歌手")) }
-        val album = item.optJSONObject("album")
-        val albumMid = album?.optString("mid").orEmpty().ifBlank { item.optString("albummid") }
-        val albumName = album?.let { firstString(it, "name", "title") }.orEmpty().ifBlank { item.optString("albumname") }
-        val artwork = albumMid.takeIf(String::isNotBlank)?.let {
-            "https://y.qq.com/music/photo_new/T002R300x300M000${it}.jpg?max_age=2592000"
-        }
-        val mediaMid = item.optJSONObject("file")?.optString("media_mid").orEmpty()
-            .ifBlank { item.optString("media_mid") }
-            .takeIf(String::isNotBlank)
-        return MusicTrack(
-            id = MusicResourceId(MusicSource.QQMusic, songMid),
-            title = title,
-            artists = artists,
-            album = albumName.takeIf(String::isNotBlank)?.let {
-                MusicAlbumRef(
-                    id = albumMid.takeIf(String::isNotBlank)?.let { value -> MusicResourceId(MusicSource.QQMusic, value) },
-                    name = it,
-                    artworkUrl = artwork,
-                )
-            },
-            artworkUrl = artwork,
-            durationMs = firstLong(item, "interval", "duration").takeIf { it > 0 }?.times(1_000L),
-            providerMetadata = ProviderTrackMetadata.QQMusic(
-                songMid = songMid,
-                mediaMid = mediaMid,
-                numericSongId = firstLong(item, "id", "songid").takeIf { it > 0 },
-            ),
-        )
-    }
-
-    private fun postMusicu(module: String, method: String, param: JSONObject): JSONObject {
-        val session = sessionProvider()
+    private fun postMusicu(module: String, method: String, param: JSONObject, session: QQMusicSession): JSONObject {
+        check(sessionProvider() == session) { "QQ 音乐账号已切换，请刷新" }
         val gtk = hash33(session.musicKey)
         val payload = JSONObject()
             .put(
@@ -161,21 +112,10 @@ class QQMusicPlaylistClient(
             val req = root.optJSONObject("req_0") ?: throw IOException("QQ音乐歌单响应缺少 req_0")
             val code = req.optInt("code", 0)
             if (code != 0) throw IOException(req.optString("message").ifBlank { "QQ音乐歌单错误码 $code" })
+            check(sessionProvider().let { it.uin == session.uin && it.isLoggedIn == session.isLoggedIn }) { "QQ 音乐账号已切换，请刷新" }
             return req.optJSONObject("data") ?: JSONObject()
         }
     }
-
-    private fun firstString(value: JSONObject, vararg keys: String): String =
-        keys.asSequence().map(value::optString).firstOrNull(String::isNotBlank).orEmpty()
-
-    private fun firstLong(value: JSONObject, vararg keys: String): Long =
-        keys.asSequence().mapNotNull { key ->
-            when (val raw = value.opt(key)) {
-                is Number -> raw.toLong()
-                is String -> raw.toLongOrNull()
-                else -> null
-            }
-        }.firstOrNull() ?: -1L
 
     private fun secureUrl(value: String): String =
         if (value.startsWith("http://", true)) "https://${value.substringAfter("://")}" else value

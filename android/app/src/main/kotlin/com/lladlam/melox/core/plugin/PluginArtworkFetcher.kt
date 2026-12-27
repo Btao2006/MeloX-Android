@@ -23,12 +23,10 @@ internal class PluginArtworkFetcher(private val context: Context, private val da
     override suspend fun fetch(): SourceFetchResult = slots.withPermit {
         runInterruptible(Dispatchers.IO) {
             val request = PluginArtwork.parse(data)
-            val registry = MeloXMusicProviders.create(context)
+            val registry = MeloXMusicProviders.pluginsOnly
             val generation = registry.generation
             val provider = registry[request.source] as? PluginMusicProvider ?: error("artwork source unavailable")
-            val bytes = if (provider.manifest.usesLan) {
-                provider.mediaBroker().use { it.imageBytes(request.url) }
-            } else PluginHttpBroker(provider.manifest, accountCurrent = {
+            val bytes = provider.mediaBroker(PluginBrokerUse.Artwork, stillCurrent = {
                 registry.generation == generation && registry[request.source] === provider
             }).use { it.imageBytes(request.url) }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -47,7 +45,7 @@ internal class PluginArtworkFetcher(private val context: Context, private val da
             val data = chain.request.data.toString()
             if (!data.startsWith("melox-plugin-image:")) return chain.proceed()
             val request = PluginArtwork.parse(data)
-            val registry = MeloXMusicProviders.create(context)
+            val registry = MeloXMusicProviders.pluginsOnly
             val provider = registry[request.source] ?: error("artwork source unavailable")
             val generation = registry.generation
             val result = chain.withRequest(chain.request.newBuilder()

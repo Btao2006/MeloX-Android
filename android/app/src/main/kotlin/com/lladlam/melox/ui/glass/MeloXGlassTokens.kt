@@ -6,6 +6,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -20,6 +22,24 @@ enum class MeloXGlassMaterial {
     Clear,
     Regular,
 }
+
+/**
+ * 「底栏 / 迷你栏」三档材质（[com.lladlam.melox.ui.settings.MeloXBottomBarMaterial]）里
+ * **原 MeloX 引擎**那一支的局部毛玻璃覆盖：
+ *   · Ios27 ⇒ 走 Glasmio 引擎，不涉及本 Local；
+ *   · Liquid ⇒ 原 MeloX 底栏引擎 + 强制 **liquid**（false）；
+ *   · Frosted ⇒ 原 MeloX 底栏引擎 + 强制 **frosted**（true）。
+ * null ⇒ 跟随全局 [MeloXSettingsRuntime.frostedGlassEnabled]（其它面板的既有行为不变）。
+ *
+ * ⚠ 只在原 MeloX 底栏（含其内联迷你栏）子树里 provide；⛔ 不要全局 provide，
+ *   否则会把「设置页等其它玻璃面板」的毛玻璃开关也一并劫持。
+ */
+val LocalMeloXChromeFrosted = staticCompositionLocalOf<Boolean?> { null }
+
+/** 玻璃函数统一的「是否毛玻璃」判定：有局部覆盖用覆盖，否则回落到全局开关。 */
+@Composable
+fun meloXChromeFrosted(): Boolean =
+    LocalMeloXChromeFrosted.current ?: MeloXSettingsRuntime.frostedGlassEnabled
 
 /** Semantic colors used by the iOS Native Components reference. */
 object MeloXSystemColors {

@@ -49,6 +49,7 @@ import com.lladlam.melox.core.provider.kugou.KugouQrLoginSession
 import com.lladlam.melox.core.provider.kugou.KugouQrLoginState
 import com.lladlam.melox.core.provider.kugou.KugouSessionStore
 import com.lladlam.melox.core.music.provider.PlaybackAccountSlot
+import com.lladlam.melox.ui.glass.MeloXLoginPageScaffold
 import com.lladlam.melox.ui.glass.meloXLiquidButton
 import com.lladlam.melox.ui.legal.MeloXLegalLinks
 import androidx.lifecycle.Lifecycle
@@ -89,28 +90,58 @@ fun KugouLoginScreen(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
+    // 🔴 2026-12-16（用户：「其他酷狗、汽水等平台登录有类似问题吗」）：和 QQ 同一个病。
+    //   切到酷狗 App 扫码 ⇒ 本页 PAUSED ⇒ 效果取消；回来时旧逻辑无条件 `createQrSession()`
+    //   换一张新码 ⇒ 刚扫的那张作废 ⇒ 必须挂小窗才能登录。
+    //   ⇒ 用 `${refreshToken}` 记住这张码是谁生成的：切后台回来沿用同一张码并立刻查一次；
+    //     只有点「刷新二维码」或码过期才换码。
+    var qrSessionKey by remember { mutableStateOf(-1) }
     LaunchedEffect(refreshToken, resumed) {
         if (!resumed) return@LaunchedEffect
         error = null
-        stateText = activityContext.getString(R.string.account_kugou_generating)
-        val created = runCatching { client.createQrSession() }
-            .onFailure { error = it.message ?: activityContext.getString(R.string.account_kugou_qr_failed) }
-            .getOrNull() ?: return@LaunchedEffect
-        qrSession = created
-        stateText = activityContext.getString(R.string.account_kugou_scan)
+        // 扫码确认的窗口很短：首次看到 Scanned 后 8 秒内把间隔从 1.5s 压到 700ms，
+        // 超时退回 1.5s（请求量与整张码生命期内原本的轮询同量级，不额外加风控风险）。
+        var fastPollUntil = 0L
+        sessionLoop@ while (true) {
+            val reusable = qrSession?.takeIf { qrSessionKey == refreshToken }
+            val created = if (reusable != null) {
+                reusable
+            } else {
+                stateText = activityContext.getString(R.string.account_kugou_generating)
+                val fresh = runCatching { client.createQrSession() }
+                    .onFailure { error = it.message ?: activityContext.getString(R.string.account_kugou_qr_failed) }
+                    .getOrNull() ?: return@LaunchedEffect
+                qrSession = fresh
+                qrSessionKey = refreshToken
+                fastPollUntil = 0L
+                stateText = activityContext.getString(R.string.account_kugou_scan)
+                fresh
+            }
 
-        while (true) {
-            delay(1_500)
-            val state = runCatching { client.checkQrSession(created.key) }
-                .onFailure { error = it.message ?: activityContext.getString(R.string.account_kugou_status_failed) }
-                .getOrNull() ?: continue
-            when (state) {
-                KugouQrLoginState.Waiting -> stateText = activityContext.getString(R.string.account_waiting_scan)
-                KugouQrLoginState.Scanned -> stateText = activityContext.getString(R.string.account_kugou_scanned)
-                KugouQrLoginState.Expired -> {
-                    stateText = activityContext.getString(R.string.account_qr_expired)
-                    return@LaunchedEffect
-                }
+            while (true) {
+                delay(
+                    if (fastPollUntil > 0L && android.os.SystemClock.uptimeMillis() < fastPollUntil) 700L
+                    else 1_500L
+                )
+                val state = runCatching { client.checkQrSession(created.key) }
+                    .onFailure { error = it.message ?: activityContext.getString(R.string.account_kugou_status_failed) }
+                    .getOrNull() ?: continue
+                when (state) {
+                    KugouQrLoginState.Waiting -> stateText = activityContext.getString(R.string.account_waiting_scan)
+                    KugouQrLoginState.Scanned -> {
+                        stateText = activityContext.getString(R.string.account_kugou_scanned)
+                        if (fastPollUntil == 0L) {
+                            fastPollUntil = android.os.SystemClock.uptimeMillis() + 8_000L
+                        }
+                    }
+                    KugouQrLoginState.Expired -> {
+                        // 码过期就自动换一张（与 QQ 同口径）；⛔ 不要 return，否则复用期间过期
+                        // 会把用户卡在「已过期」上，只能手动点刷新。
+                        qrSession = null
+                        stateText = activityContext.getString(R.string.account_qr_expired)
+                        delay(250)
+                        continue@sessionLoop
+                    }
                 is KugouQrLoginState.Authorized -> {
                     if (lite) {
                         KugouSessionStore.updateLiteLogin(
@@ -156,44 +187,15 @@ fun KugouLoginScreen(
                 }
                 is KugouQrLoginState.Unknown -> stateText = activityContext.getString(R.string.account_kugou_waiting_status, state.status)
             }
+            }
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding(),
+    // 🔴 2026-12-17：统一登录页外壳 —— 液态返回键 + 稳定状态栏 + 标题居中。
+    MeloXLoginPageScaffold(
+        title = stringResource(if (lite) R.string.account_login_kugou_lite else R.string.account_login_kugou),
+        onNavigateBack = onDismiss,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.action_cancel),
-                modifier = Modifier
-                    .meloXLiquidButton(
-                        shape = RoundedCornerShape(18.dp),
-                        tint = Color(0xFFFF3147),
-                        surfaceColor = Color(0xFFFF3147).copy(alpha = 0.08f),
-                        lensRadius = 7.dp,
-                        refractionHeight = 11.dp,
-                    )
-                    .clickable(onClick = onDismiss)
-                    .padding(8.dp),
-                color = Color(0xFFFF3147),
-                fontSize = 16.sp,
-            )
-            Text(
-                stringResource(if (lite) R.string.account_login_kugou_lite else R.string.account_login_kugou),
-                fontSize = 17.sp,
-            )
-            Text(stringResource(R.string.action_cancel), modifier = Modifier.padding(8.dp), color = Color.Transparent, fontSize = 16.sp)
-        }
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -217,6 +219,14 @@ fun KugouLoginScreen(
                             .clip(RoundedCornerShape(24.dp))
                             .background(Color.White)
                             .padding(12.dp),
+                    )
+                    Spacer(Modifier.size(14.dp))
+                    // 2026-12-17：扫码已支持切后台复用同码 ⇒ 补齐「保存到相册」（全站共用实现）。
+                    QrBitmapSaveButton(
+                        bitmapProvider = { currentQr?.qrContentUrl?.let { createQrBitmap(it, 720) } },
+                        fileNamePrefix = if (lite) "KugouLite" else "Kugou",
+                        tint = Color(0xFFFF3147),
+                        modifier = Modifier.fillMaxWidth(0.62f),
                     )
                 }
                 Spacer(Modifier.size(22.dp))

@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.lladlam.melox.core.network.thumbnailArtwork
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.core.network.MeloXWikiSection
@@ -125,7 +126,7 @@ internal fun MeloXSongWikiPage(intent: Intent, onBack: () -> Unit) {
 private fun MeloXSongWikiScreen(song: SearchSong, onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext
     val client = remember(app) {
-        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(app) })
+        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(app) }, context = app.applicationContext)
     }
     var sections by rememberRetainedPageState(song.id) { mutableStateOf<List<MeloXWikiSection>>(emptyList()) }
     var loading by remember(song.id) { mutableStateOf(true) }
@@ -152,7 +153,7 @@ private fun MeloXSongWikiScreen(song: SearchSong, onBack: () -> Unit) {
             MeloXGlassCard(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AsyncImage(
-                        model = song.artworkUrl,
+                        model = thumbnailArtwork(song.artworkUrl),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.size(82.dp).clip(RoundedCornerShape(16.dp)),

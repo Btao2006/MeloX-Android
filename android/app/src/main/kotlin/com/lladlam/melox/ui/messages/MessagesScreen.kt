@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import com.lladlam.melox.ui.glass.MeloXGlasmioComponents
 import io.github.neoruaa.glasmio.ui.GlasmioMessageBubble
 import coil3.compose.AsyncImage
+import com.lladlam.melox.core.network.thumbnailArtwork
 import com.kyant.shapes.Capsule
 import com.lladlam.melox.R
 import com.lladlam.melox.core.account.NeteaseSessionStore
@@ -83,6 +84,11 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.launch
+
+private fun android.content.Context.messageFailure(failure: Throwable, fallback: Int): String =
+    if (!NeteaseSessionStore.containsMusicU(NeteaseSessionStore.readCookie(this))) {
+        getString(R.string.home_login_required)
+    } else failure.message ?: getString(fallback)
 
 @Composable
 fun MessagesScreen(onBack: () -> Unit) {
@@ -124,7 +130,7 @@ private fun MessagesConversationList(
 ) {
     val context = LocalContext.current.applicationContext
     val ops = remember(context) {
-        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
+        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(context) }, context = context.applicationContext)
     }
     val account = remember(context) {
         NeteaseSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
@@ -144,7 +150,7 @@ private fun MessagesConversationList(
             contacts = recent
                 .filter { it.id != profile.userId }
                 .distinctBy(MeloXMessageContact::id)
-        }.onFailure { error = it.message ?: context.getString(R.string.message_dm_failed) }
+        }.onFailure { error = context.messageFailure(it, R.string.message_dm_failed) }
         loading = false
     }
 
@@ -278,7 +284,7 @@ private fun MessageContactsScreen(
 ) {
     val context = LocalContext.current.applicationContext
     val ops = remember(context) {
-        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
+        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(context) }, context = context.applicationContext)
     }
     val account = remember(context) {
         NeteaseSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
@@ -297,7 +303,7 @@ private fun MessageContactsScreen(
             contacts = ops.messageContacts(profile.userId, limit = 1_000)
                 .filter { it.id != profile.userId }
                 .distinctBy(MeloXMessageContact::id)
-        }.onFailure { error = it.message ?: context.getString(R.string.message_contacts_failed) }
+        }.onFailure { error = context.messageFailure(it, R.string.message_contacts_failed) }
         loading = false
     }
     val filtered = remember(query, contacts) {
@@ -440,7 +446,7 @@ private fun MessagesDetailScreen(
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val ops = remember(context) {
-        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
+        NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(context) }, context = context.applicationContext)
     }
     val account = remember(context) {
         NeteaseSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
@@ -468,8 +474,8 @@ private fun MessagesDetailScreen(
         runCatching {
             val profile = account.accountProfile()
             currentUserId = profile.userId
-            messages = ops.privateMessageHistory(contact.id)
-        }.onFailure { error = it.message ?: context.getString(R.string.message_dm_failed) }
+            messages = ops.privateMessageHistory(contact.id, expectedOwner = contact.accountOwnerId ?: currentUserId)
+        }.onFailure { error = context.messageFailure(it, R.string.message_dm_failed) }
         loading = false
     }
     LaunchedEffect(messages.size, messages.lastOrNull()?.id) {
@@ -487,9 +493,9 @@ private fun MessagesDetailScreen(
                 // coroutine, skipped `busy = false` and left the send button
                 // permanently disabled (or crashed the screen).
                 try {
-                    ops.sendPrivateText(text, contact.id)
+                    ops.sendPrivateText(text, contact.id, contact.accountOwnerId ?: currentUserId)
                     draft = ""
-                    messages = ops.privateMessageHistory(contact.id)
+                    messages = ops.privateMessageHistory(contact.id, expectedOwner = contact.accountOwnerId ?: currentUserId)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -751,7 +757,7 @@ private fun MessageBubble(
 private fun MessageResourceCard(resource: MeloXPrivateMessageResource, outgoing: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         AsyncImage(
-            model = resource.artworkUrl,
+            model = thumbnailArtwork(resource.artworkUrl),
             contentDescription = null,
             modifier = Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)),
         )

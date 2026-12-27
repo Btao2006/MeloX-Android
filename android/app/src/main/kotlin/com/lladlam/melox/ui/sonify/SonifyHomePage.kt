@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -69,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
@@ -78,6 +78,7 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -87,6 +88,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.lladlam.melox.core.network.thumbnailArtwork
 import coil3.imageLoader
 import coil3.request.ImageRequest
 import coil3.request.bitmapConfig
@@ -95,9 +97,19 @@ import coil3.toBitmap
 import com.lladlam.melox.R
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.core.music.model.MusicTrack
+import com.lladlam.melox.ui.animation.boundsInRootUnclipped
 import com.lladlam.melox.ui.discovery.rememberHomeGreeting
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSymbolIcon
+import com.lladlam.melox.ui.glass.MeloXGlassHeaderScrim
+import com.lladlam.melox.ui.glass.MeloXIosTopBar
+import com.lladlam.melox.ui.glass.meloXScrollEdgeContentFade
+import com.lladlam.melox.ui.glass.rememberMeloXHeaderCollapse
+import com.lladlam.melox.ui.glass.rememberMeloXHeaderScrollEdge
+import com.lladlam.melox.ui.layout.rememberMeloXStableStatusBarHeight
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop as rememberGlasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -120,30 +132,47 @@ internal fun SonifyHomePage(
     refreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
     accountContent: @Composable () -> Unit = {},
+    /**
+     * 2026-12-16：AM 外观接「点封面 → 详情页」的卡片展开（与弥乐外观首页同一套几何）。
+     * = 正在展开 / 收回的那张卡的 key；动画期间这张卡的封面不画（否则屏幕上
+     * 同时出现窗口里一份、原位一份两张同样的图）。null ⇒ 全部正常画。
+     */
+    sourceArtworkHiddenKey: String? = null,
+    // 2026-12-17：降级收回的源卡接回 —— 飞行源卡出现时，首页里这张卡**整张隐藏**
+    // （不只是封面；否则屏幕上同时出现首页原位一张 + 飞行一张两个源卡）。
+    sourceCardHiddenKey: String? = null,
+    sourceCardHidden: (() -> Boolean)? = null,
+    // 2026-12-17：降级收回飞行期间文字不画、落定后淡入的那张卡 + alpha 提供器。
+    cardTextAlphaKey: String? = null,
+    cardTextAlphaProvider: (() -> Float)? = null,
 ) {
     val listState = rememberLazyListState()
-    val content: @Composable () -> Unit = {
+    // 🔴 2026-11-18（Apple 外观接入 glasmio 渐进模糊）：与 MeloX 外观四页同构。
+    //   `statusBarsPadding()` 已移除 —— 状态栏避让改走 contentPadding，
+    //   滚动时内容才能穿入状态栏区域供录制层采样（官方 GlasmioPageBody 结构，
+    //   否则状态栏区域采样为空 = 不透明色块）。
+    val statusBarTop = rememberMeloXStableStatusBarHeight()
+    val headerCollapse = rememberMeloXHeaderCollapse(listState)
+    val headerEdge = rememberMeloXHeaderScrollEdge(listState)
+    val headerBackdrop = rememberGlasmioLayerBackdrop()
+    val listContent: @Composable () -> Unit = {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().statusBarsPadding(),
-            contentPadding = PaddingValues(bottom = 146.dp),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                // 横屏关分屏：大标题不画，内容上移到顶部 tab 胶囊栏下沿（竖屏 18dp 不变）。
+                top = com.lladlam.melox.ui.glass.meloXRootPageTopInset(statusBarTop),
+                bottom = 146.dp,
+            ),
         ) {
             item("HomeHeader") {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = rememberHomeGreeting(),
-                        fontSize = 40.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-1.2).sp,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    accountContent()
-                }
+                if (com.lladlam.melox.ui.glass.meloXLandscapeHidesRootTitle()) return@item
+                MeloXIosTopBar(
+                    title = rememberHomeGreeting(),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    actions = { accountContent() },
+                    collapseProgress = headerCollapse,
+                )
             }
             sections.forEach { section ->
                 when (section) {
@@ -179,7 +208,14 @@ internal fun SonifyHomePage(
 
                     is SonifyHomeSection.Collections -> item("Collections:${section.title}") {
                         SonifyHomeSectionHeader(section.title)
-                        SonifyCollectionRail(section.items)
+                        SonifyCollectionRail(
+                            section.items,
+                            sourceArtworkHiddenKey,
+                            sourceCardHiddenKey,
+                            sourceCardHidden,
+                            cardTextAlphaKey,
+                            cardTextAlphaProvider,
+                        )
                     }
 
                     is SonifyHomeSection.Podcasts -> item("Podcasts:${section.title}") {
@@ -190,14 +226,44 @@ internal fun SonifyHomePage(
             }
         }
     }
-    if (onRefresh != null) {
-        PullToRefreshBox(
-            isRefreshing = refreshing,
-            onRefresh = onRefresh,
-            modifier = Modifier.fillMaxSize(),
-        ) { content() }
-    } else {
-        content()
+    // 页面自建 glasmio 录制层（官方结构，防自反馈）：scrim 玻璃采样**页面自身**。
+    Box(Modifier.fillMaxSize()) {
+        // ── 录制层：链上只挂 layerBackdrop + track，fade 在内部子层（不成环）──
+        Box(
+            Modifier
+                .fillMaxSize()
+                .glasmioLayerBackdrop(headerBackdrop)
+                .glasmioTrackBackdropPosition(headerBackdrop),
+        ) {
+            // 录制层内不透明实底（官方 GlasmioPageBody 结构）——模糊采样有实底
+            // 才真糊，避免「白纱漏东西」。普通 background 不在录制链 ⇒ 不成环。
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+            // 前景内容渐隐（录制层**内部**子层，渐隐带 = 状态栏 + 62dp）。
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .meloXScrollEdgeContentFade(headerEdge, statusBarTop),
+            ) {
+                if (onRefresh != null) {
+                    PullToRefreshBox(
+                        isRefreshing = refreshing,
+                        onRefresh = onRefresh,
+                        modifier = Modifier.fillMaxSize(),
+                    ) { listContent() }
+                } else {
+                    listContent()
+                }
+            }
+        }
+        // 🔴 2026-11-18：悬浮顶栏（渐进模糊玻璃 + 折叠小标题 + 缩小版头像）。
+        MeloXGlassHeaderScrim(
+            title = "主页",
+            backdrop = headerBackdrop,
+            collapseProgress = headerCollapse,
+            blurProgress = headerEdge,
+            modifier = Modifier.align(Alignment.TopCenter),
+            actions = { accountContent() },
+        )
     }
 }
 
@@ -216,7 +282,14 @@ private fun SonifyHomeSectionHeader(title: String) {
 }
 
 @Composable
-private fun SonifyCollectionRail(items: List<SonifyHomeCollection>) {
+private fun SonifyCollectionRail(
+    items: List<SonifyHomeCollection>,
+    sourceArtworkHiddenKey: String? = null,
+    sourceCardHiddenKey: String? = null,
+    sourceCardHidden: (() -> Boolean)? = null,
+    cardTextAlphaKey: String? = null,
+    cardTextAlphaProvider: (() -> Float)? = null,
+) {
     if (items.isEmpty()) return
     val pagerState = rememberPagerState(pageCount = { items.size })
     HorizontalPager(
@@ -231,42 +304,123 @@ private fun SonifyCollectionRail(items: List<SonifyHomeCollection>) {
         key = { items[it].key },
         beyondViewportPageCount = 1,
     ) { page ->
-        SonifyCollectionCard(items[page])
+        val item = items[page]
+        SonifyCollectionCard(
+            item,
+            artworkHidden = sourceArtworkHiddenKey != null && item.key == sourceArtworkHiddenKey,
+            cardHiddenProvider = if (sourceCardHidden != null && item.key == sourceCardHiddenKey) {
+                sourceCardHidden
+            } else {
+                null
+            },
+            textAlphaProvider = if (
+                cardTextAlphaProvider != null && item.key == cardTextAlphaKey
+            ) {
+                cardTextAlphaProvider
+            } else {
+                null
+            },
+        )
     }
 }
 
 @Composable
-private fun SonifyCollectionCard(item: SonifyHomeCollection) {
+private fun SonifyCollectionCard(
+    item: SonifyHomeCollection,
+    artworkHidden: Boolean = false,
+    // 2026-12-17：降级收回飞行源卡期间整张卡隐藏（layer 阶段读，不重组）。
+    cardHiddenProvider: (() -> Boolean)? = null,
+    // 飞行途中文字不画、落定后淡入（layer 阶段读）。
+    textAlphaProvider: (() -> Float)? = null,
+) {
+    // 这张卡封面当前的屏幕矩形：`onGloballyPositioned` 每次布局后刷新，点击时直接取。
+    // 用途 = 详情页展开动画的起点（`cardExpandStartBounds`）。
+    var artworkBounds by remember(item.key) { mutableStateOf(Rect.Zero) }
+    // 2026-12-17：整卡容器矩形（root 坐标）—— 降级收回时飞行源卡归位的终点。
+    var cardBounds by remember(item.key) { mutableStateOf(Rect.Zero) }
     Column(
         Modifier
             .width(150.dp)
-            .clickable(onClick = item.onClick),
+            .graphicsLayer { alpha = if (cardHiddenProvider?.invoke() == true) 0f else 1f }
+            .onGloballyPositioned { cardBounds = it.boundsInRootUnclipped() }
+            .clickable { item.onClick(artworkBounds, cardBounds) },
     ) {
-        AsyncImage(
-            model = item.artworkUrl,
-            contentDescription = item.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
+        SonifyHomeCardContent(
+            title = item.title,
+            subtitle = item.subtitle,
+            artworkUrl = item.artworkUrl,
+            artworkHidden = artworkHidden,
+            textAlphaProvider = textAlphaProvider,
+            onArtworkBounds = { artworkBounds = it },
+        )
+    }
+}
+
+/**
+ * Sonify 歌单卡的**内容本身**（封面 150dp + 标题 + 副标题）。
+ *
+ * 2026-12-17：抽出来供「降级收回的飞行源卡」复用 —— 飞卡在覆盖层画的就是同一份
+ * 内容，落定帧与首页原位逐像素对齐；不要另写一套样式。
+ */
+@Composable
+internal fun SonifyHomeCardContent(
+    title: String,
+    subtitle: String,
+    artworkUrl: String?,
+    artworkHidden: Boolean = false,
+    // 2026-12-17：标题 / 副标题的不透明度提供器（飞行源卡传 { 0f }；首页真卡落定后淡入）。
+    textAlphaProvider: (() -> Float)? = null,
+    onArtworkBounds: ((Rect) -> Unit)? = null,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(7.dp)),
-        )
+                .then(
+                    if (onArtworkBounds != null) {
+                        Modifier.onGloballyPositioned { onArtworkBounds(it.boundsInRootUnclipped()) }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            // 🔴 封面**常驻组合**、只切 alpha（同弥乐首页卡片的教训 2026-11-09）：
+            //   展开结束时切回「新建 AsyncImage」等价于重新取图 + 重新上传纹理，
+            //   返回落定后会闪 2 帧空白。
+            AsyncImage(
+                model = thumbnailArtwork(artworkUrl),
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = if (artworkHidden) 0f else 1f
+                        shape = RoundedCornerShape(7.dp)
+                        clip = true
+                    },
+            )
+        }
         Spacer(Modifier.height(5.dp))
         Text(
-            text = item.title,
+            text = title,
             fontSize = 14.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.alpha(0.9f),
+            modifier = Modifier.graphicsLayer {
+                alpha = 0.9f * (textAlphaProvider?.invoke() ?: 1f)
+            },
         )
-        if (item.subtitle.isNotBlank()) {
+        if (subtitle.isNotBlank()) {
             Text(
-                text = item.subtitle,
+                text = subtitle,
                 fontSize = 13.sp,
                 lineHeight = 17.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.alpha(0.6f),
+                modifier = Modifier.graphicsLayer {
+                    alpha = 0.6f * (textAlphaProvider?.invoke() ?: 1f)
+                },
             )
         }
     }
@@ -286,7 +440,7 @@ private fun SonifyPodcastRail(items: List<SonifyHomePodcast>) {
                     .clickable(onClick = item.onClick),
             ) {
                 AsyncImage(
-                    model = item.artworkUrl,
+                    model = thumbnailArtwork(item.artworkUrl),
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -413,7 +567,7 @@ private fun SonifyRecommendCardItem(
             AsyncImage(
                 model = remember(music.artworkUrl) {
                     ImageRequest.Builder(imgContext)
-                        .data(music.artworkUrl)
+                         .data(thumbnailArtwork(music.artworkUrl))
                         .size(540)
                         .crossfade(true)
                         .build()

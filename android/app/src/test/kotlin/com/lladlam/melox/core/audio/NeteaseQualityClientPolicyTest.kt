@@ -1,6 +1,13 @@
 package com.lladlam.melox.core.audio
 
 import java.io.IOException
+import java.net.SocketTimeoutException
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -8,6 +15,16 @@ import org.junit.Test
 import org.json.JSONObject
 
 class NeteaseQualityClientPolicyTest {
+    @Test fun nativeDownloadRequiresTheExactUniqueSongAndSuccessfulRow() {
+        val intended = 9007199254740993L
+        val response = JSONObject("""{"data":[{"id":17,"code":200},{"id":"9007199254740993","code":200}]}""")
+        assertEquals(intended, NeteaseQualityClient.exactDownloadRow(response, intended)?.getLong("id"))
+        assertNull(NeteaseQualityClient.exactDownloadRow(response, 18))
+        assertNull(NeteaseQualityClient.exactDownloadRow(JSONObject("""{"data":{"id":"9007199254740993","code":403}}"""), intended))
+        response.getJSONArray("data").put(JSONObject().put("id", intended).put("code", 200))
+        assertNull(NeteaseQualityClient.exactDownloadRow(response, intended))
+    }
+
     @Test
     fun detailMatchesTopLevelPrivilegeBySongIdAndMergesFlags() {
         val availability = NeteaseQualityClient.parseAvailability(
@@ -47,6 +64,42 @@ class NeteaseQualityClientPolicyTest {
     fun reportsServerConfirmedDolbyOrItsExplicitFallback() {
         assertEquals(MusicQuality.Dolby, NeteaseQualityClient.resolvedQuality(JSONObject().put("level", "dolby"), MusicQuality.Dolby))
         assertEquals(MusicQuality.Lossless, NeteaseQualityClient.resolvedQuality(JSONObject().put("level", "lossless"), MusicQuality.Dolby))
+    }
+
+    @Test
+    fun missingServerLevelDoesNotPromoteLossyStreamToRequestedHiRes() {
+        val mp3 = JSONObject().put("type", "mp3").put("br", 128_000)
+        assertNull(NeteaseQualityClient.resolvedQuality(mp3, MusicQuality.HiResolution))
+        assertEquals(MusicQuality.Standard, NeteaseQualityClient.resolvedQuality(mp3.put("level", "standard"), MusicQuality.HiResolution))
+    }
+
+    @Test
+    fun mixedUnavailableAndTimeoutNeverBecomeTerminalNoSource() {
+        listOf(0, 2).forEach { timeoutCandidate ->
+            val error = runCatching { fixture(timeoutCandidate).playbackSourceBlocking(42, MusicQuality.Lossless) }.exceptionOrNull()
+            assertTrue(error is IOException)
+            assertTrue(error?.cause is SocketTimeoutException)
+            assertFalse(error is NeteasePlaybackUnavailableException)
+        }
+    }
+
+    @Test
+    fun confirmedUnavailableForAllCandidatesStillAllowsNoSourceFallback() {
+        val error = runCatching { fixture(null).playbackSourceBlocking(42, MusicQuality.Lossless) }.exceptionOrNull()
+        assertTrue(error is NeteasePlaybackUnavailableException)
+    }
+
+    private fun fixture(timeoutCandidate: Int?): NeteaseQualityClient {
+        var index = 0
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val detail = request.url.encodedPath.endsWith("/song/detail")
+            if (!detail && index++ == timeoutCandidate) throw SocketTimeoutException("fixture: delayed reply")
+            val json = if (detail) """{"code":200,"songs":[]}""" else """{"code":200,"data":[{"id":42,"url":null}]}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(json.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        return NeteaseQualityClient(httpClient = client)
     }
 
     @Test(expected = IOException::class)

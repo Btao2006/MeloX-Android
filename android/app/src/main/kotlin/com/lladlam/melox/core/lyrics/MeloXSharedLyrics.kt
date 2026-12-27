@@ -6,7 +6,6 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -49,6 +48,8 @@ object MeloXSharedLyrics {
         .readTimeout(5, TimeUnit.SECONDS)
         .callTimeout(8, TimeUnit.SECONDS)
         .build()
+
+    private val lookupClient = client.newBuilder().callTimeout(LookupTimeoutMs, TimeUnit.MILLISECONDS).build()
 
     /** 共享库返回的版本标识，举报时要带上。 */
     data class Ref(val key: String, val contentHash: String)
@@ -111,11 +112,9 @@ object MeloXSharedLyrics {
         }
         val body = withContext(Dispatchers.IO) {
             runCatching {
-                withTimeoutOrNull(LookupTimeoutMs) {
-                    val request = Request.Builder().url(url).header("Accept", "application/json").build()
-                    client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) null else response.body?.string()
-                    }
+                val request = Request.Builder().url(url).header("Accept", "application/json").build()
+                lookupClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) null else response.body?.string()
                 }
             }.getOrNull()
         } ?: return null
@@ -134,10 +133,12 @@ object MeloXSharedLyrics {
         return document
     }
 
-    /**
-     * 上传一份逐字歌词。返回是否被接受；失败静默（歌词是附带品，绝不能干扰播放）。
-     * 只有逐字/官方逐字才上传，行级歌词不上传。
-     */
+    enum class UploadResult {
+        Accepted, AlreadyShared, AlreadyUploaded, Ineligible, Offline, Unavailable,
+        DeviceLimit, RateLimited, InvalidTimeline, Removed, Failed,
+    }
+
+    /** Shared by manual and automatic contributions; the UI decides whether to display feedback. */
     suspend fun upload(
         context: Context,
         title: String,
@@ -148,17 +149,17 @@ object MeloXSharedLyrics {
         songId: String,
         document: LyricsDocument,
         language: String? = null,
-    ): Boolean {
-        if (document.source == LyricSource.Shared) return false
-        val shareable = document.isShareable()
-        if (!shareable) return false
+    ): UploadResult {
+        fun finish(result: UploadResult, http: Int? = null): UploadResult {
+            android.util.Log.i("MeloXSharedLyrics",
+                "upload $platform:$songId source=${document.source} quality=${document.quality} " +
+                    "lines=${document.lines.size} wordLines=${document.lines.count { it.contributionSyllables().isNotEmpty() }} " +
+                    "result=$result http=${http ?: "-"}")
+            return result
+        }
+        if (document.source == LyricSource.Shared) return finish(UploadResult.AlreadyShared)
+        if (!document.isShareable()) return finish(UploadResult.Ineligible)
         val lines = document.lines.filter { it.text.isNotBlank() }
-        if (!MeloXNetworkAvailability.isOnline(context)) return false
-        if (!uploadAllowed(context)) return false
-
-        val remember = rememberKey(platform, songId, durationMs, lines)
-        if (remembered(context).contains(remember)) return false
-
         val payload = runCatching {
             JSONObject()
                 .put("platform", platform)
@@ -178,9 +179,17 @@ object MeloXSharedLyrics {
                 )
                 .put("lines", encodeLines(lines, dropSyllables = document.quality == LyricQuality.LineSynchronized))
                 .toString()
-        }.getOrNull() ?: return false
+        }.getOrNull() ?: return finish(UploadResult.Failed)
 
-        val accepted = withContext(Dispatchers.IO) {
+        // Old keys did not identify the timeline: a previously posted LRC could block its YRC upgrade.
+        val remember = "v2:" + java.security.MessageDigest.getInstance("SHA-256")
+            .digest(payload.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
+        if (remembered(context).contains(remember)) return finish(UploadResult.AlreadyUploaded)
+        if (!MeloXNetworkAvailability.isOnline(context)) return finish(UploadResult.Offline)
+        if (!uploadAllowed(context)) return finish(UploadResult.Unavailable)
+
+        var httpCode: Int? = null
+        val result = withContext(Dispatchers.IO) {
             runCatching {
                 val request = Request.Builder()
                     .url("$BaseUrl/v1/lyrics")
@@ -188,19 +197,32 @@ object MeloXSharedLyrics {
                     .post(payload.toRequestBody(jsonMedia))
                     .build()
                 client.newCall(request).execute().use { response ->
-                    response.isSuccessful && runCatching {
-                        JSONObject(response.body?.string().orEmpty()).optBoolean("accepted", false)
-                    }.getOrDefault(false)
+                    httpCode = response.code
+                    val json = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+                    when {
+                        response.isSuccessful && json?.optBoolean("hidden") == true -> UploadResult.Removed
+                        response.isSuccessful && json?.optBoolean("accepted") == true -> UploadResult.Accepted
+                        else -> when (json?.optString("error")) {
+                            "device_limit" -> UploadResult.DeviceLimit
+                            "ip_limit", "rate_limited" -> UploadResult.RateLimited
+                            "upload_disabled" -> UploadResult.Unavailable
+                            "invalid_payload", "too_large" -> UploadResult.InvalidTimeline
+                            "blocked", "removed" -> UploadResult.Removed
+                            else -> UploadResult.Failed
+                        }
+                    }
                 }
-            }.getOrDefault(false)
+            }.getOrElse { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                UploadResult.Failed
+            }
         }
-        if (accepted) {
+        if (result == UploadResult.Accepted) {
             remember(context, remember)
             val preferences = preferences(context)
             preferences.edit().putInt(UploadCountKey, preferences.getInt(UploadCountKey, 0) + 1).apply()
         }
-        android.util.Log.i("MeloXSharedLyrics", if (accepted) "uploaded: $title / $artist" else "upload rejected: $title / $artist")
-        return accepted
+        return finish(result, httpCode)
     }
 
     /** 撤回本设备的全部投稿；返回撤回条数，失败返回 null。 */
@@ -281,19 +303,17 @@ object MeloXSharedLyrics {
 
     private suspend fun fetchHealth(context: Context): Health? = withContext(Dispatchers.IO) {
         runCatching {
-            withTimeoutOrNull(LookupTimeoutMs) {
-                val request = Request.Builder().url("$BaseUrl/v1/health").header("Accept", "application/json").build()
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use null
-                    val json = JSONObject(response.body?.string().orEmpty())
-                    val limits = json.optJSONObject("limits")
-                    Health(
-                        upload = json.optBoolean("upload", false),
-                        download = json.optBoolean("download", true),
-                        uploadPerDay = limits?.optInt("uploadPerDay", 20) ?: 20,
-                        reportPerDay = limits?.optInt("reportPerDay", 5) ?: 5,
-                    )
-                }
+            val request = Request.Builder().url("$BaseUrl/v1/health").header("Accept", "application/json").build()
+            lookupClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val json = JSONObject(response.body?.string().orEmpty())
+                val limits = json.optJSONObject("limits")
+                Health(
+                    upload = json.optBoolean("upload", false),
+                    download = json.optBoolean("download", true),
+                    uploadPerDay = limits?.optInt("uploadPerDay", 20) ?: 20,
+                    reportPerDay = limits?.optInt("reportPerDay", 5) ?: 5,
+                )
             }
         }.getOrNull()
     }
@@ -307,9 +327,10 @@ object MeloXSharedLyrics {
                 .put("t", line.timeMs)
                 .put("text", line.text)
             line.durationMs?.let { item.put("d", it) }
-            if (!dropSyllables && line.syllables.isNotEmpty()) {
+            val timed = if (dropSyllables) emptyList() else line.contributionSyllables()
+            if (timed.isNotEmpty()) {
                 val syllables = JSONArray()
-                for (syllable in line.syllables) {
+                for (syllable in timed) {
                     syllables.put(
                         JSONObject()
                             .put("x", syllable.text)
@@ -372,15 +393,6 @@ object MeloXSharedLyrics {
 
     /* ───────────────────────── 去重 & 杂项 ───────────────────────── */
 
-    private fun rememberKey(platform: String, songId: String, durationMs: Long, lines: List<LyricLine>): String {
-        val first = lines.firstOrNull()
-        return buildString {
-            append(platform).append(':').append(songId).append(':').append(durationMs)
-            append(':').append(lines.size).append(':').append(first?.timeMs ?: 0L)
-            append(':').append(first?.text?.hashCode() ?: 0)
-        }
-    }
-
     private fun remembered(context: Context): Set<String> =
         preferences(context).getStringSet(RememberedKey, emptySet()) ?: emptySet()
 
@@ -400,23 +412,4 @@ object MeloXSharedLyrics {
 
     private fun urlEncode(value: String): String =
         java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
-}
-
-/**
- * 这份文档能不能投稿？
- *
- * ⚠ 只认音源自带的逐字时间轴：日文/国语很多歌只有逐行 LRC，屏幕上的"逐字"是
- * 本地合成的伪时间，上传上来会污染共享库（别人拿到的时间轴是假的）。
- * `quality` 正是区分这一点的地方——合成不会把 LineSynchronized 升级成 WordSynchronized。
- */
-internal fun LyricsDocument.isShareable(): Boolean {
-    val voiced = lines.filter { it.text.isNotBlank() }
-    if (voiced.size < 4) return false
-    return when (quality) {
-        LyricQuality.Authored, LyricQuality.WordSynchronized ->
-            voiced.count { it.syllables.isNotEmpty() } * 2 >= voiced.size
-        // 逐行歌词（LRC）：没有音节，但对别人仍然有用，服务端会把它排在逐字版本之后。
-        LyricQuality.LineSynchronized -> voiced.count { it.syllables.isNotEmpty() } * 2 < voiced.size
-        else -> false
-    }
 }

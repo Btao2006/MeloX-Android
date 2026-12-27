@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.Log
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,16 +19,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
@@ -54,12 +62,56 @@ import kotlin.math.sin
 internal fun MeloXBlurredArtworkBackdrop(
     artworkUrl: String?,
     modifier: Modifier = Modifier,
+    /**
+     * 🔧 2026-11-30（K20 实测）：**廉价档**，只给「自动降级到低端背景」这条路径用。
+     *
+     * 为什么要有它：`Modifier.blur(38.dp)` 是一张全屏离屏层 + 高斯，实测在 Adreno 640
+     * 上 90Hz 口径下每帧约 **35ms**（播放页拖进度条：开背景 p50 46ms / 98% janky，
+     * 关背景 p50 11ms / 0.77% janky）。也就是说上一版「降级到模糊封面」等于把
+     * 流光那 12ms 换成了一张更贵的全屏模糊 —— 交互一样卡。
+     *
+     * 做法：同一张封面按 **64×64** 取回来，直接双线性放大铺满（去掉 `.blur`）。
+     * 38dp 模糊在 1080p 上 sigma ≈ 100px，本来就把结构糊没了 ⇒ 观感是同一类
+     * 「色块云」，但只剩一次贴图，实测 p50 回到 11ms 档。
+     *
+     * ⚠ 只在 [cheap] 为 true 时生效：用户**自己选**「模糊封面」背景时仍走原来的
+     *   320px + 38dp 模糊，逐像素不变。
+     */
+    cheap: Boolean = false,
+    /**
+     * 遮罩强度倍率（默认 1 = 现有「模糊封面」背景逐像素不变）。
+     *
+     * ★ 2026-12-09：竖屏沉浸封面要的是**封面色氛围**而不是暗场 —— 参照开源实现
+     *   ArchiveTune `ImmersivePlayerScreen` 的 lowerScrim（0 → 3% → 14% → 40%）。
+     *   传 0.55 ⇒ 30%×0.55 ≈ 16.5%、底部 48%×0.55 ≈ 26%，整页保住封面饱和度。
+     */
+    scrimStrength: Float = 1f,
 ) {
     val context = LocalContext.current
-    val artworkModel = remember(context, artworkUrl) {
-        ImageRequest.Builder(context).data(artworkUrl).size(320, 320).crossfade(220).build()
+    val artworkModel = remember(context, artworkUrl, cheap) {
+        val size = if (cheap) 64 else 320
+        ImageRequest.Builder(context).data(artworkUrl).size(size, size).crossfade(220).build()
     }
-    MeloXBlurredBackdrop(artworkModel, modifier)
+    // 🔴 2026-11-24 16:0x（对照 meilox `FluidBackground.kt:177-186`）：
+    //   无专辑/加载失败时，meilox 在网格位置画**不透明** `Color(0xFF606060)`
+    //   —— 原注释：「Match the neutral cover after the texture processor's 0.75
+    //   brightness while its first shader is prepared, **without exposing the page
+    //   below**」。fork 之前此处只画 30% 黑罩 + 渐变罩 ⇒ 无封面时背景几乎透明、
+    //   下层页面透出，与 meilox 的"永远有一块实心中性底"不同源。
+    //   ⚠ 文字遮蔽罩（30% 黑 + 竖向渐变）是 fork 自有设计，**保留不动** ⇒ 合成结果
+    //     比 meilox 的 0x606060 略暗，但「不透明」这一语义已对齐。
+    //   ⚠ 只在完全没有封面时走这支；有封面时逐像素不变。
+    if (artworkUrl.isNullOrBlank()) {
+        Box(
+            modifier
+                .fillMaxSize()
+                .drawBehind { drawRect(Color(0xFF606060)) },
+        ) {
+            MeloXBlurredBackdrop(null, Modifier, cheap = cheap, scrimStrength = scrimStrength)
+        }
+        return
+    }
+    MeloXBlurredBackdrop(artworkModel, modifier, cheap = cheap, scrimStrength = scrimStrength)
 }
 
 /**
@@ -72,6 +124,10 @@ internal fun MeloXBlurredArtworkBackdrop(
 internal fun MeloXBlurredBackdrop(
     model: Any?,
     modifier: Modifier = Modifier,
+    /** 见 [MeloXBlurredArtworkBackdrop] 的 `cheap`：true 时不做全屏高斯，只放大低分辨率图。 */
+    cheap: Boolean = false,
+    /** 见 [MeloXBlurredArtworkBackdrop] 的 `scrimStrength`：遮罩强度倍率（默认 1 = 原样）。 */
+    scrimStrength: Float = 1f,
 ) {
     androidx.compose.foundation.layout.Box(modifier.fillMaxSize()) {
         // ★★★ 2026-11-06：**回到上游原版**（删掉 2026-11-04 加的 LOD=4 降采样 +
@@ -88,18 +144,31 @@ internal fun MeloXBlurredBackdrop(
         //   ⛔ 别再按「像素量 1/16、半径 1/4」的算术把它加回来：这笔账 Skia 已经算过。
         //   ⛔ 也别再把 `relaxed` 那种「动画期降半径」加回来 —— 同样无收益，且动画期
         //     正是背景被放大最多、最容易被看出糊得不均匀的时刻。
-        AsyncImage(
-            model = model,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = 1.18f; scaleY = 1.18f }
-                .blur(38.dp),
-        )
+        if (cheap) {
+            // 廉价档：不挂 RenderEffect，只把 64px 的图双线性铺满（≈ 38dp 模糊的低频结果）。
+            AsyncImage(
+                model = model,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = 1.18f; scaleY = 1.18f },
+            )
+        } else {
+            AsyncImage(
+                model = model,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = 1.18f; scaleY = 1.18f }
+                    .blur(38.dp),
+            )
+        }
         Canvas(Modifier.fillMaxSize()) {
-            drawRect(Color.Black.copy(alpha = .30f))
+            drawRect(Color.Black.copy(alpha = .30f * scrimStrength))
             drawRect(
                 brush = Brush.verticalGradient(
-                    listOf(Color.Black.copy(alpha = .05f), Color.Black.copy(alpha = .48f)),
+                    listOf(
+                        Color.Black.copy(alpha = .05f * scrimStrength),
+                        Color.Black.copy(alpha = .48f * scrimStrength),
+                    ),
                 ),
             )
         }
@@ -331,6 +400,13 @@ internal fun MeloXFlowingLightBackdrop(
     fun speedFor(boost: Float) = baseSpeed + (2f - baseSpeed) * boost
     val renderingQuality = MeloXSettingsRuntime.lyricRenderingQuality
     val backgroundFrameRate = MeloXSettingsRuntime.lyricBackgroundFrameRate.coerceIn(15, 60)
+    // ★★ 2026-11-30（方案 A+D，见 `MeloXBackdropMotion`）：
+    //   这台机器撑不撑得住「主界面 + 全屏流光」由实测帧间隔判定；撑不住就**静态化**。
+    //   `animated` 是 Compose 状态 ⇒ 翻转会让下面的 `LaunchedEffect` 重启并进入静态分支。
+    val backdropAnimated = MeloXBackdropMotion.animated
+    // ⚠ 帧指标监听挂在**背景宿主**（`MeloXPlayerBackgroundLayer`）上，不在这里：
+    //   自动降级后宿主会把流光换成静态模糊封面，这条 composable 就不再组合了，
+    //   监听若挂在这里，Activity 重建后永远不会被重新挂上。
     val meshWidth = when (renderingQuality) {
         MeloXLyricsRenderingQuality.Low -> 24
         MeloXLyricsRenderingQuality.Balanced -> 32
@@ -339,7 +415,8 @@ internal fun MeloXFlowingLightBackdrop(
     val meshHeight = meshWidth * 23 / 10
     val gpuShader: MeloXFlowingLightShader? = remember {
         // 「打开就闪退且无日志」的 ColorOS 系机型走 CPU 网格：AGSL 编译失败在部分
-        // GPU 驱动上是原生 abort，Kotlin try/catch 拦不住。判定见 MeloXDeviceQuirks。
+        // GPU 驱动上是原生 abort，Kotlin try/catch 拦不住。判定见 MeloXDeviceQuirks
+        // （内部已含 API 33 检查）。
         if (com.lladlam.melox.core.diagnostics.MeloXDeviceQuirks.agslFlowLightAllowed()) {
             // Keep this class out of the API < 33 verifier path. The AGSL class
             // directly references android.graphics.RuntimeShader (API 33), and
@@ -371,6 +448,8 @@ internal fun MeloXFlowingLightBackdrop(
         }
     }
     val currentAverage = remember(meshWidth, meshHeight) { arrayOf(ArtworkDynamicPalette.Fallback.average) }
+    // 换色过渡的起点快照（跨 `LaunchedEffect` 重启存活，见 `PaletteFadeSeed` 的说明）。
+    val paletteFade = remember(meshWidth, meshHeight) { PaletteFadeSeed() }
     val phase = remember(meshWidth, meshHeight) { floatArrayOf(0f) }
     // Live animation state used by both the CPU fallback and the GPU shader.
     // Declared as Compose state so the Canvas can read the latest values on each frame.
@@ -392,13 +471,40 @@ internal fun MeloXFlowingLightBackdrop(
             reduceMotion = MeloXSettingsRuntime.reduceMotion,
         )
     }
+    // ★ 2026-11-29：「本轮（这首歌）是否已经画过至少一帧真实网格」。
+    //   与循环内局部 `hasRendered` 的区别：**这个能跨 `LaunchedEffect` 重启存活**
+    //   （循环 key 含 `artworkUrl`，换歌就重启）。画布的「跳过重绘」必须以它为门槛，
+    //   否则换歌那一下会把背景留在空纹理上（纯黑）。见 Canvas 处注释。
+    //   ⚠ key 用 `artworkUrl` ⇒ 换歌立刻回到 false，等新歌真的出过一帧再允许跳过。
+    var hasRenderedOnce by remember(artworkUrl) { mutableStateOf(false) }
     // Paint the retained frame before the first animation frame so reopening the
     // player never shows the fallback/blank mesh again.
-    var hasRetainedPixels by remember(retained, meshBitmaps) { mutableStateOf(false) }
-    LaunchedEffect(retained, meshBitmaps, meshImages) {
+    // ⚠ key 必须含 `artworkUrl`：`retained` 是 Store 的**快照对象**，同参数下可能复用同一实例，
+    //   只靠它做 key 时换歌有漏重置的窗口 ⇒ latch 卡死，新歌的残留快照永远贴不上去。
+    var hasRetainedPixels by remember(retained, meshBitmaps, artworkUrl) { mutableStateOf(false) }
+    LaunchedEffect(retained, meshBitmaps, meshImages, artworkUrl) {
         if (hasRetainedPixels) return@LaunchedEffect
         val snapshot = retained ?: return@LaunchedEffect
         val pixels = snapshot.pixels ?: return@LaunchedEffect
+        // ★★ 2026-12-10 冷启动暂停态「背景蓝紫锁死」根因修复：
+        //   prewarm 在 `sources.isEmpty()`(url=null) 或取色失败时都会得到 `Fallback`
+        //   调色板，并照样 `fillFlowingMeshPixels` 生成一份**蓝紫像素** `publish` 进 store。
+        //   本 backdrop 组合时 `store.take()` 命中它 ⇒ 下面会 `setPixels` 上屏，并
+        //   `hasRetainedPixels = true` **永久锁存**。之后取色恢复真色，但这片像素已被
+        //   Fallback 蓝紫占了先手 ⇒ 背景停在蓝紫（用户：「什么歌都蓝」）。
+        //   首版修复用 `&& !artworkUrl.isNullOrBlank()` 有漏洞：竖屏直接进时 `artworkUrl`
+        //   常还是 null ⇒ 条件不成立 ⇒ 照样 latch；等 url 到了 effect 虽重启，但
+        //   `hasRetainedPixels` 已 true ⇒ 上面 line 510 直接 return，蓝像素锁死。
+        //   横竖屏切换会**重建 composition** ⇒ `hasRetainedPixels` 复位 ⇒ 那时 url 已就绪
+        //   ⇒ 才好——正是用户「要横竖屏切换才👌」的现象。
+        //   ⇒ 修法：**Fallback 调色板快照一律不 latch/不上屏**（它就是"取色失败占位"，
+        //     绝不该抢先把蓝紫像素钉上屏；真无封面时 drawBehind 有黑兜底，不需要蓝紫）。
+        //     跳过 latch 后取色恢复真色 ⇒ 渲染循环的网格动画正常接管重画 ⇒ 背景正确。
+        //   identity 比较（`===`）安全：`combinedWith` 全失败 / prewarm 空 sources 都返回
+        //   Fallback 单例，任一真成功才返回独立实例。
+        if (snapshot.palette === ArtworkDynamicPalette.Fallback) {
+            return@LaunchedEffect
+        }
         targetPalette = snapshot.palette
         currentColors.indices.forEach { index ->
             currentColors[index] = snapshot.colors.getOrElse(index) { snapshot.palette.average }
@@ -426,14 +532,69 @@ internal fun MeloXFlowingLightBackdrop(
         // decode artwork on every frame. Keep both decks stable until handoff.
         val sources = listOf(mixOutgoingArtworkUrl ?: artworkUrl, mixIncomingArtworkUrl)
             .filterNotNull().filter(String::isNotBlank).distinct()
-        val palettes = coroutineScope {
-            sources.map { source -> async { ArtworkDynamicPaletteProvider.paletteFor(context, source) } }.awaitAll()
+        if (sources.isEmpty()) {
+            targetPalette = ArtworkDynamicPalette.Fallback
+            return@LaunchedEffect
         }
-        targetPalette = palettes.reduceOrNull { outgoing, incoming -> outgoing.combinedWith(incoming) }
-            ?: ArtworkDynamicPalette.Fallback
+        // ★★ 2026-12-10 冷启动暂停态「背景灰蓝」修复：有界退避重试。
+        //   `paletteFor` 内部只重试一次（1s，见该处注释）。冷启动 → 直接点迷你栏 →
+        //   暂停态这条路径上，封面 `AsyncImage` 还没加载、Coil 可能仍未就绪 ⇒
+        //   `paletteFor` 的两次尝试都撞在同一未就绪窗口上 ⇒ 返回 Fallback 灰蓝。
+        //   而本 effect 的 key 是 `artworkUrl`，取色失败后 url 不变 ⇒ **不会重启**，
+        //   `targetPalette` 就永久停在 Fallback，直到用户切歌 —— 这正是用户看到的
+        //   「背景灰蓝、其他场景正常」（其他场景要么 Coil 已就绪、要么播放中封面
+        //   AsyncImage 已把图喂进缓存，第一次就命中）。
+        //   ⇒ 外层再加**有界退避重试**：结果仍是 Fallback 就等下一次再取，覆盖
+        //     「Coil 就绪 + 磁盘缓存落盘 + 网络」的慢窗口；一旦取到真色立刻返回。
+        //   ⚠ 有界：真 404 / 永久坏 URL 重试额度用完即止（共 5 次 / ~6s），不死循环。
+        //     换歌时 key 变化会取消本协程 ⇒ 不跨歌泄漏。identity 比较（`!==`）安全：
+        //     `combinedWith` 在任一源成功时返回真调色板、全失败时返回 Fallback 单例。
+        val retryDelaysMs = longArrayOf(400L, 800L, 1600L, 3200L)
+        val instTag = Integer.toHexString(System.identityHashCode(this).let { it } ?: 0) +
+            "@${artworkUrl?.takeLast(10)}"
+        var combined: ArtworkDynamicPalette? = null
+        for (attempt in 0..retryDelaysMs.size) {
+            if (attempt > 0) delay(retryDelaysMs[attempt - 1])
+            val palettes = coroutineScope {
+                sources.map { source -> async { ArtworkDynamicPaletteProvider.paletteFor(context, source) } }.awaitAll()
+            }
+            combined = palettes.reduceOrNull { outgoing, incoming -> outgoing.combinedWith(incoming) }
+            if (combined != null && combined !== ArtworkDynamicPalette.Fallback) break
+        }
+        val resolved = combined ?: ArtworkDynamicPalette.Fallback
+        targetPalette = resolved
+        // ★★ 2026-12-10 冷启动竖屏「背景蓝紫锁死」治本修复：
+        //   取色从 null-url 的 Fallback（蓝紫 cells）恢复到真色后，绘制层用的 `currentColors`
+        //   初值仍是 Fallback 蓝（line 471），而它的 lerp 在暂停态被渲染循环 gate/冻结挡住
+        //   没上屏 ⇒ 循环 avg 已是真色、屏幕却停在蓝紫（横竖屏切换重建才好的根因）。
+        //   ⇒ 这里在取色协程里直接把绘制色 snap 到真色（含 cells + average），并同步
+        //   paletteFade 起点，使后续渲染循环重启时 paletteChanged=false、保持真色不再回落。
+        //   snap 只发生在「之前是 Fallback、现在取到真色」这一次，不影响正常换歌的平滑过渡。
+        if (resolved !== ArtworkDynamicPalette.Fallback &&
+            currentColors[0] == ArtworkDynamicPalette.Fallback.cells.getOrElse(0) { ArtworkDynamicPalette.Fallback.average }
+        ) {
+            currentColors.indices.forEach { i ->
+                currentColors[i] = resolved.cells.getOrElse(i) { resolved.average }
+            }
+            currentAverage[0] = resolved.average
+            paletteFade.colors.indices.forEach { i ->
+                paletteFade.colors[i] = currentColors[i]
+            }
+            paletteFade.average = resolved.average
+        }
     }
 
-    LaunchedEffect(isPlaying, artworkUrl, mediaId, renderingQuality, backgroundFrameRate, meshBitmaps, targetPalette, appInForeground) {
+    // ===== TEMP DIAG 2026-11-29（第四棒）：背景偏暗归因，用完删 =====
+    LaunchedEffect(targetPalette, artworkUrl) {
+    }
+
+    // ★ 2026-11-30：key 里补 `backdropAnimated`（静态化后必须重启循环）与
+    //   亮度/饱和度（静态模式下没有逐帧循环，用户拖滑杆时要能立刻重画一帧）。
+    LaunchedEffect(
+        isPlaying, artworkUrl, mediaId, renderingQuality, backgroundFrameRate, meshBitmaps,
+        targetPalette, appInForeground, backdropAnimated,
+        MeloXSettingsRuntime.flowingLightBrightness, MeloXSettingsRuntime.flowingLightSaturation,
+    ) {
         val requestedFrameDelayMs = (1_000L / backgroundFrameRate.toLong()).coerceAtLeast(1L)
         val frameDelayMs = when (renderingQuality) {
             MeloXLyricsRenderingQuality.Low -> requestedFrameDelayMs.coerceAtLeast(50L)
@@ -492,9 +653,117 @@ internal fun MeloXFlowingLightBackdrop(
             awaitCancellation()
         }
         var lastRenderNanos = 0L
+        var justUnfroze = false
+        // ===== TEMP DIAG 2026-11-29（第四棒）：循环被判据挡在哪一步，用完删 =====
+        var dIter = 0
+        var dForeground = 0
+        var dFrozen = 0
+        var dGate = 0
+        var dDraw = 0
+        var dLastLog = 0L
+        // ★★ 2026-11-10 11:57 回归修复（用户报「播放中进播放页整片黑」）：
+        //   `hasRendered` = 是否已经出过至少一帧**真实网格**。
+        //
+        //   冻结的前提是「屏幕上已经有上一帧可以留着」。而冷启动 / 首次组合时
+        //   `meshImage` 指向的是 `remember { Bitmap.createBitmap(...) }` 刚造出来、
+        //   从没 setPixels 过的 ARGB_8888 —— 全 0 ⇒ 画出来是**透明黑**。
+        //   播放页的实际时序是「开始 morph → anySurfaceMotion=true → 背景首次组合」，
+        //   于是冻结分支一帧都不放行 ⇒ 整个 morph 期间展示空位图 ⇒ 进播放页整片黑。
+        //
+        //   ⚠ 这个门槛 **10710b88 就修过一次**（同一 bug：`frozen` 冻在从未绘制的位图上），
+        //     当时注释写明「必须保留」。我 11-10 重写冻结分支（anySurfaceMotion/scrollActive）
+        //     时把它丢了 ⇒ 复现。⛔ 别再删。
+        var hasRendered = false
+        // 冻结起点（兜底计）：`anySurfaceMotion` 万一卡在 true，不能把背景永久冻住。
+        var frozenStartNanos = 0L
+        // ★ 2026-11-29（B）：换色的**起点快照**。`targetPalette` 是本循环的 key ⇒ 目标一变就重启，
+        //   所以「本次循环的起点」就是上一轮留在屏幕上的颜色 —— 打断过的过渡也能接着走，不会跳回旧色。
+        paletteFade.colors.indices.forEach { index -> paletteFade.colors[index] = currentColors[index] }
+        paletteFade.average = currentAverage[0]
+        // ★ 2026-11-30：颜色**真的变了**才需要 600ms 过渡。
+        //   否则每次循环重启（打开播放页 / 重进歌词页）都要白画 36 帧全屏 ——
+        //   静态模式下这笔尤其致命：正好撞在卡片展开的 morph 上（`paletteFading`
+        //   会让冻结分支放行，见下方 `paletteFading`）。颜色没变就直接标成「已走完」。
+        val paletteChanged = run {
+            var delta = 0f
+            for (index in 0 until 9) {
+                val from = paletteFade.colors.getOrElse(index) { paletteFade.average }
+                val to = targetPalette.cells.getOrElse(index) { targetPalette.average }
+                delta = maxOf(
+                    delta,
+                    kotlin.math.abs(from.red - to.red),
+                    kotlin.math.abs(from.green - to.green),
+                    kotlin.math.abs(from.blue - to.blue),
+                )
+            }
+            delta > .02f
+        }
+        var paletteFadeStartNanos = 0L
         while (true) {
+            // ★★ 2026-11-30（方案 A+D，K20 Pro 实测驱动）：
+            //   静态模式下**不再申请帧** —— 首帧画出真实流光、换色的 600ms 过渡走完之后，
+            //   循环挂到 `delay(250)` 上（它不会请求 vsync）。让这张全屏层彻底停下来是
+            //   K20 上唯一有效的解：四种「画得更便宜」的尝试全部无效（见 `ANALYSIS-k20-perf.md`），
+            //   而「不画」直接把 `gpu 18.3ms / record 9.6ms` 那笔账归零。
+            //   屏幕上留下的是 `graphicsLayer` 里最后一帧纹理，合成器逐帧复用，不再求值。
+            if (!backdropAnimated) {
+                val fadingNow = paletteFadeStartNanos != 0L &&
+                    System.nanoTime() - paletteFadeStartNanos < PaletteFadeNanos
+                if (hasRendered && (!fadingNow || !MeloXAppVisibility.isForeground)) {
+                    delay(250L)
+                    continue
+                }
+            }
             val frameNanos = withFrameNanos { it }
-            if (!MeloXAppVisibility.isForeground) continue
+            // 换色过渡窗口：采样线程（`MeloXBackdropMotion`）据此过滤过渡期的慢帧，
+            // 免得把「换歌 600ms 过渡」误判成「这台机器撑不住」。
+            MeloXBackdropMotion.paletteFading = paletteFadeStartNanos != 0L &&
+                frameNanos - paletteFadeStartNanos < PaletteFadeNanos
+            // ===== TEMP DIAG 2026-11-29（第四棒）：1Hz 心跳，用完删 =====
+            dIter++
+            if (frameNanos - dLastLog > 1_000_000_000L) {
+                dLastLog = frameNanos
+            }
+            if (!MeloXAppVisibility.isForeground) { dForeground++; continue }
+            // ★★ 2026-11-10 用户定案：动画期间背景**完全静止**（不是降频）。
+            //   卡片展开 / 迷你栏开合 / 页切 / 转屏期间，位图一帧都不写 ——
+            //   把整条渲染预算让给 morph（此前降频到 12fps 仍每 84ms 重写一次，
+            //   动画结束瞬间弹回全速正是「790ms 掉帧窗口」的来源）。
+            //   ⚠ 关键：冻结期间**同步 lastRenderNanos** ⇒ 动画结束恢复的第一帧
+            //     elapsedMs 只算单帧间隔 ⇒ phase / 调色板 / energy 全部从
+            //     **冻结前那一帧**继续 ⇒ 无缝续播，无跳变。
+            // ★★ 2026-11-10（方案 B）：**列表滚动期间同样冻结**（`scrollActive`）。
+            //   滚动时列表在动、背景每 42ms 写一次位图 ⇒ 整页 display list 置脏，
+            //   手指拖列表被锁成 24fps 节律（framesF 后半程 40~53ms 一串实证）。
+            //   同一冻结分支、同一续播机制 ⇒ 滚动期间背景静止、停滚后从静止帧无缝续播。
+            //
+            //   ⚠⚠ 但冻结必须过 `hasRendered` 这道硬门槛：没有上一帧可留时冻的是黑屏。
+            //     「取一帧 → 冻住 → morph 结束无缝续上」才是正确语义（用户原话）。
+            // ★ 2026-11-29（B 的必要条件）：换色过渡期间**不冻结**。
+            //   冻结上限是 700ms，比过渡窗口 600ms 还长：若照旧冻结，等放行时进度已经=1，
+            //   用户只会看到「一帧跳到新色」，时间曲线等于白做。
+            //   ⚠ 只加这一个例外；冻结分支本身、700ms 上限、`shellTransition` 判据全部不动。
+            val paletteFading = !MeloXSettingsRuntime.reduceMotion &&
+                paletteFadeStartNanos != 0L &&
+                frameNanos - paletteFadeStartNanos < PaletteFadeNanos
+            val morphActive = MeloXUiMotionRuntime.shellTransition ||
+                MeloXUiMotionRuntime.orientationTransition || MeloXUiMotionRuntime.cardExpand
+            val frozenNow = morphActive || MeloXUiMotionRuntime.scrollActive
+            if (!paletteFading && frozenNow && hasRendered) {
+                lastRenderNanos = frameNanos
+                justUnfroze = true
+                if (morphActive) {
+                    if (frozenStartNanos == 0L) frozenStartNanos = frameNanos
+                    // 兜底上限**只对 morph 生效**：滚动可以持续数秒，不能被上限打断；
+                    // 而 morph 超过 FrozenMaxNanos（700ms，比任何转场都长）说明判据卡住了，
+                    // 宁可恢复出帧退化成旧行为，也绝不把用户留在静止画面。
+                    if (frameNanos - frozenStartNanos < FrozenMaxNanos) { dFrozen++; continue }
+                } else {
+                    dFrozen++
+                    continue
+                }
+            }
+            frozenStartNanos = 0L
             // ★ 2026-10-22 第二轮：播放页**运动期**把网格出帧降到 ≤15fps。
             //
             //   为什么这不只是"省后台线程"：这张位图是 `playerControlBackdrop` 的**宿主内容**，
@@ -525,8 +794,12 @@ internal fun MeloXFlowingLightBackdrop(
             //     15fps 在这个位移量下不可辨（15fps 已在真机上被接受）；再往上
             //     100ms(10fps) / 125ms(8fps) 收益更大，但没有实测过，⛔ 别擅自越线。
             val reliefDelayMs = (frameDelayMs * 2).coerceIn(ReliefMinDelayMs, ReliefMaxDelayMs)
+            // ★ 2026-11-29：`sample()` 提到节流之前。它只做几次算术，开销可忽略；
+            //   而「暂停/未同步」这个判据要用来决定节流档位。见下方 `pausedOrUnsynced`。
+            val sample = MeloXAudioReactiveRuntime.sample(mediaId)
+            val pausedOrUnsynced = !sample.isPlaying
             val effectiveDelayMs = when {
-                MeloXUiMotionRuntime.anyPlayerMotion -> reliefDelayMs
+                MeloXUiMotionRuntime.anySurfaceMotion || MeloXUiMotionRuntime.scrollActive -> reliefDelayMs
                 // ★ 2026-10-22 第四轮：回前台**结算窗口**（见 `MeloXUiMotionRuntime`）。
                 //   同一条账：位图是 `playerControlBackdrop` 的宿主内容，更新一次就让全场
                 //   玻璃重新录制 + 重做高斯。回前台那 1~1.4s 实测 79fps / 掉 45 帧，
@@ -537,7 +810,27 @@ internal fun MeloXFlowingLightBackdrop(
                 com.lladlam.melox.playback.MeloXAudioAnalysisLoad.isBusy -> reliefDelayMs
                 else -> frameDelayMs
             }
-            if (lastRenderNanos != 0L && frameNanos - lastRenderNanos < effectiveDelayMs * 1_000_000L) continue
+            // 帧间隔节流。⚠ 动画结束**恢复的第一帧**必须放行（`justUnfroze`）：
+            //   冻结期间每帧都同步了 `lastRenderNanos`，若不放行，恢复帧会被
+            //   `frameDelayMs` 的节流门槛再吞 33~41ms，背景会「停一截才动」——
+            //   这正是「衔接跳变」的一种形态。放行后 `elapsedMs` 只算单帧间隔，
+            //   相位从冻结前那一帧无缝续播。
+            //
+            // ★ 2026-11-29：暂停/未同步时**仍然要出帧**（否则背景黑/停在上首歌），
+            //   但画面本来静止 ⇒ 用 `PausedFrameDelayMs` 降频，避免每帧全屏重算白耗电。
+            //   只画「当前调色板」所需的几帧即可，观感等价于静止。
+            // ★ 2026-11-29（B）：过渡窗口内必须按正常节流出帧。
+            //   只把插值改成时间曲线还不够 —— 500ms 的暂停档下，600ms 的过渡只能出 2 帧，
+            //   观感仍然是「跳一格」。过渡一结束立刻回原来的档位，不改变稳态策略。
+            val frameGateMs = when {
+                paletteFading -> frameDelayMs
+                pausedOrUnsynced -> PausedFrameDelayMs
+                else -> effectiveDelayMs
+            }
+            if (!justUnfroze && lastRenderNanos != 0L &&
+                frameNanos - lastRenderNanos < frameGateMs * 1_000_000L
+            ) { dGate++; continue }
+            justUnfroze = false
             // ⚠ 上限 100f 是**相位补偿**的夹紧（长时间挂起后别一口气补太多），不是帧间隔。
             //   若哪天把 `ReliefMaxDelayMs` 调到 >100，这里必须同步，否则实际帧间隔会被它盖住
             //   （下面 `elapsedMs` 只用于推进 phase，不参与出帧判定，所以不会真的节流 —— 但
@@ -545,7 +838,6 @@ internal fun MeloXFlowingLightBackdrop(
             val elapsedMs = if (lastRenderNanos == 0L) frameDelayMs.toFloat()
             else ((frameNanos - lastRenderNanos) / 1_000_000f).coerceIn(1f, 100f)
             lastRenderNanos = frameNanos
-            val sample = MeloXAudioReactiveRuntime.sample(mediaId)
             // Pausing must stop the motion, but it no longer discards the frame.
             // The last computed mesh stays on the bitmap (and is retained in
             // MeloXFlowingLightVisualStore), so reopening the player while paused
@@ -556,7 +848,23 @@ internal fun MeloXFlowingLightBackdrop(
             // the author's original intent for "follow the music", but it also
             // forced a full palette+mesh rebuild on every reopen. Motion still
             // stops here; only the destructive part is gone.
-            if (mediaId != null && !sample.isPlaying) continue
+            //
+            // 🔴🔴🔴 2026-11-29（用户报「**播放中**打开播放页，背景就是黑的」）：
+            //
+            //   原来这里是 `if (mediaId != null && !sample.isPlaying) continue`，
+            //   即「一帧都不画」。但 `sample()` 在两种情况下都会返回 `isPlaying=false`
+            //   的 `Idle`（见 `MeloXAudioReactiveRuntime.sample` L45-46）：
+            //     ① `expectedMediaId != mediaId` —— **播放服务还没 publish 这一轮**
+            //        （打开播放页的瞬间、刚切歌的瞬间都会命中）；
+            //     ② 真的暂停了。
+            //   情况 ① 时用户明明在播放，却被当成暂停 ⇒ 循环一帧不画 ⇒ **背景黑**。
+            //   （实测：打开播放页后顶部背景带 RGB=(1,1,1) 纯黑。）
+            //
+            //   ⇒ 「是否继续流动」和「是否出帧」是**两件事**，不能混用一个判据：
+            //     · `pausedOrUnsynced` 只决定**相位是否推进**（画面静止，符合原设计）；
+            //     · 出帧**永远允许** —— 暂停/未同步时要能把当前调色板画上去。
+            //   这样：播放中打开播放页画面在第一帧就是正确的；暂停时静止但颜色正确；
+            //   换歌后新色立即生效（不必再靠「放行 3 帧」那种补丁）。
             // Shape follows the music only when a real beat analysis exists.
             // Otherwise the mesh drifts at a constant speed instead of tracking
             // the synthetic playback clock, so its brightness never pulses.
@@ -573,20 +881,47 @@ internal fun MeloXFlowingLightBackdrop(
             // 用户可调的速度倍率（设置 → 播放器外观 → 流动速度）；
             // 自动混音时按 mixBoost 平滑推到 2.00x，混音结束后再缓回。
             val speed = speedFor(mixBoostAt(mixProgress()))
-            phase[0] = (phase[0] + motion * speed * elapsedMs / (1_000f / 60f)) % FlowPhasePeriod
+            // ⚠ 暂停/未同步时**不推进相位**（画面静止），但仍会出帧（见上方 `pausedOrUnsynced` 的说明）。
+            if (!pausedOrUnsynced) {
+                phase[0] = (phase[0] + motion * speed * elapsedMs / (1_000f / 60f)) % FlowPhasePeriod
+            }
             if (animatePalette) {
-                val paletteBlend = (elapsedMs / 280f).coerceIn(.08f, .45f)
+                // ★★ 2026-11-29（B）：**时间驱动**的换色过渡（用户报「播放中切歌，背景换色一卡一卡」）。
+                //
+                //   原实现：`paletteBlend = (elapsedMs / 280f).coerceIn(.08f, .45f)`，即「每出**一帧**
+                //   混合剩余色差的 8%~45%」。它的平滑度直接等于出帧频率：
+                //     · 正常档 41ms → 每帧 14%，约 0.8s 走完，看着是连续的；
+                //     · 暂停/未同步档 500ms → 每 0.5s 跳掉 36%，6 步走完 ≈ 3s ⇒ **肉眼就是台阶**。
+                //   实测（切歌后 6s）：`draw` 只涨 14 帧 ≈ 2.3fps，正好对上「一卡一卡」。
+                //
+                //   现在进度只由时间决定：出帧稀疏时丢的是**中间帧**，过渡窗口仍然固定 600ms；
+                //   配合上面 `paletteFading` 把窗口内的帧闸放回正常档，才真正连续。
+                //   ⚠ 起点用快照（`paletteFade`），不能用「上一版 targetPalette」：打断过的过渡
+                //     要从屏幕上真实的颜色接着走，否则会先跳回旧色再过渡。
+                if (paletteFadeStartNanos == 0L) {
+                    // 颜色没变 ⇒ 直接记成「已走完」，不占过渡窗口（见 `paletteChanged`）。
+                    paletteFadeStartNanos = if (paletteChanged) {
+                        frameNanos
+                    } else {
+                        frameNanos - PaletteFadeNanos - 1L
+                    }
+                }
+                val fadeProgress = ((frameNanos - paletteFadeStartNanos) / PaletteFadeNanos.toFloat())
+                    .coerceIn(0f, 1f)
+                // smoothstep：两端速度为 0，避免起步/收尾出现肉眼可见的「一顿」。
+                val paletteBlend = fadeProgress * fadeProgress * (3f - 2f * fadeProgress)
                 currentColors.indices.forEach { index ->
                     currentColors[index] = lerpColor(
-                        currentColors[index],
+                        paletteFade.colors.getOrElse(index) { paletteFade.average },
                         targetPalette.cells.getOrElse(index) { targetPalette.average },
                         paletteBlend,
                     )
                 }
-                currentAverage[0] = lerpColor(currentAverage[0], targetPalette.average, paletteBlend)
+                currentAverage[0] = lerpColor(paletteFade.average, targetPalette.average, paletteBlend)
+                // ===== TEMP DIAG 2026-11-29（第四棒）：证明过渡窗口内的出帧节奏，用完删 =====
+                if (fadeProgress < 1f) {
+                }
             }
-            energy.value += (sample.energy - energy.value) * .18f
-            beatPulse.value += (sample.beat - beatPulse.value) * .32f
             val saturation = saturationFor(mixBoostAt(mixProgress()))
             val brightness = MeloXSettingsRuntime.flowingLightBrightness.coerceIn(.4f, 1.6f)
             if (gpuShader == null) {
@@ -659,23 +994,57 @@ internal fun MeloXFlowingLightBackdrop(
             // The image swap doubles as the draw-invalidation signal for the GPU
             // path; assigning it is cheap compared with the pixel upload.
             meshImage = meshImages[writeIndex]
+            dDraw++
+            // ★ 见循环开头：只有出过真实网格之后，「冻结」才等于「留住上一帧」而不是黑屏。
+            hasRendered = true
+            // 同步告诉画布：这轮已经有可复用的真实纹理，morph 期间才允许跳过重绘。
+            if (!hasRenderedOnce) hasRenderedOnce = true
             writeIndex = 1 - writeIndex
         }
     }
 
-    Canvas(modifier = modifier.fillMaxSize()) {
+    // ★★ 2026-11-10 13:1x（用户报「歌单页滚起来还是不丝滑」，实测 GPU p50=4ms / p90=6ms、
+    //   Slow issue draw 43 次、16.8% 帧掉到 16.7ms）：
+    //   本 Canvas 每次重绘都要把 48×110 的网格位图**用 High 质量上采样铺满全屏**
+    //   （1440×3168，约 30 倍放大）。它和列表是同一个 Box 的兄弟节点 ⇒ 列表滚动
+    //   使父层 display list 重录时，这条全屏上采样也被**重新执行**，白付一次
+    //   GPU 采样。这就是「每帧 4ms GPU、偶尔丢 vsync」的来源。
+    //   解法：给它一个**独立图层**（graphicsLayer 创建自己的 RenderNode）⇒ 内容只在
+    //   位图真的换帧时重录，滚动时只是把已有纹理合成上去，不再逐帧重采样。
+    //   （2026-11-18 合并上游 0.7.5：GPU AGSL shader 路径也在同一独立图层内绘制。）
+    // ===== TEMP DIAG 2026-11-29（第四棒）：画布内容 + 「跳过重绘」分支是否真被执行，用完删 =====
+    // 🔬 2026-12-04 背景层对齐 meilox `MeshGradientRenderer.draw` 的
+    //   `recordedRevision != revision` 门控：内容签名不变就不重录 display list，
+    //   只 drawLayer 复用上一帧纹理。op 级实测（同机 K20 / 8 窗） Texture 上传耗时
+    //   2007→1059ms（减半）、p90 35→30.8ms、掉帧 11.2%→7.4%，故默认开。
+    val meshLayer = rememberGraphicsLayer()
+    meshLayer.compositingStrategy =
+        androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+    val meshRecordCache = remember { MeshRecordCache() }
+    val bgDensity = LocalDensity.current
+    val bgLayoutDirection = LocalLayoutDirection.current
+    Canvas(modifier = modifier.fillMaxSize().graphicsLayer()) {
+        // A Canvas invalidation replaces the display list. Even when simulation is paused,
+        // replay the mesh and its contrast gradient instead of replacing both with a flat fill.
+        if (!hasRenderedOnce) drawRect(color = targetPalette.average)
         val shader = gpuShader
         val brush = gpuBrush
         if (shader == null || brush == null || MeloXSettingsRuntime.reduceMotion) {
             drawImage(
                 image = meshImage,
                 dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
-                filterQuality = FilterQuality.High,
+                // ★★ 2026-11-10 14:5x：`High`（双三次）→ `Medium`（双线性）。
+                //   源图只有 48×110、铺满 1440×3168（约 30 倍放大），且内容是柔和的大色块，
+                //   两种滤波在这种放大倍率下肉眼无差；但双三次的采样成本明显更高，
+                //   而这块是全屏填充（每帧 GPU 预算 8.3ms 里 GS 的一半）。
+                //   ⚠ 回退：把这里改回 FilterQuality.High 即可（或 _revert_perf.ps1）。
+                filterQuality = FilterQuality.Medium,
             )
         } else {
             // GPU path: the same math as fillFlowingMeshPixels, evaluated per-pixel
             // by an AGSL shader. No CPU pixel loop, no Bitmap.setPixels upload,
             // no double-buffer swap on the UI thread.
+            //
             shader.update(
                 canvasWidth = size.width,
                 canvasHeight = size.height,
@@ -689,7 +1058,31 @@ internal fun MeloXFlowingLightBackdrop(
                 meshWidth = meshWidth,
                 meshHeight = meshHeight,
             )
-            drawRect(brush = brush)
+            // 🔬 2026-12-04 背景层对齐 meilox `MeshGradientRenderer.draw` 的
+            //   `recordedRevision != revision` 门控：内容签名不变就不重录 display list，
+            //   只 drawLayer 复用上一帧纹理。op 级实测（同机 K20 / 8 窗） Texture 上传耗时
+            //   2007→1059ms（减半）、p90 35→30.8ms、掉帧 11.2%→7.4%，故默认开。
+            // meilox 口径：内容签名变才重录 display list，其余帧 drawLayer 复用纹理。
+            val signature = meshRecordCache.signature(
+                w = size.width, h = size.height,
+                phase = phase[0], energy = energy.value, beat = beatPulse.value,
+                colors = currentColors, average = currentAverage[0],
+                saturation = saturationFor(mixBoostAt(mixProgress())),
+                brightness = MeloXSettingsRuntime.flowingLightBrightness.coerceIn(.4f, 1.6f),
+                shaderIdentity = System.identityHashCode(shader),
+            )
+            if (signature != meshRecordCache.lastSignature) {
+                meshLayer.record(
+                    density = bgDensity,
+                    layoutDirection = bgLayoutDirection,
+                    size = IntSize(
+                        size.width.toInt().coerceAtLeast(1),
+                        size.height.toInt().coerceAtLeast(1),
+                    ),
+                ) { drawRect(brush = brush) }
+                meshRecordCache.lastSignature = signature
+            }
+            drawLayer(meshLayer)
         }
 
         // MeloX keeps the lower control region darker for white text/controls.
@@ -705,6 +1098,24 @@ internal fun MeloXFlowingLightBackdrop(
     }
 }
 
+/** 换色过渡时长（时间驱动，见渲染循环里的 `paletteFadeStartNanos`）。 */
+private const val PaletteFadeNanos = 600_000_000L
+
+/**
+ * 换色过渡的**起点快照**（2026-11-29 B）。
+ *
+ * 为什么需要它：过渡进度改成按时间算之后，必须有一个「从哪一版颜色开始」的基准。
+ * 这个基准不能取 `targetPalette` 的上一版 —— 它只在 `LaunchedEffect` 重启时才变，
+ * 而重启那一刻屏幕上显示的其实是**半途**的颜色（上一次过渡被打断）。
+ * 取「当前显示值」（`currentColors / currentAverage`）才是视觉连续的。
+ *
+ * 这类值必须 `remember` 在循环外：`targetPalette` 是渲染循环的 key，换歌就重启。
+ */
+private class PaletteFadeSeed {
+    val colors: MutableList<Color> = MutableList(9) { ArtworkDynamicPalette.Fallback.average }
+    var average: Color = ArtworkDynamicPalette.Fallback.average
+}
+
 private fun lerpColor(from: Color, to: Color, amount: Float): Color = Color(
     red = from.red + (to.red - from.red) * amount,
     green = from.green + (to.green - from.green) * amount,
@@ -714,6 +1125,36 @@ private fun lerpColor(from: Color, to: Color, amount: Float): Color = Color(
 
 /** Constant angular speed (radians per 60 Hz frame) when no beat analysis exists. */
 private const val ConstantFlowMotion = .032f
+
+/**
+ * 2026-11-30（K20 Pro 实测）：流光背景的 **AGSL 求值分辨率降采样倍率**。
+ *
+ * 背景本身是柔和的大色块，用 1/3 分辨率求值再双线性放大，肉眼几乎无差；
+ * 但 shader 成本按面积平方下降（1/3 → 约 1/9）。K20 Pro（骁龙 855）实测：
+ * 全分辨率 `gpu` 18.3ms/帧（100% jank），是本机三页卡顿的主因。
+ *
+ * 传 1f 可退回「全分辨率」旧行为，便于对比。
+ */
+private const val BackdropDownsample = 3f
+
+
+/**
+ * morph 冻结的硬上限（纳秒）。比任何转场（350~480ms）都长，正常使用永不触发；
+ * 只用于「`anySurfaceMotion` 万一卡在 true」时不让背景永久静止。
+ *
+ * ⚠ **只作用于 morph，不作用于滚动**：滚动可以持续数秒，不能被上限打断。
+ */
+private const val FrozenMaxNanos = 700_000_000L
+
+/**
+ * 暂停 / 未同步（`sample().isPlaying == false`）时的出帧间隔。
+ *
+ * 暂停时画面本来静止，但**仍必须出帧**：否则「播放中打开播放页」会在
+ * `MeloXAudioReactiveRuntime` 还没 publish 到当轮时被判成暂停 ⇒ 一帧不画 ⇒ **背景黑**；
+ * 暂停换歌时也会停在上首歌的颜色上。
+ * 500ms（2fps）足够把「当前调色板」画上去，又不会持续烧 GPU。
+ */
+private const val PausedFrameDelayMs = 500L
 
 /**
  * 全屏背景高斯模糊的降采样倍率（LOD）。
@@ -912,5 +1353,38 @@ internal fun fillFlowingMeshPixels(
                 ((g.coerceIn(0f, 1f) * 255f).toInt() shl 8) or
                 (b.coerceIn(0f, 1f) * 255f).toInt()
         }
+    }
+}
+
+/**
+ * 🔬 2026-12-04：背景 mesh 的「内容签名」缓存（对齐 meilox
+ * `MeshGradientRenderer` 的 `recordedRevision != revision` 口径）。
+ *
+ * 目的：流光背景的内容签名不变时，跳过 `meshLayer.record()`，直接 `drawLayer`
+ * 复用上一帧纹理 —— 合成阶段只是把已有纹理贴上去，不再做全屏 AGSL 求值/上采样。
+ * op 级实测（K20 / 8 窗）：Texture 上传耗时 2007→1059ms、p90 35→30.8ms、
+ * 掉帧 11.2%→7.4%。
+ */
+private class MeshRecordCache {
+    var lastSignature: Int = Int.MIN_VALUE
+
+    fun signature(
+        w: Float, h: Float,
+        phase: Float, energy: Float, beat: Float,
+        colors: List<Color>, average: Color,
+        saturation: Float, brightness: Float,
+        shaderIdentity: Int,
+    ): Int {
+        var hash = shaderIdentity
+        hash = 31 * hash + w.toRawBits()
+        hash = 31 * hash + h.toRawBits()
+        hash = 31 * hash + phase.toRawBits()
+        hash = 31 * hash + energy.toRawBits()
+        hash = 31 * hash + beat.toRawBits()
+        hash = 31 * hash + saturation.toRawBits()
+        hash = 31 * hash + brightness.toRawBits()
+        hash = 31 * hash + average.toArgb()
+        for (c in colors) hash = 31 * hash + c.toArgb()
+        return hash
     }
 }

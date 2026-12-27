@@ -59,10 +59,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -88,12 +85,10 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -115,16 +110,26 @@ import coil3.request.bitmapConfig
 import coil3.toBitmap
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawPlainBackdrop
-import com.kyant.backdrop.effects.blur
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop as rememberGlasmioLayerBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
 import com.lladlam.melox.R
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.core.network.MeloXAlbumSummary
 import com.lladlam.melox.core.network.MeloXArtistDetail
+import com.lladlam.melox.ui.glass.LocalMeloXBackdrop
 import com.lladlam.melox.ui.glass.MeloXSymbol
+import com.lladlam.melox.ui.glass.MeloXSymbolIcon
+import com.lladlam.melox.ui.glass.meloXTopBarHeight
+import com.lladlam.melox.ui.glass.meloXTopFadeBackdrop
+import com.lladlam.melox.ui.glass.glasmio.MeloXChromeIconButton
 import com.lladlam.melox.ui.glass.MeloXSymbolVariant
+import com.lladlam.melox.ui.glass.MeloXGlassHeaderScrimBlurExtension
+import com.lladlam.melox.ui.glass.MeloXGlassHeaderScrimToolbarHeight
+import com.lladlam.melox.ui.glass.MeloXTopBlurPlainDividerAlpha
+import com.lladlam.melox.ui.glass.MeloXTopBlurPlainDividerHeight
+import com.lladlam.melox.ui.layout.rememberMeloXStableStatusBarHeight
 import com.lladlam.melox.ui.sonify.ArtistArtworkColors
 import com.lladlam.melox.ui.sonify.ArtistPresentationCache
 import com.lladlam.melox.ui.sonify.ArtistReflectionFraction
@@ -167,6 +172,8 @@ private val HeroBakeGate = Mutex()
 @Composable
 fun ArtistDetail(
     artist: MeloXArtistDetail?,
+    initialName: String? = null,
+    initialArtwork: String? = null,
     followed: Boolean?,
     allSongs: List<SearchSong>,
     loading: Boolean,
@@ -201,9 +208,12 @@ fun ArtistDetail(
         else -> screenWidthDp / (screenHeightDp * HeroPhoneHeightFraction).coerceAtLeast(200f)
     }
 
-    val artistName = artist?.name?.takeIf { it.isNotBlank() } ?: "未知歌手"
+    val artistName = artist?.name?.takeIf { it.isNotBlank() }
+        ?: initialName?.takeIf { it.isNotBlank() }
+        ?: androidx.compose.ui.res.stringResource(R.string.player_unknown_artist)
     val avatarUrl = artist?.artworkUrl?.takeIf { it.isNotBlank() }
         ?: artist?.coverUrl?.takeIf { it.isNotBlank() }
+        ?: initialArtwork?.takeIf { it.isNotBlank() }
     var heroImageFailed by remember(avatarUrl) { mutableStateOf(false) }
     val heroDecodeFailed = remember(avatarUrl) { mutableStateOf(false) }
     val avatarAbsent = artist != null && avatarUrl == null
@@ -232,6 +242,21 @@ fun ArtistDetail(
     val placeholderAccent = remember(isDark) { ArtistArtworkColors.fromRgb(null, isDark).accent }
     val contentColor = if (hasResolvedArtwork) artworkColors.content
     else if (isDark) Color.White else Color(0xFF161616)
+    // 🔴 2026-12-15（用户：「统一一下那些返回键和相关图标的颜色，浅色模式是黑色，深色模式是浅色」）：
+    //   本页原来**所有**图标都吃 `contentColor`（封面取色派生）⇒ 浅色主题下遇到深封面时
+    //   顶栏返回键 / 动作区圆钮会变成白色，与其它详情页不统一。
+    //   ⚠ 2026-12-16 修正：不能用 `MaterialTheme.colorScheme.onSurface` —— 本页会按封面
+    //   取色在内部再套一层深色 scheme，那个 onSurface 在浅色主题下也是白的（红米实测
+    //   返回键仍是白）。必须用 **App 级**判据 [meloXAppAppearanceIsDark]。
+    //   `contentColor` 继续服务整页文字与容器底色。
+    val chromeIconTint = if (com.lladlam.melox.ui.theme.meloXAppAppearanceIsDark()) {
+        Color.White
+    } else {
+        Color.Black
+    }
+    // 🔴 2026-12-14：状态栏图标跟本页深浅（封面/头像取色），与返回圆钮同一来源，
+    //   避免「深色页面 + 黑色状态栏图标」。
+    com.lladlam.melox.ui.theme.MeloXPageStatusBarIcons(contentColor == Color.White)
 
     LaunchedEffect(identityPaletteKey, identityRgb, heroAspect) {
         if (identityRgb != null) {
@@ -242,9 +267,22 @@ fun ArtistDetail(
         }
     }
 
+    // 🔴 2026-12-13（用户：「直接去掉艺人界面那个抽象的模糊…我要你真正给这个页面
+    //   应用上渐进模糊和普通模糊」）：本页原来有两套背板 —— kyant 的 `pageBackdrop`
+    //   + `barSurfaceBackdrop`（`rememberCombinedBackdrop` 拼给液态圆钮），顶栏材质
+    //   则跑 sonify 自写的 32-tap AGSL。现在顶栏改走主体系 `meloXTopFadeBackdrop`，
+    //   圆钮改走 `MeloXChromeIconButton` ⇒ 全页只需要**一份 glasmio 录制**，
+    //   kyant 背板及其 combined 拼接一并删除。
+    val glassBackdrop = rememberGlasmioLayerBackdrop()
+    // 🔴 2026-12-13（用户：「材质选择了毛玻璃，返回按钮的模糊度好像没有跟随」）：
+    //   毛玻璃档的圆钮走 `meloXLiquidButton` → `meloXGlassSurface` 的 frosted 分支，
+    //   采样的是 **kyant** 的 `LocalMeloXBackdrop`。本页删掉 kyant 背板后它只剩
+    //   App 根那份「纯底色空 Box」背板 ⇒ 采到一片纯色，糊出来等于没有糊
+    //   （圆钮变成一块半透明圆片）。
+    //   ⇒ 与 `MeloXPinnedListPage` 同构：内容层**同时**录一份 kyant 背板。
+    //   ⚠ 两份录制（glasmio + kyant）挂在同一个节点上，互不干扰；
+    //     毛玻璃档才读 kyant 这份，液态档读 glasmio 那份。
     val pageBackdrop = rememberLayerBackdrop()
-    val barSurfaceBackdrop = rememberLayerBackdrop()
-    val barGlassBackdrop = rememberCombinedBackdrop(pageBackdrop, barSurfaceBackdrop)
     val listState = rememberLazyListState()
 
     val songs = allSongs.ifEmpty { artist?.hotSongs.orEmpty() }
@@ -365,7 +403,6 @@ fun ArtistDetail(
     val overlayHost = remember { TitleOverlayHost() }
     CompositionLocalProvider(
         LocalContentColor provides contentColor,
-        LocalTitlePageBackdrop provides pageBackdrop,
         LocalTitleBarAccentTint provides accentTintOf(artworkColors.accent, isDark),
         LocalTitleOverlayHost provides overlayHost,
     ) {
@@ -501,8 +538,15 @@ fun ArtistDetail(
             Box(
                 Modifier
                     .fillMaxSize()
+                    .glasmioLayerBackdrop(glassBackdrop)
+                    .glasmioTrackBackdropPosition(glassBackdrop)
+                    // 毛玻璃档圆钮的采样源（见上方 `pageBackdrop` 注释）。
                     .layerBackdrop(pageBackdrop)
             ) {
+                // 🔴 glasmio 的玻璃必须采到「底色 + 内容」：底色若留在录制层**外面**，
+                //   空区采样到的是透明 ⇒ 玻璃发黑（`GlasmioBackdropHost` 也是把底色
+                //   作为录制层子节点）。与 `MeloXPinnedListPage` 同口径。
+                Box(Modifier.fillMaxSize().background(bgColorState.value))
                 if (!isLandscape && !heroScrolledOut.value && bakedHero != null) {
                     Box(
                         Modifier
@@ -532,7 +576,10 @@ fun ArtistDetail(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = if (isLandscape) PaddingValues(top = 54.dp) else PaddingValues(0.dp)
+                        contentPadding = if (isLandscape) {
+                            // 顶栏高统一取主体系常量（原来是写死的 54dp）。
+                            PaddingValues(top = MeloXGlassHeaderScrimToolbarHeight)
+                        } else PaddingValues(0.dp)
                     ) {
                         item("Hero") {
                             if (isLandscape) {
@@ -612,7 +659,7 @@ fun ArtistDetail(
                                             contentDescription = androidx.compose.ui.res.stringResource(
                                                 R.string.sonify_artist_intro
                                             ),
-                                            iconTint = if (introOpen) Color.White else contentColor,
+                                            iconTint = if (introOpen) Color.White else chromeIconTint,
                                             highlighted = introOpen,
                                             iconSize = 32.dp,
                                             containerColor = roundContainer,
@@ -622,7 +669,7 @@ fun ArtistDetail(
                                     }
                                     ArtistPlayButton(
                                         enabled = songs.isNotEmpty(),
-                                        contentColor = contentColor
+                                        contentColor = chromeIconTint
                                     ) { playAt(songs, 0) }
                                     if (canFollow) {
                                         Spacer(Modifier.width(26.dp))
@@ -634,10 +681,9 @@ fun ArtistDetail(
                                             ),
                                             iconTint = if (followed == true) {
                                                 if (isDark) Color(0xFFFF453A) else Color(0xFFE53935)
-                                            } else contentColor,
+                                            } else chromeIconTint,
                                             highlighted = false,
                                             iconSize = 28.dp,
-                                            motionEffects = false,
                                             dimWhenDisabled = false,
                                             containerColor = roundContainer,
                                             enabled = !loading,
@@ -798,100 +844,159 @@ fun ArtistDetail(
                 }
             }
 
-            val barVisible by remember(listState) {
-                derivedStateOf {
-                    listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
-                }
-            }
+            // 🔴 2026-12-16（用户：「艺人页的顶部模糊出现时机可以跟小标题一起出现吗，
+            //   现在是固定上滑范围触发」）：
+            //   原来这里判 `firstVisibleItemIndex > 0 || firstVisibleItemScrollOffset > 0`
+            //   —— 列表**滚 1px** 就 true；而小标题要 hero **完全滚出**（`heroScrolledOut`）
+            //   才淡入 ⇒ 模糊比标题早出一大截，观感是「先糊一块、标题过一会儿才浮上来」。
+            //   ⇒ 两者同源，模糊只跟 hero 滚出这一件事走（淡入时长也对齐 150ms）。
+            val barVisible by heroScrolledOut
             val barAlpha by animateFloatAsState(
                 if (barVisible) 1f else 0f,
                 tween(150),
                 label = "artistBarAlpha"
             )
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .zIndex(1f)
-            ) {
-                AnimatedVisibility(
-                    visible = SonifySettings.BarBlurEffect && barVisible,
-                    modifier = Modifier.matchParentSize(),
-                    enter = fadeIn(tween(120)),
-                    exit = fadeOut(tween(120))
-                ) {
-                    Spacer(
-                        Modifier
-                            .then(
-                                artistTopBarMaterial(
-                                    backdrop = pageBackdrop,
-                                    colorState = bgColorState,
-                                    exportedBackdrop = barSurfaceBackdrop
-                                )
-                            )
-                            .fillMaxSize()
-                    )
-                }
+            // 🔴 2026-12-13（用户：「模糊高度，和按钮图标大小，位置等细节还没有跟其他页
+            //   统一，优化一下」）：
+            //   本页顶栏还是 sonify 上游那套「状态栏 + 54dp 条 + 5dp 内边距」：
+            //     · 玻璃带按主体系口径是 `状态栏 + 62 + 34`，但**条**只有 54dp
+            //       ⇒ 普通档裁到工具栏底（状态栏 + 62）时，玻璃比条多出 8dp，
+            //       条下面挂了一道 8dp 的糊边 —— 这就是「模糊高度对不上」；
+            //     · 圆钮 42dp、图标 18dp（Material ArrowBack + 2dp 左移）、左边距 16.5dp，
+            //       而二级页 / 首页是 44dp 圆钮 + 24dp ChevronLeft + 20dp 边距 + 62dp 条。
+            //   ⇒ 条高、边距、圆钮直径、图标字号、标题字号全部改到与
+            //     `MeloXPinnedListPage` / `MeloXGlassHeaderScrim` **同一口径**
+            //     （数值只从主体系常量取，不再本页写一套）。
+            val statusBarDp = rememberMeloXStableStatusBarHeight()
+            val topBandHeight = statusBarDp + MeloXGlassHeaderScrimToolbarHeight +
+                MeloXGlassHeaderScrimBlurExtension
+            // 圆钮在毛玻璃档读 `LocalMeloXBackdrop`（液态档读 `glassBackdrop`）⇒ 必须
+            // 把本页那份 kyant 录制 provide 下去，否则它会落到 App 根的空背板上。
+            CompositionLocalProvider(LocalMeloXBackdrop provides pageBackdrop) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .statusBarsPadding()
-                        .height(54.dp)
+                        .zIndex(1f)
+                        .height(topBandHeight)
                 ) {
-                    Box(Modifier.fillMaxWidth().padding(top = 5.dp).height(48.dp)) {
-                        Box(Modifier.align(Alignment.CenterStart).padding(start = 16.5.dp)) {
-                            if (SonifySettings.BarBlurEffect) {
-                                LiquidTopBarButton(
-                                    onClick = onBack,
-                                    backdrop = barGlassBackdrop,
-                                    icon = rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack),
-                                    contentDescription = androidx.compose.ui.res.stringResource(R.string.sonify_back),
-                                    iconSize = 18.dp,
-                                    iconOffset = DpOffset((-2).dp, 0.dp),
-                                    backdropAlpha = { barAlpha },
-                                    shadowAlpha = { barAlpha },
-                                    idleIconTint = contentColor,
-                                    draggable = true
+                    AnimatedVisibility(
+                        visible = SonifySettings.BarBlurEffect && barVisible,
+                        modifier = Modifier.matchParentSize(),
+                        // 与小标题的 `artistSmallTitle` 同为 150ms：两者一起出现、一起消失。
+                        enter = fadeIn(tween(150)),
+                        exit = fadeOut(tween(150))
+                    ) {
+                        Box(
+                            Modifier
+                                // 🔴 2026-12-13（用户：「真正给这个页面应用上渐进模糊和普通模糊」）：
+                                //   这里原来是 `artistTopBarMaterial` → `sonifyTopBarMaterial`，
+                                //   渐进档跑 sonify 自写的 32-tap AGSL、普通档跑 kyant
+                                //   `drawPlainBackdrop` —— 两档都不是主体系那份渲染管线，
+                                //   只是数值抄了过去。现在直接调 `meloXTopFadeBackdrop`：
+                                //   · 渐进档 = glasmio `progressiveBlurBackdrop`（首页原样）；
+                                //   · 普通档 = 均匀高斯 + vibrancy + 底色涂层 + 0.5dp 发丝线，
+                                //     带子裁到工具栏底。
+                                //   背板 = 本页录的 glasmio 层背板（内容层录制，见上方）。
+                                .meloXTopFadeBackdrop(
+                                    backdrop = glassBackdrop,
+                                    progress = 1f,
+                                    tint = bgColorState.value,
+                                    plainTail = MeloXGlassHeaderScrimBlurExtension,
                                 )
+                                .fillMaxSize()
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = statusBarDp)
+                            // 行高按档位取：普通档 54dp（带底上收 8dp）⇒ 圆钮与小标题一起上移 4dp。
+                            .height(meloXTopBarHeight())
+                    ) {
+                        // 与 `MeloXPinnedListPage` 的工具栏 Row 逐项对齐：
+                        // 左 = 44dp 圆钮，中 = 17sp SemiBold 标题（权重占满 ⇒ 绝对居中），
+                        // 右 = 44dp 占位（保证标题不被单侧挤压）。
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(meloXTopBarHeight())
+                                .padding(horizontal = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (SonifySettings.BarBlurEffect) {
+                                // 双档圆钮（液态 glasmio / 毛玻璃 MeloX），直径取库 token
+                                // （`iconButtonSize` = 44dp，与二级页 / 搜索框关闭键同档）。
+                                MeloXChromeIconButton(
+                                    onClick = onBack,
+                                    glassBackdrop = glassBackdrop,
+                                    tint = chromeIconTint,
+                                ) {
+                                    MeloXSymbolIcon(
+                                        symbol = MeloXSymbol.ChevronLeft,
+                                        modifier = Modifier.size(24.dp),
+                                        color = LocalContentColor.current,
+                                        contentDescription = androidx.compose.ui.res.stringResource(R.string.sonify_back),
+                                    )
+                                }
                             } else {
                                 Box(
-                                    Modifier.size(42.dp).clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = onBack
-                                    ),
+                                    // 🔴 2026-12-14：与顶栏统一 40dp + 上移 2dp。
+                                    Modifier
+                                        .size(com.lladlam.melox.ui.glass.MeloXTopBarButtonSize)
+                                        .offset(y = -com.lladlam.melox.ui.glass.MeloXTopBarButtonLift)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = onBack
+                                        ),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        painter = rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack),
+                                    MeloXSymbolIcon(
+                                        symbol = MeloXSymbol.ChevronLeft,
+                                        modifier = Modifier.size(24.dp),
+                                        color = chromeIconTint,
                                         contentDescription = androidx.compose.ui.res.stringResource(R.string.sonify_back),
-                                        modifier = Modifier.size(18.dp),
-                                        tint = contentColor
                                     )
                                 }
                             }
-                        }
-                        Text(
-                            text = artistName,
-                            fontSize = 18.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(horizontal = 70.dp)
-                                .alpha(smallTitleAlpha)
-                        )
-                    }
-                    if (!SonifySettings.BarBlurEffect) {
-                        AnimatedVisibility(
-                            visible = heroScrolledOut.value,
-                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        ) {
-                            Spacer(
-                                Modifier.fillMaxWidth()
-                                    .alpha(0.12f).height(1.dp)
-                                    .background(Color.Black.copy(alpha = 0.5f))
+                            Text(
+                                text = artistName,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 8.dp)
+                                    // 与二级页小标题同款折叠动画：alpha 淡入 + 0.92→1 放大。
+                                    .graphicsLayer {
+                                        val p = smallTitleAlpha
+                                        alpha = p
+                                        val scale = .92f + .08f * p
+                                        scaleX = scale
+                                        scaleY = scale
+                                    }
                             )
+                            Spacer(Modifier.size(44.dp))
+                        }
+                        if (!SonifySettings.BarBlurEffect) {
+                            AnimatedVisibility(
+                                visible = heroScrolledOut.value,
+                                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                            ) {
+                                Spacer(
+                                    Modifier.fillMaxWidth()
+                                        // 🔴 2026-12-13（用户：「sonify 的分隔线也加上，
+                                        //   不过分隔线要比它细」）：0.5dp，与顶栏材质里的
+                                        //   发丝线同口径（`MeloXTopBlurPlainDividerHeight`）。
+                                        //   ⚠ 只在 BarBlurEffect=false（材质不渲染）时出现，
+                                        //   不会与材质自带的线重复。
+                                        .alpha(MeloXTopBlurPlainDividerAlpha)
+                                        .height(MeloXTopBlurPlainDividerHeight)
+                                        .background(Color.Black.copy(alpha = 0.5f))
+                                )
+                            }
                         }
                     }
                 }
@@ -926,6 +1031,13 @@ private fun ArtistTabletLandscapeHeader(
     val context = LocalContext.current
     val isDark = isSonifyDark()
     val contentColor = LocalContentColor.current
+    // 与竖屏页同一口径：图标跟 **App 主题**（浅色黑 / 深色浅），不跟封面取色、也不跟
+    // 页面内那层按封面深浅套的 scheme（见竖屏处注释）。
+    val chromeIconTint = if (com.lladlam.melox.ui.theme.meloXAppAppearanceIsDark()) {
+        Color.White
+    } else {
+        Color.Black
+    }
     val roundContainer = contentColor.copy(alpha = 0.18f)
     BoxWithConstraints(
         Modifier
@@ -987,7 +1099,7 @@ private fun ArtistTabletLandscapeHeader(
                         ArtistRoundActionButton(
                             symbol = MeloXSymbol.Info,
                             contentDescription = androidx.compose.ui.res.stringResource(R.string.sonify_artist_intro),
-                            iconTint = if (introOpen) Color.White else contentColor,
+                            iconTint = if (introOpen) Color.White else chromeIconTint,
                             highlighted = introOpen,
                             iconSize = 24.dp,
                             containerColor = roundContainer,
@@ -997,7 +1109,7 @@ private fun ArtistTabletLandscapeHeader(
                     }
                     ArtistPlayButton(
                         enabled = songsEnabled,
-                        contentColor = contentColor,
+                        contentColor = chromeIconTint,
                         onClick = onPlay
                     )
                     if (showFollow) {
@@ -1010,10 +1122,9 @@ private fun ArtistTabletLandscapeHeader(
                             ),
                             iconTint = if (isFollowed) {
                                 if (isDark) Color(0xFFFF453A) else Color(0xFFE53935)
-                            } else contentColor,
+                            } else chromeIconTint,
                             highlighted = false,
                             iconSize = 28.dp,
-                            motionEffects = false,
                             dimWhenDisabled = false,
                             containerColor = roundContainer,
                             enabled = followEnabled,
@@ -1094,25 +1205,3 @@ private fun ArtistBackdropFill(
     )
 }
 
-@Composable
-private fun artistTopBarMaterial(
-    backdrop: LayerBackdrop,
-    colorState: androidx.compose.runtime.State<Color>,
-    exportedBackdrop: LayerBackdrop
-): Modifier {
-    val tint = colorState.value
-    return if (SonifySettings.BarBlurEffect) {
-        titleBarProgressiveBlur(
-            backdrop = backdrop,
-            tintColor = tint,
-            exportedBackdrop = exportedBackdrop
-        )
-    } else {
-        Modifier.drawPlainBackdrop(
-            backdrop = backdrop,
-            shape = { RectangleShape },
-            effects = { blur(14.dp.toPx()) },
-            onDrawSurface = { drawRect(tint.copy(alpha = 0.7f)) }
-        )
-    }
-}

@@ -1,5 +1,6 @@
 package com.lladlam.melox.core.provider.kuwo
 
+import com.lladlam.melox.core.music.provider.ReviewedMediaSelection
 import android.util.Log
 import com.lladlam.melox.core.audio.isUnexpectedlyShortStream
 import com.lladlam.melox.core.music.model.AudioQualityTier
@@ -22,6 +23,7 @@ import org.json.JSONObject
 /** Native Kuwo provider using the legacy public search/playback endpoints. */
 internal class KuwoApiClient(
     httpClient: OkHttpClient,
+    private val context: android.content.Context? = null,
     private val streamDurationMs: (String, Map<String, String>) -> Long?,
 ) {
     private val requests = KuwoRequestClient(httpClient)
@@ -83,7 +85,9 @@ internal class KuwoApiClient(
         val rejectedUrls = mutableSetOf<String>()
 
         var lastError: IOException? = null
-        for (candidate in quality.kuwoPlaybackCandidates()) {
+        val ordered = ReviewedMediaSelection.order(context, MusicSource.Kuwo, quality,
+            quality.kuwoPlaybackCandidates(), { true }) { ReviewedMediaSelection.Choice(it.actualTier, codec = it.format) }
+        for (candidate in ordered) {
             val response = runCatching {
                 requests.get(
                     baseUrl = "https://antiserver.kuwo.cn",

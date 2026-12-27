@@ -94,6 +94,23 @@ import com.lladlam.melox.playback.MeloXAudioReactiveRuntime
 import com.lladlam.melox.playback.MeloXAudioReactiveSample
 import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
 
+/**
+ * 迷你栏**容器**高度 = **48dp** = 收缩态圆直径（`MeloXNavCompactHeight`）。
+ *
+ * 🔴 2026-12-01（用户：「收缩的圆太小，调大」）：圆直径 46→48dp（对齐 meilox），
+ *   容器高度必须跟着 = 48dp，否则内容按 `MiniPlayerInlineHeight`(48dp) 画、
+ *   被 `clipToBounds()` 裁掉 2dp ⇒ 迷你栏比两侧圆钮细。
+ *
+ * 🔴 2026-12-01 00:3x（用户：「迷你栏太细了，收缩态的容器高度应该跟两个圆一样」）：
+ *   这个值同时决定两件事，不能跟着「展开态高度」走：
+ *     · `MeloXApp` 的 `collapsedBound = MeloXMiniPlayerHeight + sheetBottomReservation`
+ *       —— sheet 的收缩锚点，也就是迷你栏容器的实际高度；
+ *     · `collapsedDragHeight` —— 收起槽盒子高度。
+ *   之前为了还原 meilox「44 → 46 膨胀」把它一并写成了 44dp，结果容器只有 44dp：
+ *   内容按 `MiniPlayerInlineHeight`(48dp) 画、又被 `clipToBounds()` 裁掉 4dp
+ *   ⇒ 迷你栏比两侧圆钮细 4dp。膨胀动画由 `MeiloxMiniPlayer` 内部的
+ *   `MiniPlayerHeight(44) → MiniPlayerInlineHeight(48)` 插值负责，**与这个容器无关**。
+ */
 internal val MeloXMiniPlayerHeight = 48.dp
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -1638,8 +1655,8 @@ private fun MiniDancingBars(
  * ⚠ **改大小请等比缩放两者**，保持 `play / pause ≈ 1.026` 这个比例不变。
  * ⚠ 播放页那套传输键（`MeloXNowPlayingCoreControls`）走默认 1f，不受此处影响。
  */
-private const val MINI_PLAY_GLYPH_COMPENSATION = 1.12f
-private const val MINI_PAUSE_GLYPH_COMPENSATION = 1.09f
+internal const val MINI_PLAY_GLYPH_COMPENSATION = 1.12f
+internal const val MINI_PAUSE_GLYPH_COMPENSATION = 1.09f
 
 /**
  * 迷你栏传输键的公共外壳（alpha / 圆形热区 / 可点门控），字形由 [glyph] 槽位提供。
@@ -1649,7 +1666,7 @@ private const val MINI_PAUSE_GLYPH_COMPENSATION = 1.09f
  *   差别只在字形 ⇒ 外壳只留一份，避免两份各自漂移。
  */
 @Composable
-private fun MiniVectorButton(
+internal fun MiniVectorButton(
     enabled: Boolean,
     onClick: () -> Unit,
     size: Dp,
@@ -1696,6 +1713,12 @@ private fun MiniVectorButton(
      *   ⚠ 可点性仍必须由 [enabled]（含 `isTransitioning`）单独管：防过渡误触。
      */
     visualEnabled: Boolean = enabled,
+    /**
+     * 是否绘制按压时的圆形高光（官方 `press.highlight.modifier`）。
+     * 2026-11-28 meilox 迷你栏要求去掉那圈亮斑 ⇒ 传 false；
+     * 其余调用方保持默认 true，行为不变。
+     */
+    showHighlight: Boolean = true,
     /** 字形槽位；拿到的是本按钮算好的前景色（含 enabled 的 alpha 档位）。 */
     glyph: @Composable (color: Color) -> Unit,
 ) {
@@ -1715,7 +1738,7 @@ private fun MiniVectorButton(
             //   低版本（无 AGSL）走上游 fallback：光斑折进整块矩形（= 官方原版行为）。
             .size(size)
             .clip(CircleShape)
-            .then(if (reducedMotion) Modifier else press.highlight.modifier)
+            .then(if (reducedMotion || !showHighlight) Modifier else press.highlight.modifier)
             .graphicsLayer { alpha = visualAlpha().coerceIn(0f, 1f) }
             // ⚠ 手势同样跟着 `interactable` 走：按钮被禁用 / 已淡出（切歌过渡、收缩态
             //   next 淡出）时不该还能把整条栏按鼓起来。

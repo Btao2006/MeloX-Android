@@ -85,6 +85,7 @@ internal fun SonifyDetailPageHeader(
                 Box(Modifier.size(coverSize)) {
                     SonifyArtwork(
                         url = coverUrl,
+                        fullCover = true,
                         modifier = Modifier.fillMaxSize(),
                         cornerRadius = 7.dp,
                         contentDescription = null,
@@ -193,6 +194,7 @@ internal fun SonifyCompactDetailHeader(
     ) {
         SonifyArtwork(
             url = coverUrl,
+            fullCover = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 50.dp)

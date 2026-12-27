@@ -1,4 +1,4 @@
-﻿package com.lladlam.melox.ui.player
+package com.lladlam.melox.ui.player
 
 import com.lladlam.melox.core.plugin.PluginUiSlot
 import com.lladlam.melox.ui.plugin.PluginUiEntries
@@ -77,10 +77,6 @@ import androidx.compose.ui.unit.sp
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.R
 import com.lladlam.melox.core.audio.MusicQuality
-import com.lladlam.melox.core.audio.MusicQualityPreferences
-import com.lladlam.melox.core.audio.MusicQualityRuntime
-import com.lladlam.melox.core.audio.resolveDisplayedQuality
-import com.lladlam.melox.core.download.MeloXDownloadStore
 import com.lladlam.melox.core.audio.NeteaseQualityClient
 import com.lladlam.melox.core.audio.SongAudioAvailability
 import com.lladlam.melox.ui.glass.meloXLiquidButton
@@ -93,10 +89,6 @@ import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
 import com.lladlam.melox.ui.settings.MeloXPlayerBackgroundMode
 import com.lladlam.melox.ui.animation.MeloXMotion
 import com.lladlam.melox.playback.PlaybackCommands
-import com.lladlam.melox.playback.CrossProviderPlaybackRuntime
-import com.lladlam.melox.playback.PlaybackTrackIdentity
-import com.lladlam.melox.playback.ProviderPlaybackQualityRuntime
-import kotlinx.coroutines.delay
 import kotlin.math.roundToLong
 
 private const val PLAYER_CONTROLS_HEIGHT = 279
@@ -127,15 +119,27 @@ fun MeloXIOSNowPlayingV2(
                     isPlaying = state.isPlaying,
                 )
             } else if (MeloXSettingsRuntime.playerBackgroundMode == MeloXPlayerBackgroundMode.FlowingLight) {
-                MeloXFlowingLightBackdrop(
-                    artworkUrl = state.artworkUrl,
-                    isPlaying = state.isPlaying,
-                    mixProgress = { state.transitionProgress },
-                    mixOutgoingArtworkUrl = state.outgoingArtworkUrl
-                        .takeIf { state.isInTransition && !state.transitionHandedOff },
-                    mixIncomingArtworkUrl = state.incomingArtworkUrl
-                        .takeIf { state.isInTransition && !state.transitionHandedOff },
-                )
+                // 2026-11-30（方案 A+D）：低端机改用静态模糊封面，见 `MeloXPlayerBackgroundLayer`。
+                if (MeloXBackdropMotion.animated) {
+                    MeloXFlowingLightBackdrop(
+                        artworkUrl = state.artworkUrl,
+                        isPlaying = state.isPlaying,
+                        mixProgress = { state.transitionProgress },
+                        mixOutgoingArtworkUrl = state.outgoingArtworkUrl
+                            .takeIf { state.isInTransition && !state.transitionHandedOff },
+                        mixIncomingArtworkUrl = state.incomingArtworkUrl
+                            .takeIf { state.isInTransition && !state.transitionHandedOff },
+                    )
+                } else {
+                    // 🔴 2026-11-30 13:2x：与 `MeloXPlayerBackgroundLayer` 同步 —— 降级档
+                    //   改成「静态模糊」：复用歌词页材质（384px 取样 + 高斯 + 饱和度），
+                    //   但只挂 1 层且不推进时钟 ⇒ 一次性光栅、稳态零重绘。
+                    MeloXLyricsArtworkBackdrop(
+                        artworkUrl = state.artworkUrl,
+                        isPlaying = false,
+                        planeOverride = 1,
+                    )
+                }
             } else if (MeloXSettingsRuntime.playerBackgroundMode == MeloXPlayerBackgroundMode.CustomImage) {
                 MeloXCustomImageBackdrop(
                     path = MeloXSettingsRuntime.customBackgroundPath,
@@ -375,6 +379,7 @@ private fun MeloXArtworkPageV3(
             ) {
                 if (drawArtwork) {
                     Artwork(
+                        fullCover = true,
                         url = state.artworkUrl,
                         modifier = Modifier
                             .fillMaxSize()
@@ -398,7 +403,9 @@ private fun MeloXArtworkPageV3(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = state.title.ifBlank { "正在播放" },
+                        text = state.title.ifBlank {
+                            stringResource(if (state.queue.isEmpty()) R.string.player_idle_title else R.string.player_now_playing)
+                        },
                         color = Color.White,
                         fontSize = 20.sp,
                         lineHeight = 24.sp,
@@ -486,7 +493,15 @@ private fun MeloXProgressControlV3(state: MeloXPlaybackUiState) {
     // ★ 统一「按压放大 + 相对拖动」：首次按下不跳值，拖动按相对位移增减。
     val sliderGesture = rememberMeloXRelativeSliderGesture()
     val trackHeight by animateDpAsState(
-        targetValue = if (scrubbing) MeloXMediaBarThicknessActive else MeloXMediaBarThickness,
+        // 🔴🔴 2026-11-13（与 SceneProgressControl 同款修复）：`scrubbing` 只在滑动
+        //   时置位 ⇒ 长按不动条不变粗，必须动手指才竖向放大。并入按住旁听态
+        //   （`sliderGesture.pressed`，由下方 [meloXRelativeSliderPress] 的
+        //   press detector 驱动）⇒ 长按 / 滑动 / 点按都立即变粗。
+        targetValue = if (scrubbing || sliderGesture.pressed) {
+            MeloXMediaBarThicknessActive
+        } else {
+            MeloXMediaBarThickness
+        },
         animationSpec = tween(120),
         label = "progress-track-height",
     )
@@ -587,52 +602,17 @@ private fun MeloXQualityChipV3(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current.applicationContext
-    val qualityClient = remember(context) {
-        NeteaseQualityClient(
-            cookieProvider = { NeteaseSessionStore.readCookie(context) },
-        )
-    }
     var expanded by remember { mutableStateOf(false) }
-    var selected by remember(context) {
-        mutableStateOf(
-            MusicQualityPreferences.read(context).also { MusicQualityRuntime.selected = it },
-        )
+    val display = playbackQualityDisplay(state)
+    val selected = display.requested
+    val displayTitle = display.chipTitle
+    var availability by remember(state.mediaId) { mutableStateOf(SongAudioAvailability.Unknown) }
+    LaunchedEffect(expanded, state.mediaId) {
+        if (!expanded || display.downloaded || availability.isKnown) return@LaunchedEffect
+        val id = state.mediaId?.toLongOrNull() ?: return@LaunchedEffect
+        availability = NeteaseQualityClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
+            .audioAvailability(id)
     }
-    var actual by remember(state.mediaId) {
-        mutableStateOf(MusicQualityRuntime.actualFor(state.mediaId?.toLongOrNull()))
-    }
-    var fallbackSource by remember(state.mediaId) {
-        mutableStateOf(CrossProviderPlaybackRuntime.sourceFor(state.mediaId?.toLongOrNull()))
-    }
-    var availability by remember(state.mediaId) {
-        mutableStateOf(SongAudioAvailability.Unknown)
-    }
-
-    LaunchedEffect(state.mediaId) {
-        val songId = state.mediaId?.toLongOrNull() ?: return@LaunchedEffect
-        availability = runCatching { qualityClient.audioAvailability(songId) }
-            .getOrDefault(SongAudioAvailability.Unknown)
-    }
-    LaunchedEffect(state.mediaId, selected) {
-        val songId = state.mediaId?.toLongOrNull() ?: return@LaunchedEffect
-        while (true) {
-            actual = MusicQualityRuntime.actualFor(songId)
-            fallbackSource = CrossProviderPlaybackRuntime.sourceFor(songId)
-            delay(750L)
-        }
-    }
-
-    val downloadedQuality = state.mediaId?.toLongOrNull()
-        ?.let { MeloXDownloadStore.get(context).downloadedQuality(it) }
-    val providerActual = state.mediaId?.let(PlaybackTrackIdentity::decode)
-        ?.let(ProviderPlaybackQualityRuntime::actualFor)
-    val qualityTitle = resolveDisplayedQuality(
-        downloaded = downloadedQuality,
-        actualFor = actual,
-        providerActual = providerActual,
-        selected = selected,
-    ).title
-    val displayTitle = fallbackSource?.let { "${it.displayName} · $qualityTitle" } ?: qualityTitle
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -706,12 +686,10 @@ private fun MeloXQualityChipV3(
                     enabled = supported,
                     text = {
                         Text(
-                            if (quality == selected) "✓ ${quality.title}" else quality.title,
+                            if (quality == selected) "✓ ${quality.displayLabel()}" else quality.displayLabel(),
                         )
                     },
                     onClick = {
-                        selected = quality
-                        actual = null
                         expanded = false
                         PlaybackCommands.changeQuality(context, quality)
                     },

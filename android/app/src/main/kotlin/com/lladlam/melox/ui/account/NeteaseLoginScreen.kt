@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -201,6 +202,10 @@ fun NeteaseLoginScreen(
             MeloXGlassIconButton(
                 symbol = MeloXSymbol.ChevronLeft,
                 onClick = onDismiss,
+                // 🔴 2026-12-14：所有返回按钮统一 40dp + 上移 2dp。
+                modifier = Modifier
+                    .size(com.lladlam.melox.ui.glass.MeloXTopBarButtonSize)
+                    .offset(y = -com.lladlam.melox.ui.glass.MeloXTopBarButtonLift),
             )
             Text(
                 text = stringResource(R.string.account_netease_phone_title),

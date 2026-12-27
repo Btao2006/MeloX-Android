@@ -7,7 +7,6 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebViewClient
-import com.lladlam.melox.BuildConfig
 import com.lladlam.melox.R
 import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
@@ -35,7 +34,6 @@ import com.lladlam.melox.core.provider.youtubemusic.mergeYouTubeCookies
 import com.lladlam.melox.core.provider.youtubemusic.normalizeYouTubeContextToken
 import com.lladlam.melox.core.provider.youtubemusic.YouTubeSession
 import com.lladlam.melox.core.provider.youtubemusic.YouTubeSessionStore
-import com.metrolist.innertube.YouTube
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -61,17 +59,19 @@ import org.json.JSONArray
 fun YouTubeLoginScreen(
     onDismiss: () -> Unit,
     onLoggedIn: () -> Unit,
+    onCommit: ((YouTubeSession, Long, YouTubeSession) -> Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var completing by remember { mutableStateOf(false) }
     var webView by remember { mutableStateOf<WebView?>(null) }
-    var visitorData by remember { mutableStateOf("") }
-    var dataSyncId by remember { mutableStateOf("") }
+    val expected = remember(context) { YouTubeSessionStore.read(context) }
+    val revision = remember(context) { YouTubeSessionStore.revision.value }
+    var verified by remember { mutableStateOf<YouTubeSession?>(null) }
     var loginError by remember { mutableStateOf<String?>(null) }
 
     fun complete(abandonIfMissing: Boolean) {
-        if (completing) return
+        if (completing || verified != null) return
         val view = webView
         if (view == null || !isYouTubeMusicPage(runCatching { view.url }.getOrNull())) {
             if (abandonIfMissing) onDismiss()
@@ -93,45 +93,15 @@ fun YouTubeLoginScreen(
                 if (abandonIfMissing) onDismiss()
                 return@launch
             }
-            visitorData = normalizeYouTubeContextToken(pair?.first)
-            dataSyncId = normalizeYouTubeContextToken(pair?.second).substringBefore("||")
-            YouTube.cookie = cookie
-            YouTube.visitorData = visitorData.takeIf(String::isNotBlank)
-            YouTube.dataSyncId = dataSyncId.takeIf(String::isNotBlank)
-            YouTube.pageId = null
             val authUser = pair?.third?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: "0"
-            YouTube.authUser = authUser
-            if (visitorData.isBlank()) {
-                YouTube.visitorData().onSuccess { fresh ->
-                    visitorData = fresh
-                    YouTube.visitorData = fresh
-                }
-            }
-            val resolvedVisitorData = visitorData
-            val resolvedDataSyncId = dataSyncId
-            // Square verifies the captured context before persisting it. A failed
-            // check must remain visible, rather than becoming a broken library.
-            val name = YouTube.accountInfo().getOrThrow().name
-            webView?.apply {
-                stopLoading()
-                clearHistory()
-            }
-            YouTubeSessionStore.write(
-                context,
-                YouTubeSession(
-                    cookie = cookie,
-                    visitorData = resolvedVisitorData,
-                    dataSyncId = resolvedDataSyncId,
-                    accountName = name,
-                    authUser = authUser,
-                ),
-            )
-            onLoggedIn()
+            val candidate = YouTubeSession(cookie, normalizeYouTubeContextToken(pair?.first),
+                normalizeYouTubeContextToken(pair?.second).substringBefore("||"), authUser = authUser)
+            verified = YouTubeSessionStore.verifyCandidate(context, candidate)
+            view.stopLoading()
           } catch (error: CancellationException) {
             throw error
           } catch (error: Exception) {
             loginError = context.getString(R.string.youtube_login_validation_failed, error.message.orEmpty().take(500))
-            YouTubeSessionStore.apply(context, force = true)
           } finally {
             completing = false
           }
@@ -142,7 +112,7 @@ fun YouTubeLoginScreen(
         val view = webView ?: return@LaunchedEffect
         while (isActive) {
             val currentUrl = runCatching { view.url }.getOrNull()
-            if (!completing && loginError == null && isYouTubeMusicPage(currentUrl) && hasYouTubeAuthCookie(youtubeSessionCookie())) {
+            if (verified == null && !completing && loginError == null && isYouTubeMusicPage(currentUrl) && hasYouTubeAuthCookie(youtubeSessionCookie())) {
                 complete(abandonIfMissing = false)
             }
             delay(600)
@@ -150,6 +120,7 @@ fun YouTubeLoginScreen(
     }
 
     BackHandler {
+        if (verified != null) { onDismiss(); return@BackHandler }
         val view = webView
         // Google's flow is several pages deep, so back should walk it rather than
         // abandoning a sign-in halfway through.
@@ -158,6 +129,25 @@ fun YouTubeLoginScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
+        verified?.let { candidate ->
+            Text("确认登录：${candidate.accountName}", Modifier.padding(16.dp))
+            MeloXGlassButton(onClick = {
+                if (!completing) {
+                    completing = true
+                    scope.launch {
+                        try {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                if (onCommit == null) YouTubeSessionStore.replaceVerified(context, expected, revision, candidate)
+                                else onCommit(expected, revision, candidate)
+                            }
+                            onLoggedIn()
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { loginError = context.getString(R.string.youtube_login_validation_failed, e.message.orEmpty().take(500)) }
+                        finally { completing = false }
+                    }
+                }
+            }, modifier = Modifier.padding(horizontal = 16.dp), style = MeloXGlassButtonStyle.BorderedProminent) { Text("保存并切换账号") }
+        }
         loginError?.let { message ->
             Text(message, Modifier.fillMaxWidth().padding(16.dp), color = MaterialTheme.colorScheme.error)
             MeloXGlassButton(
@@ -171,7 +161,6 @@ fun YouTubeLoginScreen(
         AndroidView(
             modifier = Modifier.fillMaxWidth().weight(1f),
             factory = { viewContext ->
-                if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
                 WebView(viewContext).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true

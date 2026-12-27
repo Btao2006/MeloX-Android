@@ -2,7 +2,7 @@
 
 示例包在 16 个位置注册入口，使用 12 类控件和 6 种页面模板。曲库沿用 SDK 的合成测试音。设置动作只写示例选项，密码输入仅供虚构数据演示。
 
-在 `plugin-sdk` 目录打包后，将生成的文件导入 MeloX 的「音乐源插件」并启用。
+在 `plugin-sdk` 目录打包后，将生成的文件导入 MeloX 的「插件」并启用。
 
 ```sh
 node tools/cli.mjs pack examples/ui/manifest.json examples/ui/index.ts melox-ui-demo-1.0.0.melox-plugin

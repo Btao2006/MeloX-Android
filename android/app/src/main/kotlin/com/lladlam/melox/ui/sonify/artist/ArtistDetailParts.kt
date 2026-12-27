@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.lladlam.melox.core.network.thumbnailArtwork
 import com.lladlam.melox.R
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.core.network.MeloXAlbumSummary
@@ -348,7 +349,7 @@ private fun ArtistAlbumRailCard(
 ) {
     Column(modifier.clickable(role = Role.Button, onClick = onClick)) {
         AsyncImage(
-            model = album.artworkUrl,
+            model = thumbnailArtwork(album.artworkUrl),
             contentDescription = album.name,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -421,7 +422,7 @@ internal fun ArtistLatestAlbumCard(
         verticalAlignment = Alignment.CenterVertically
     ) {
         AsyncImage(
-            model = album.artworkUrl,
+            model = thumbnailArtwork(album.artworkUrl),
             contentDescription = album.name,
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(92.dp).clip(RoundedCornerShape(10.dp))
@@ -462,7 +463,7 @@ internal fun ArtistAlbumGridCard(
 ) {
     Column(modifier.clickable(role = Role.Button, onClick = onClick)) {
         AsyncImage(
-            model = album.artworkUrl,
+            model = thumbnailArtwork(album.artworkUrl),
             contentDescription = album.name,
             contentScale = ContentScale.Crop,
             modifier = Modifier
