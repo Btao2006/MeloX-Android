@@ -1397,8 +1397,6 @@
     <string name="settings_action_enable">开启</string>
     <string name="settings_clear_analysis_cache">清空歌曲分析缓存</string>
     <string name="settings_clear_analysis_cache_confirm">确定清空所有歌曲的分析数据（BPM、节拍、能量等）？清空后智能过渡将重新分析。</string>
-    <string name="settings_player_shell">播放器外观</string>
-    <string name="settings_player_shell_classic">经典播放器（手机 / 平板 / 横屏）</string>
     <string name="settings_frosted_glass">使用毛玻璃</string>
     <string name="settings_frosted_glass_note">作用于底栏与迷你栏以外的玻璃面板（滑杆、浮层、列表卡）：关闭液态玻璃的折射、色散和交互变形，改用更省性能的普通模糊。</string>
     <string name="settings_bottom_material">底栏与迷你栏材质</string>
@@ -1697,8 +1695,6 @@
     <string name="youtube_login_network_error">无法加载 Google 登录页（%1$d：%2$s）。请检查网络或 VPN 后重试。</string>
     <string name="youtube_login_http_error">Google 登录页返回 HTTP %1$d，请稍后重试。</string>
     <string name="youtube_login_retry">重试</string>
-    <string name="settings_lyrics_qq_bracket_backing">QQ 音乐：括号歌词识别为伴唱</string>
-    <string name="settings_lyrics_qq_bracket_backing_note">整行括号（…）的内容会作为上一句的伴唱：从上一句结束时开始，结束时间沿用原歌词。</string>
     <string name="settings_listen_solo">单人模式（保持房间在线）</string>
     <string name="settings_listen_solo_note">保持一起听房间在线，但只控制本机播放：你的切歌和暂停不会影响对方，房间仍显示原来的歌。关闭后会同步回对方的当前播放。</string>
     <string name="settings_storage_playback_limit">播放缓存上限</string>

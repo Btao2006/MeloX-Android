@@ -57,6 +57,24 @@ class QqBracketBackingTest {
     }
 
     @Test
+    fun threeConsecutiveBracketLinesRemainOrderedAndNonOverlapping() {
+        val document = LyricsDocument(
+            lines = listOf(
+                line(10_000, 3_000, "主歌词"),
+                line(14_000, 2_000, "(和声一)"),
+                line(16_000, 2_000, "(和声二)"),
+                line(18_000, 2_000, "(和声三)"),
+            ),
+            source = LyricSource.QQMusic,
+        )
+        val backing = document.withQqBracketBackingVocals().lines.single().accompaniment
+        assertEquals(3, backing.size)
+        assertEquals(listOf("和声一", "和声二", "和声三"), backing.map { it.text })
+        assertEquals(listOf(13_000L, 16_000L, 18_000L), backing.map { it.timeMs })
+        assertEquals(listOf(16_000L, 18_000L, 20_000L), backing.map { it.timeMs + it.durationMs!! })
+    }
+
+    @Test
     fun firstBracketLineAndInlineParenthesesRemainMainLines() {
         val document = LyricsDocument(
             lines = listOf(

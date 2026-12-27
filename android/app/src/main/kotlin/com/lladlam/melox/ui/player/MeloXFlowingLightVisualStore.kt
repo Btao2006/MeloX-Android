@@ -106,6 +106,10 @@ internal object MeloXFlowingLightVisualStore {
         beatPulse: Float,
         pixels: IntArray?,
     ) {
+        // Fallback is a temporary decode placeholder, not a visual result. In
+        // particular, never let a cold-start prewarm replace a valid retained
+        // frame with the blue-purple fallback mesh.
+        if (palette === ArtworkDynamicPalette.Fallback) return
         val updatedKey = buildKey(
             artworkUrl, mixOutgoingArtworkUrl, mixIncomingArtworkUrl,
             meshWidth, meshHeight, saturation, brightness, reduceMotion,

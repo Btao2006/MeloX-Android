@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
+import android.content.SharedPreferences
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
@@ -86,6 +87,8 @@ internal object ArtworkDynamicPaletteProvider {
     private const val GRID = 3
     private const val TARGET_SIZE = 160
     private const val MAX_CACHE_ENTRIES = 48
+    private const val DISK_CACHE_NAME = "melox_artwork_dynamic_palette"
+    private const val DISK_CACHE_VERSION = 1
 
     /**
      * ★ 2026-12-05 「首次取色灰蓝」修复 —— `paletteFor` 提取失败后的重试延迟。
@@ -108,9 +111,17 @@ internal object ArtworkDynamicPaletteProvider {
     suspend fun paletteFor(context: Context, url: String?): ArtworkDynamicPalette {
         val source = url?.takeIf(String::isNotBlank) ?: return ArtworkDynamicPalette.Fallback
         cached(source)?.let { return it }
+        diskCached(context, source)?.let {
+            synchronized(cache) { cache[source] = it }
+            return it
+        }
 
         return withContext(Dispatchers.IO) {
             cached(source)?.let { return@withContext it }
+            diskCached(context, source)?.let {
+                synchronized(cache) { cache[source] = it }
+                return@withContext it
+            }
 
             // ★ 2026-12-05 修「未播放时背景取到 Fallback 灰蓝、播放后才正确」：
             //   第一次 `paletteFor` 经常撞在 Coil 尚未就绪/封面尚未落缓存的窗口上
@@ -145,12 +156,48 @@ internal object ArtworkDynamicPaletteProvider {
             // Do not cache transient HTTP/decoder failures. A cold start or a
             // later retry must be able to recover instead of pinning fallback
             // colors to this artwork URL for the entire process lifetime.
-            if (palette != null) synchronized(cache) { cache[source] = palette }
+            if (palette != null) {
+                synchronized(cache) { cache[source] = palette }
+                writeDisk(context, source, palette)
+            }
             palette ?: ArtworkDynamicPalette.Fallback
         }
     }
 
     private fun cached(source: String): ArtworkDynamicPalette? = synchronized(cache) { cache[source] }
+
+    /**
+     * Keep successful palette extraction across process death. Fallback is
+     * deliberately never written: a cold-start decode failure must not turn a
+     * transient blue placeholder into the permanent palette for an artwork URL.
+     */
+    private fun diskPreferences(context: Context): SharedPreferences =
+        context.applicationContext.getSharedPreferences(DISK_CACHE_NAME, Context.MODE_PRIVATE)
+
+    private fun diskKey(source: String): String = "${DISK_CACHE_VERSION}_${source.hashCode()}"
+
+    private fun diskCached(context: Context, source: String): ArtworkDynamicPalette? {
+        val prefs = diskPreferences(context)
+        val key = diskKey(source)
+        if (prefs.getString("$key.source", null) != source) return null
+        val values = prefs.getString("$key.cells", null)?.split(',') ?: return null
+        if (values.size != 9) return null
+        val cells = values.map { value -> value.toIntOrNull()?.let(::Color) ?: return null }
+        val average = prefs.getString("$key.average", null)?.toIntOrNull()?.let(::Color) ?: return null
+        val luma = prefs.getString("$key.luma", null)?.toFloatOrNull() ?: return null
+        return ArtworkDynamicPalette(cells, average, luma)
+    }
+
+    private fun writeDisk(context: Context, source: String, palette: ArtworkDynamicPalette) {
+        if (palette === ArtworkDynamicPalette.Fallback) return
+        val key = diskKey(source)
+        diskPreferences(context).edit()
+            .putString("$key.source", source)
+            .putString("$key.cells", palette.cells.joinToString(",") { it.toArgb().toString() })
+            .putString("$key.average", palette.average.toArgb().toString())
+            .putString("$key.luma", palette.luma.toString())
+            .apply()
+    }
 
     /**
      * Returns a software bitmap for [source] using Coil's existing memory/disk

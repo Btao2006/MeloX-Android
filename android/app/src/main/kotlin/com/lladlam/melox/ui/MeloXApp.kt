@@ -723,6 +723,7 @@ fun MeloXApp(
         MeloXFlowingLightBackdropPrewarm.prewarm(
             context = context,
             artworkUrl = playbackState.artworkUrl,
+            isPlaying = playbackState.isPlaying,
             outgoingArtworkUrl = playbackState.outgoingArtworkUrl
                 .takeIf { playbackState.isInTransition && !playbackState.transitionHandedOff },
             incomingArtworkUrl = playbackState.incomingArtworkUrl

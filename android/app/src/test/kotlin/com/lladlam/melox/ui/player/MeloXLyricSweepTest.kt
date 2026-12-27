@@ -40,6 +40,23 @@ class MeloXLyricSweepTest {
         for (t in 900L..1500 step 25) close(row.mask(t, 5f), rtl.mask(t, 35f))
     }
 
+    @Test fun visualGroupingKeepsAdjacentGlyphsTogetherAcrossLogicalBidiOrder() {
+        val runs = groupLyricSweepRuns(
+            listOf(
+                // Logical order is intentionally not visual order: the two LTR
+                // clusters are adjacent on screen and must share one sweep.
+                LyricSweepGlyph(1, 40f, 80f, SweepSpan(1200, 1400, 40f, 80f)),
+                LyricSweepGlyph(-1, 80f, 120f, SweepSpan(1000, 1200, 120f, 80f)),
+                LyricSweepGlyph(1, 0f, 40f, SweepSpan(1400, 1600, 0f, 40f)),
+            ),
+        )
+        assertEquals(listOf(1, -1), runs.map { it.direction })
+        assertEquals(listOf(0f, 80f), runs.map { it.left })
+        assertEquals(listOf(80f, 120f), runs.map { it.right })
+        assertEquals(2, runs.first().spans.size)
+        assertTrue(runs.all { it.spans.isNotEmpty() })
+    }
+
     @Test fun wrapAndRepeatedClusters() {
         val text = "风风é👩‍💻"
         val line = LyricLine(0, 800, text, listOf(LyricSyllable("风", 0, 200), LyricSyllable(text.drop(1), 200, 800)))
@@ -60,5 +77,26 @@ class MeloXLyricSweepTest {
             close(1f, sweepAlpha(1f, r))
         }
         assertTrue(sweepAlpha(.5f, 0f) > sweepAlpha(.5f, 1f))
+    }
+
+    @Test fun preSweepDistanceFalloff() {
+        fun gain(rows: Float) = lyricRowGain(rows * 80f, 80f, 1f, 0f, 1f)
+        close(.2912f, gain(1f))
+        close(.1768f, gain(2f))
+        close(.1404f, gain(3f))
+        close(.0624f, gain(20f))
+        close(1f, lyricRowGain(240f, 80f, 1f, 1f, 1f))
+        close(1f, lyricRowGain(240f, 80f, 0f, 0f, 1f))
+    }
+
+    @Test fun unplayedMatchesNextRowDuringFocusAndScrub() {
+        for (gain in listOf(1f, .75f, .5f, .2912f)) {
+            val floor = lyricUnplayedGain(gain, 1f, 0f)
+            close(.2912f, gain * sweepAlpha(0f, .65f, floor))
+            close(1f, sweepAlpha(1f, .65f, floor))
+        }
+        close(.2912f, lyricUnplayedGain(.1f, 1f, 1f))
+        close(1f, lyricUnplayedGain(0f, 1f, 0f))
+        close(.42f, sweepAlpha(0f, .65f, .42f))
     }
 }

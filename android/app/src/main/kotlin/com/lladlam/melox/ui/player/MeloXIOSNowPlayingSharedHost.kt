@@ -66,7 +66,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.zIndex
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -112,7 +111,6 @@ import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
 import io.github.neoruaa.glasmio.glass.rememberCrossWindowBackdrop
 import com.lladlam.melox.ui.settings.MeloXSettingsRuntime
 import com.lladlam.melox.ui.settings.MeloXPlayerBackgroundMode
-import com.lladlam.melox.ui.settings.MeloXPlayerShell
 import com.lladlam.melox.ui.settings.MeloXScreenAwakeMode
 import com.lladlam.melox.ui.settings.MeloXSettingsPreferences
 import com.lladlam.melox.ui.layout.rememberMeloXWindowInfo
@@ -1342,19 +1340,7 @@ fun MeloXIOSNowPlayingSharedHost(
                                 alpha = 1f
                             },
                     ) {
-                        if (MeloXSettingsRuntime.playerShell == MeloXPlayerShell.Classic) {
-                            MeloXClassicNowPlayingScene(
-                                state = state,
-                                page = page,
-                                onPageChanged = { destination ->
-                                    transitionSourcePage = page
-                                    page = destination
-                                },
-                                onDismiss = { if (!orientTransition.isRunning) onDismiss() },
-                                onShowActions = { showActions = true },
-                                onShowQuality = { showQuality = true },
-                            )
-                        } else MeloXIOSNowPlayingScene(
+                        MeloXIOSNowPlayingScene(
                             state = state,
                             page = page,
                             transitionSourcePage = transitionSourcePage,
@@ -1413,28 +1399,27 @@ fun MeloXIOSNowPlayingSharedHost(
 
         // Keep the artwork outside the player surface's clip and stacking
         // layer so the shared flight remains above the expanding backdrop.
-        if (MeloXSettingsRuntime.playerShell != MeloXPlayerShell.Classic) {
-                SharedArtworkDestination(
-                    state = state,
-                    page = page,
-                    onArtworkTap = {
-                        transitionSourcePage = page
-                        page = if (page == MeloXNowPlayingPage.Artwork) MeloXNowPlayingPage.Lyrics else MeloXNowPlayingPage.Artwork
-                        if (rememberPlayerPage) {
-                            MeloXSettingsPreferences.setString(context, "playback_last_page", page.name)
-                        }
-                    },
-                    expansionProgress = expansionProgressProvider,
-                    hidden = showLandscapeSkyline,
-                    // ⚠ 只在「播放页已完全展开（不在转场/收起途中）」才接管封面手势。
-                    gesturesEnabled = interactivePlayer && !showLandscapeSkyline,
-                    orientTransition = orientTransition,
-                    columnCenterProgress = columnCenterProgress,
-                    sharedTransitionScope = sharedTransitionScope,
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    closingIntent = closingIntent,
-                )
-        }
+        // The Apple Music shell always owns the shared artwork destination.
+        SharedArtworkDestination(
+            state = state,
+            page = page,
+            onArtworkTap = {
+                transitionSourcePage = page
+                page = if (page == MeloXNowPlayingPage.Artwork) MeloXNowPlayingPage.Lyrics else MeloXNowPlayingPage.Artwork
+                if (rememberPlayerPage) {
+                    MeloXSettingsPreferences.setString(context, "playback_last_page", page.name)
+                }
+            },
+            expansionProgress = expansionProgressProvider,
+            hidden = showLandscapeSkyline,
+            // ⚠ 只在「播放页已完全展开（不在转场/收起途中）」才接管封面手势。
+            gesturesEnabled = interactivePlayer && !showLandscapeSkyline,
+            orientTransition = orientTransition,
+            columnCenterProgress = columnCenterProgress,
+            sharedTransitionScope = sharedTransitionScope,
+            animatedVisibilityScope = animatedVisibilityScope,
+            closingIntent = closingIntent,
+        )
 
         CompositionLocalProvider(
             LocalMeloXBackdrop provides actionsBackdrop,

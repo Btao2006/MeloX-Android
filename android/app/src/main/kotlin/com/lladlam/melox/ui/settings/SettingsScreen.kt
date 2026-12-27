@@ -2595,19 +2595,6 @@ private fun PlayerAppearanceSettings(context: android.content.Context, source: M
             grouped = true,
         )
     }
-    Spacer(Modifier.height(18.dp))
-    LyricsStringChoiceSetting(
-        context,
-        stringResource(R.string.settings_player_shell),
-        "player_shell",
-        MeloXSettingsRuntime.playerShell.name,
-        com.lladlam.melox.ui.settings.MeloXPlayerShell.entries.map { it.name },
-    ) {
-        when (com.lladlam.melox.ui.settings.MeloXPlayerShell.valueOf(it)) {
-            com.lladlam.melox.ui.settings.MeloXPlayerShell.AppleMusic -> "Apple Music"
-            com.lladlam.melox.ui.settings.MeloXPlayerShell.Classic -> "经典播放器（手机 / 平板 / 横屏）"
-        }
-    }
     Spacer(Modifier.height(10.dp))
     // ★ 2026-12-12（用户口径）：底栏/迷你栏材质分段控件 + 毛玻璃开关**收进独立
     //   「材质」二级页**（两档液态滑块 + 液态玻璃调节）。外观页只留一行带箭头入口。
@@ -2752,7 +2739,7 @@ private fun PlayerAppearanceSettings(context: android.content.Context, source: M
                 context,
                 stringResource(R.string.settings_flowing_brightness),
                 "player_flowing_brightness",
-                1f,
+                .8f,
                 .4f..1.6f,
                 11,
             ) { "${(it * 100).toInt()}%" }
@@ -2989,7 +2976,6 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
             }
         }
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_pseudo_timing), "lyrics_pseudo_timing", false, stringResource(R.string.settings_lyrics_pseudo_timing_note), grouped = true)
-        SettingsToggleRow(context, stringResource(R.string.settings_lyrics_qq_bracket_backing), "lyrics_qq_bracket_backing", false, stringResource(R.string.settings_lyrics_qq_bracket_backing_note), grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_tap_seek), "lyrics_tap_seek", true, grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_long_press_share), "lyrics_long_press_share", true, grouped = true)
         SettingsToggleRow(

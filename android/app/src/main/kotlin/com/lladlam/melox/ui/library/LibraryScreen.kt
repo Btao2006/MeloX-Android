@@ -250,6 +250,7 @@ import com.lladlam.melox.ui.glass.glasmio.MeloXGlasmioGlassPanel
 import com.lladlam.melox.ui.glass.glasmio.MeloXChromeIconButton
 import com.lladlam.melox.ui.glass.HeartPulseVectorIcon
 import com.lladlam.melox.ui.glass.MeloXActionIcon
+import com.lladlam.melox.ui.glass.MeloXInlineIconButton
 import com.lladlam.melox.ui.glass.MeloXSwipeAction
 import com.lladlam.melox.ui.glass.MeloXSwipeActionRow
 import com.lladlam.melox.ui.glass.MeloXSymbol
@@ -1787,12 +1788,23 @@ private fun DownloadNavigationCard(title: String, subtitle: String, onClick: () 
 
 @Composable
 private fun DownloadsSubpageHeader(title: String, onBack: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 58.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(44.dp).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
-            MeloXActionIcon("‹", Modifier.size(20.dp), MaterialTheme.colorScheme.onBackground)
-        }
-        Text(title, style = MeloXTypography.title2)
-    }
+    MeloXIosTopBar(
+        title = title,
+        contentPadding = PaddingValues(horizontal = 0.dp),
+        titleStyle = MeloXTypography.title2,
+        navigation = {
+            // 下载页的二级导航与资料库其它二级页共用 Glasmio 返回按钮。
+            // MeloXInlineIconButton 内部已经统一了按钮尺寸和上移量。
+            MeloXInlineIconButton(onClick = onBack) {
+                MeloXSymbolIcon(
+                    MeloXSymbol.ChevronLeft,
+                    Modifier.size(28.dp),
+                    MaterialTheme.colorScheme.onBackground,
+                    iconSize = 24.sp,
+                )
+            }
+        },
+    )
 }
 
 private fun formatDownloadSpeed(bytesPerSecond: Long): String = when {
@@ -2333,33 +2345,22 @@ internal fun MeloXProviderArtistDetailScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                // 🔴 2026-12-14：所有返回按钮统一 40dp + 上移 2dp。
-                Modifier
-                    .size(MeloXTopBarButtonSize)
-                    .offset(y = -MeloXTopBarButtonLift)
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("‹", fontSize = 28.sp, color = MaterialTheme.colorScheme.onBackground)
-            }
-            Text(
-                artist.name,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-        }
+        MeloXIosTopBar(
+            title = artist.name,
+            contentPadding = PaddingValues(horizontal = 0.dp),
+            titleStyle = MeloXTypography.title2,
+            navigation = {
+                // 错误态也使用资料库统一的 Glasmio 二级顶栏。
+                MeloXInlineIconButton(onClick = onBack) {
+                    MeloXSymbolIcon(
+                        MeloXSymbol.ChevronLeft,
+                        Modifier.size(28.dp),
+                        MaterialTheme.colorScheme.onBackground,
+                        iconSize = 24.sp,
+                    )
+                }
+            },
+        )
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -2980,7 +2981,30 @@ private fun MeloXPlaylistDetailScreen(
     var currentUserId by remember(initialPlaylist.id) { mutableStateOf<Long?>(null) }
     var savingPlaylist by remember(initialPlaylist.id) { mutableStateOf(false) }
     var palette by remember(initialPlaylist.coverUrl) { mutableStateOf(MeloXDetailPalette.LightFallback) }
-    var sortMode by rememberSaveable(initialPlaylist.id) { mutableStateOf(MeloXPlaylistSortMode.Original) }
+    // Coil can decode the hero after the detail data is already on screen. A
+    // separate revision makes that event an immediate palette retry instead of
+    // waiting for the URL to change or for a page recreation.
+    var artworkReadyRevision by remember(initialPlaylist.id) { mutableIntStateOf(0) }
+    // Apple Music keeps the playlist sort per collection, not in the temporary
+    // composition state. Include the provider namespace so equal numeric IDs from
+    // two services never overwrite one another, and use the same key after a
+    // process restart.
+    val sortPreferenceKey = remember(initialPlaylist.id, collectionSourceId) {
+        meloXPlaylistSortPreferenceKey(collectionSourceId, initialPlaylist.id)
+    }
+    var sortMode by rememberSaveable(sortPreferenceKey) {
+        mutableStateOf(
+            runCatching {
+                MeloXPlaylistSortMode.valueOf(
+                    MeloXSettingsPreferences.string(
+                        context,
+                        sortPreferenceKey,
+                        MeloXPlaylistSortMode.Original.name,
+                    ),
+                )
+            }.getOrDefault(MeloXPlaylistSortMode.Original),
+        )
+    }
 
     DisposableEffect(showPlaylistActions, showBatchDownload, selectedTrackAction, showProviderRename, providerSyncTrack) {
         val visible = showProviderRename || providerSyncTrack != null ||
@@ -3237,8 +3261,8 @@ private fun MeloXPlaylistDetailScreen(
         displayed.creatorUserId != null && displayed.creatorUserId == currentUserId
     }
 
-    LaunchedEffect(displayed.coverUrl) {
-        palette = MeloXDetailPaletteProvider.paletteFor(displayed.coverUrl)
+    LaunchedEffect(displayed.coverUrl, artworkReadyRevision) {
+        palette = MeloXDetailPaletteProvider.paletteFor(context, displayed.coverUrl)
     }
 
     val foreground = if (palette.prefersDarkAppearance) Color.White else Color.Black
@@ -4030,10 +4054,9 @@ private fun MeloXPlaylistDetailScreen(
                             null
                         },
                         // 位图就绪 → 本页可以画了；放行 host 的那一下由下面的 LaunchedEffect 发。
-                        onArtworkReady = if (cardExpandCorner != null) {
-                            { heroArtworkReady = true }
-                        } else {
-                            null
+                        onArtworkReady = {
+                            artworkReadyRevision++
+                            if (cardExpandCorner != null) heroArtworkReady = true
                         },
                         // 液态档：hero 的随机圆钮也走 glasmio 材质；毛玻璃档传 null ⇒ 原样。
                         chromeBackdrop = if (liquidChrome) chromeBackdrop else null,
@@ -4430,7 +4453,12 @@ private fun MeloXPlaylistDetailScreen(
                     )
                 },
                 sortMode = sortMode,
-                onSortModeChanged = { sortMode = it },
+                onSortModeChanged = {
+                    sortMode = it
+                    // Commit immediately: leaving the detail page or process
+                    // death must not lose the choice just made in the menu.
+                    MeloXSettingsPreferences.setString(context, sortPreferenceKey, it.name)
+                },
                 providerCollection = isProviderCollection,
                 canDownload = canDownloadCollection,
                 onEdit = if (providerSync != null && !isAlbum) ({ showProviderRename = true }) else null,

@@ -23,6 +23,7 @@ internal object MeloXFlowingLightBackdropPrewarm {
     suspend fun prewarm(
         context: Context,
         artworkUrl: String?,
+        isPlaying: Boolean,
         outgoingArtworkUrl: String? = null,
         incomingArtworkUrl: String? = null,
     ) {
@@ -32,7 +33,11 @@ internal object MeloXFlowingLightBackdropPrewarm {
             MeloXLyricsRenderingQuality.High -> 48
         }
         val meshHeight = meshWidth * 23 / 10
-        val saturation = MeloXSettingsRuntime.flowingLightSaturation.coerceIn(0f, 2f)
+        val userSaturation = MeloXSettingsRuntime.flowingLightSaturation.coerceIn(0f, 2f)
+        // Match the live renderer's paused target. The preference itself stays
+        // in the VisualStore key, but the prewarmed pixels must not briefly use
+        // full chroma when the player is already paused.
+        val saturation = flowingLightBaseSaturation(userSaturation, if (isPlaying) 1f else .75f)
         val brightness = MeloXSettingsRuntime.flowingLightBrightness.coerceIn(.4f, 1.6f)
         val reduceMotion = MeloXSettingsRuntime.reduceMotion
 
@@ -49,6 +54,10 @@ internal object MeloXFlowingLightBackdropPrewarm {
             palettes.reduceOrNull { first, second -> first.combinedWith(second) }
                 ?: ArtworkDynamicPalette.Fallback
         }
+        // A failed decode must leave the store empty so the live renderer can
+        // retry when Coil becomes ready. Publishing fallback pixels here would
+        // make a transient cold-start failure look like a valid retained frame.
+        if (palette === ArtworkDynamicPalette.Fallback) return
 
         val pixels = withContext(Dispatchers.Default) {
             val colors = List(9) { index ->
@@ -81,7 +90,11 @@ internal object MeloXFlowingLightBackdropPrewarm {
             mixIncomingArtworkUrl = incomingArtworkUrl,
             meshWidth = meshWidth,
             meshHeight = meshHeight,
-            saturation = saturation,
+            // Store keys use the persistent preference, not the paused render
+            // scale. The mesh above intentionally uses [saturation], but a
+            // reopened paused player must still find this frame with the same
+            // key as the live renderer.
+            saturation = userSaturation,
             brightness = brightness,
             reduceMotion = reduceMotion,
             palette = palette,

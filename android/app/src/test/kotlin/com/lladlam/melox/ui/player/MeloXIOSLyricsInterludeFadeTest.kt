@@ -12,10 +12,12 @@ class MeloXIOSLyricsInterludeFadeTest {
     @Test
     fun interludeUsesNormalAnimatedFocusHandoff() {
         val effect = source.substringAfter(
-            "LaunchedEffect(colorHighlightedIndex, activeTimedLineIndexes, activeInterludeIndex, document)",
+            "LaunchedEffect(colorHighlightedIndex, activeTimedLineIndexes, activeInterludeIndex, waitingFocus, document)",
         ).substringBefore("val scrollHideThresholdPx")
 
-        assertTrue(effect.contains("handOffFocusColor(emptySet())"))
+        assertTrue(effect.contains("lyricInterludeFocusIndex("))
+        assertTrue(effect.contains("clockFocus = clockFocus"))
+        assertFalse(source.contains("handOffFocusColor(emptySet())"))
         assertFalse(effect.contains("snapTo(0f)"))
     }
 
@@ -46,6 +48,54 @@ class MeloXIOSLyricsInterludeFadeTest {
         assertEquals(0f, gap(6_740L), 0f)
         assertTrue(source.contains("easing = LyricScrollEaseOut"))
         assertTrue(source.contains("val opacity = gapProgress.value"))
+    }
+
+    @Test
+    fun dotProgressStaysBoundedAndFadesDuringClosing() {
+        fun dots(ms: Long) = lyricInterludeDotProgress(ms, 1_000L, 6_000L, 6_740L)
+
+        assertEquals(0f, dots(999L), 0f)
+        assertEquals(0f, dots(1_000L), 0f)
+        assertEquals(.5f, dots(3_500L), 0f)
+        assertEquals(1f, dots(6_000L), 0f)
+        assertEquals(.421875f, dots(6_185L), 0f)
+        assertEquals(.125f, dots(6_370L), 0f)
+        assertEquals(0f, dots(6_740L), 0f)
+        assertEquals(0f, dots(7_000L), 0f)
+    }
+
+    @Test
+    fun interludeHandoffDoesNotFallBackToTheStaleColourIndex() {
+        assertEquals(
+            4,
+            lyricInterludeFocusIndex(
+                activeInterlude = false,
+                waitingFocus = null,
+                activeTimedLines = emptySet(),
+                clockFocus = 4,
+                colourFocus = 3,
+            ),
+        )
+        assertEquals(
+            4,
+            lyricInterludeFocusIndex(
+                activeInterlude = false,
+                waitingFocus = null,
+                activeTimedLines = setOf(3),
+                clockFocus = 4,
+                colourFocus = 2,
+            ),
+        )
+        assertEquals(
+            4,
+            lyricInterludeFocusIndex(
+                activeInterlude = true,
+                waitingFocus = 4,
+                activeTimedLines = emptySet(),
+                clockFocus = 3,
+                colourFocus = 2,
+            ),
+        )
     }
 
     @Test

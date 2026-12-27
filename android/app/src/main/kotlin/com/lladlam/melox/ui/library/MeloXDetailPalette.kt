@@ -1,8 +1,11 @@
 package com.lladlam.melox.ui.library
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import java.util.LinkedHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,6 +33,8 @@ internal data class MeloXDetailPalette(
 internal object MeloXDetailPaletteProvider {
     private const val TARGET_SIZE = 160
     private const val MAX_CACHE_ENTRIES = 48
+    private const val DISK_CACHE_NAME = "melox_detail_palette"
+    private const val DISK_CACHE_VERSION = 1
     private val http = com.lladlam.melox.core.network.MeloXHttpClient.shared
     private val cache = object : LinkedHashMap<String, MeloXDetailPalette>(MAX_CACHE_ENTRIES, .75f, true) {
         override fun removeEldestEntry(
@@ -37,11 +42,19 @@ internal object MeloXDetailPaletteProvider {
         ): Boolean = size > MAX_CACHE_ENTRIES
     }
 
-    suspend fun paletteFor(url: String?): MeloXDetailPalette {
+    suspend fun paletteFor(context: Context, url: String?): MeloXDetailPalette {
         val source = url?.takeIf(String::isNotBlank) ?: return MeloXDetailPalette.LightFallback
         cached(source)?.let { return it }
+        diskCached(context, source)?.let {
+            synchronized(cache) { cache[source] = it }
+            return it
+        }
         return withContext(Dispatchers.IO) {
             cached(source)?.let { return@withContext it }
+            diskCached(context, source)?.let {
+                synchronized(cache) { cache[source] = it }
+                return@withContext it
+            }
             val palette = runCatching {
                 val request = Request.Builder()
                     .url(optimizedArtworkUrl(source))
@@ -69,12 +82,40 @@ internal object MeloXDetailPaletteProvider {
                     }
                 }
             }.getOrNull()
-            if (palette != null) synchronized(cache) { cache[source] = palette }
+            if (palette != null) {
+                synchronized(cache) { cache[source] = palette }
+                writeDisk(context, source, palette)
+            }
             palette ?: MeloXDetailPalette.LightFallback
         }
     }
 
     private fun cached(source: String): MeloXDetailPalette? = synchronized(cache) { cache[source] }
+
+    /** Persist only successful extraction results; fallback is never latched. */
+    private fun diskPreferences(context: Context): SharedPreferences =
+        context.applicationContext.getSharedPreferences(DISK_CACHE_NAME, Context.MODE_PRIVATE)
+
+    private fun diskKey(source: String): String = "${DISK_CACHE_VERSION}_${source.hashCode()}"
+
+    private fun diskCached(context: Context, source: String): MeloXDetailPalette? {
+        val prefs = diskPreferences(context)
+        val key = diskKey(source)
+        if (prefs.getString("$key.source", null) != source) return null
+        val background = prefs.getString("$key.background", null)?.toIntOrNull()?.let(::Color) ?: return null
+        val dark = prefs.getBoolean("$key.dark", false)
+        return MeloXDetailPalette(background, dark)
+    }
+
+    private fun writeDisk(context: Context, source: String, palette: MeloXDetailPalette) {
+        if (palette == MeloXDetailPalette.LightFallback || palette == MeloXDetailPalette.DarkFallback) return
+        val key = diskKey(source)
+        diskPreferences(context).edit()
+            .putString("$key.source", source)
+            .putString("$key.background", palette.background.toArgb().toString())
+            .putBoolean("$key.dark", palette.prefersDarkAppearance)
+            .apply()
+    }
 
     private fun makePalette(bitmap: Bitmap): MeloXDetailPalette {
         var r = 0.0

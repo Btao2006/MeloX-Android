@@ -1,19 +1,43 @@
 # 任务交接单（HANDOFF）
 
-## 最新交接：MeiloX 逐字扫亮与流光加色（已实施）
+## 最新交接：2026-12-27 综合修复进行中（源码已收尾，待云端验证，未提交）
 
-- `fix/music-source-login` / `f6a84d0b21` 上继续，保留用户已有交接和 `docs/MEILOX-LYRICS-PLAN.md`。本轮只动共用歌词面板、新增 `MeloXLyricSweep.kt`、`MeloXLyricSweepCanvas.kt` 和 `MeloXLyricSweepTest.kt`，本地已按计划 `6b21802`、时序与单测 `b044399`、注音 `0977f5d`、物理行遮罩 `7569226`、流光加色 `1ef5e97` 和本交接记录分笔提交；未推送或发布。下面“仅完成计划”是历史状态。
-- 主唱、注音分行和伴唱复用字素时间表，按完整排版的物理行及方向分区，二分显示时钟，首尾扩半个 M；活动区 `DST_IN` 一次，列表内容最外侧 `ADD` 到已绘背景，不重采样。局部流光与旧版 30% 单色偏好分开。焦点 1、默认非焦点 .40、浏览 .72，沿用 120 ms 交接。保持原有播放时钟、提前量、预览、逐字开关及质量策略。静态行不读逐字时钟；复用字效临时值。未动 Skyline、Eva、TextPV、队列、解析器或 AutoMix。
-- 仅 FlowingLight / AppleLyrics 的 SDR 路径加色；其他背景模式与 HDR 走普通合成。父层转场隔离、透明背景可能退化为普通合成。无法可靠匹配音节时完整显示原文。复杂字形用整段排版画字和方向遮罩，不拆字做单独弹跳、模糊和光晕。开启旧取色沿用既有缓存；不改变持久化默认值。
-- 历史队列清单不再代表当前源码。新清单 `../.libcompare/lyrics/all.sums`（1,688 项，SHA-256 `64e825556124bf4835ef8c3671b5753c26d4dd8bc09f34e43fe236dc8a6ba051`）与 `../.libcompare/rollout/fixtures.sums`（4 项）。Instabox `:app:testDebugUnitTest` 限定 UI / core.plugin / core.lyrics，107 套件 494 项，492 通过、2 跳过、0 失败；新测 5 项全过。含日文注音、伴唱时间、时间轴、间奏、跟随。测试连接末尾断开，已回查远端 Gradle 和 XML，详见 `../.libcompare/lyrics/results2.log`。
-- 云端 DebugPerf x86_64：v35 是基线、v36 是优化前探针，v38 是最终隔离样例，均不可分发。**v37 是最终无探针构建**，SHA-256 `37239f8e92ce22dddb196bddabb7ba0c51b877352f830ad39118c9b65370a0a9`。核对还原后源码、签名、CRC、R8 映射与探针标记正反向，见 `audit37.log`。构建号依据预留的文件名，不代表生成顺序。
-- 隔离 Activity 不走应用设置装载，第一次取图运行时的旧取色初值为 true。已在探针中显式切到 false 再拍，图头 `cover 0` 是真调色板、无旧混色；`cover 1` 是旧混色生效；未改持久化设置。1400ms 交换蓝橙背景，未唱区同一像素 RGB `(73,110,172)` → `(185,111,75)`；1300/1350/1400/1450/1500ms 前沿 x=125/139/152/168/182；样例回跳区域无差异，详见 `pixels38.log`。未读回播放中的封面。
-- v38 相同折行样本在无构建负载时三轮各 59 帧，旧/新 Canvas 回调耗时中位数分别 62/73、64/64、61/86 µs，当前 JVM 线程分配 752→576 B/次。分配降低，CPU 耗时有增加；不代表整页、GPU 或帧率。交付 `PhoneWork/MeloX-LyricSweep-Instabox.zip`，含原图和同帧对照。测试数据仅用隔离 Activity 与合成输入，App 正常包无测试入口。双外观、缩小面板、位置前跳/回跳已拍，不等于真实设备旋转、真实播放和 AutoMix 交接；点击实际定位、极亮背景、真机转场手感、HDR、120 Hz 仍待验。
-- 实测手动浏览、回焦、长按打开分享选择器，未发送。验收容器已停。手机交付 13 组对照、53 张原图和报告，ZIP SHA-256 `c2fead8fa9ea6fe0f9202c402a9c1ad497eba1bfa2c864ce61f66cb5faf6fa6a`。工作区可看 `/workspace/MeloX-LyricSweep-Review/`。
+本轮从 `main` / `f2aa2bb` 接手，保留原有未提交改动。当前工作树仍未提交；已做 `git diff --check` 和针对性源码静态复查，但尚未做 Gradle 构建、单元测试或 ApkSim 验收。Instabox 包装连续返回 `Connection refused`，恢复后必须优先补云端验证。持续约束：不在手机本地编译，未经用户明确要求不提交、不推送、不发布、不回传 APK。
 
-- 后续用户要求回传 ARM64 APK。提交时尚未确认打包和交付完成；以 `../.libcompare/lyrics/arm/` 的 `audit.out`、`delivery.log` 及手机文件校验为准，勿把 x86_64 样例当手机安装包。上述云端验收针对最终源码，并非逐笔编译。
+### 本轮已完成或已接线的改动
 
-## 历史计划：MeiloX 逐字歌词对齐计划（2026-12-26）
+- **歌单排序持久化：** `LibraryScreen.kt` 的排序从 Compose 局部 `rememberSaveable` 改为按 `library_playlist_sort:<sourceId>:<playlistId>` 读取和写入 `MeloXSettingsPreferences`，无源默认 `netease`；菜单选择立即写入。新增 `MeloXPlaylistSortPreferenceTest` 覆盖音源、歌单 ID 和实际枚举值隔离。
+- **强制 Apple Music 播放器：** 删除设置页 `player_shell` 选择；`MeloXSettingsPreferences` 忽略旧值并固定 `AppleMusic`；Classic 场景源码已删除，宿主中的临时 Classic 分支及相关源引用已清理。
+- **新安装默认亮度 100% → 80%：** `MeloXSettingsPreferences` 运行时默认和读取默认改为 `.8f`，设置页面滑杆默认改为 `.8f`；已有持久化值仍优先。
+- **暂停饱和度 25% 降低：** `MeloXFlowingLightBackdrop.kt` 使用 `animateFloatAsState(tween(360))`，播放目标 `1f`、暂停 `.75f`；CPU、静态、GPU、预热共享饱和度纯函数，渲染循环和 VisualStore 键使用持久化 `userSaturation`，并把 `reduceMotion` 纳入 effect/key。
+- **封面流光有效缓存：** `MeloXFlowingLightVisualStore` 拒绝发布 Fallback；预热失败不写入蓝紫占位；GPU 快照恢复 palette/phase/energy 等元数据，即使没有 CPU pixels 也可首帧恢复；新增 Fallback、GPU 无像素、reduce-motion key 和饱和度回归测试。
+- **封面调色板有效缓存：** `ArtworkDynamicPalette` 与 `MeloXDetailPalette` 在内存缓存外增加 SharedPreferences 磁盘缓存，只写成功结果，不写 Fallback。
+- **歌单详情封面就绪触发：** `LibraryScreen.kt` 增加 `artworkReadyRevision`，Hero 的 `AsyncImage.onSuccess`（及 error 回调）递增 revision，并让 `paletteFor` effect 以 `(coverUrl, artworkReadyRevision)` 重启；`MeloXDetailPaletteProvider.paletteFor` 改用 `context` 参数。
+- **括号伴唱自动识别：** `MeloXIOSLyricsPanel` 始终调用 `withQqBracketBackingVocals()`，不再读取开关；运行时兼容默认值改为 `true`，设置页手动开关移除；`QqBracketBackingTest` 新增连续三行括号回归测试。
+- **歌词等待、焦点与逐字扫亮：** 间奏起点纳入上一行全部伴唱结束时间；closing 的 dot/gap progress 现在有界且防零时长；handoff focus 优先 waiting/clock focus；`sweepRows()` 按物理位置合并相邻同方向字形并保留 bidi run 分区，补了跨 bidi 的回归测试；完整排版的英文/混排行使用 `ShapedLyricMask` 并按 `remember(layout, blurMask)` 重建。
+- **资料库 Glasmio：** 现有资料库主骨架、错误态、下载页和详情顶栏均运行在全局 `MeloXGlasmioPageBackdropHost` 或本页录制层内；未发现新增独立的自录制玻璃环。仍需云端截图确认采样范围。
+
+### 仍未完成（下一步优先）
+
+1. Instabox 恢复后同步当前工作树，运行 `git diff --check`、限定 UI/core.plugin/core.lyrics 单测和 `:app:assembleDebugPerf -PmeloxEmulator=true`；构建通过后再做 ApkSim 静态截图验收。
+2. 用测试结果确认排序、流光缓存/GPU 恢复、饱和度、间奏 progress、歌词 focus、跨 bidi sweep 和 shaped blur；若有编译错误先修复，不要在手机本地编译。
+3. 云端截图重点检查：暂停→恢复、重进播放页、无封面/取色失败、GPU 流光、浅色背景歌词亮度、英文/混排模糊及间奏 closing。
+4. 继续检查资料库下载/错误/二级页的玻璃采样矩形，确认没有采样自身；必要时用 ApkSim 补截图，不扩大功能范围。
+5. 研究并对齐 Apple Music 歌曲过渡 UI 行为；此项尚未改动。
+6. 仅用 Instabox 做静态检查、单元测试、DebugPerf 构建和 ApkSim 验收；本轮未提交、推送、发布或回传 APK。
+
+## 历史交接：歌词亮度与未播放模糊修复（用户真机反馈，未提交）
+
+- 用户已拿到前版并反馈：未播放歌词比原来亮、相邻几行被提亮、浅色背景下高亮和光晕过曝、部分未播放英文不模糊。明确要求**恢复之前的亮度逻辑、不要恢复旧版普通叠加**，封面流光混色此次不用改。前版已通过快进合并的 36 笔提交推送到 `origin/main`，HEAD `f2aa2bb`。当前工作树在 `main`，仅四个歌词源码文件有未提交修复；未推送、合并或打新标签。下面“已实施”及“未推送”记录的是前一轮状态。
+- **亮度：** 从 `f6a84d0` 的旧歌词面板恢复 `sourceDistanceOpacity`、`sourceEmphasis` 和原行增益公式；离焦行随距离衰减、拖动预览其它行回到 `.62`。恢复 `timedUnplayedAlpha`（相邻行亮度 / 当前行增益比，预览时使用绝对亮度），贯穿带注音分行、伴唱和主唱。遮罩的未开始半透明值改为该行传入的未播放系数，不再固定 `.2`。新 `lyricRowGain` / `lyricUnplayedGain` 单测覆盖每行透明度、当前行相对未唱比例及拖动预览；行级焦点过渡仍 120 ms。**`lyricLight` 仍在列表根、没有删除 `ADD`。** 行增益是像素的预乘系数，浅背景最终观感可能仍比旧普通合成亮。
+- **光晕：** 扫亮前沿仍按连续线性遮罩走，不用旧缓亮曲线。长音光晕及普通光晕仅恢复旧 `sourceGlowRevealProgress` 的裁切进度，光晕画在字形隔离层内，被同一连续带遮住。形状和整行增益独立于渐变；关闭动效仍可保留逐字遮罩，见已有参数。未扩大加色层覆盖插件/按钮，也未改封面组件或取色持久化默认值。
+- **模糊：** 此前复杂文字/混排回退整段排版时，非逐字分支遗漏 `blurMask`，含英文的行绕开模糊。新增 `ShapedLyricMask` / `blurredLyricMask`：仅对已排版的完整文本生成 ALPHA_8 字形覆盖率，再用保留原半径的 `BlurMaskFilter` / `extractAlpha` 缓存；不复用拆字坐标、不做逐帧读回，按字体/半径重建。静态行及有音节的非活动行共享；最多 4 Mi 像素的保护条件中超过上限会回退不模糊。主唱普通字形仍沿用原有 `glyphPaint` 模糊路径，英文独立字形现在正常进入该路径；未改变质量档位、边缘渐隐、内容加色和各设置开关。新实现不能保证旧版平台模糊轮廓逐像素相同，未做全设备测。
+- **云端验证：** 当前未提交源码的清单 `../.libcompare/brightness/all.sums`，1,688 Android 输入，SHA-256 `c84b8b464c88ac8cf977e2e9637ae510b78a3387cd506e8dfbaf8c4ca17ec886`；4 个 SDK 夹具同旧。限定 UI / core.plugin / core.lyrics，107 套件 **496 项，494 通过、2 跳过、0 失败**，新增 2 项亮度/预览回归（`MeloXLyricSweepTest` 共 7 项）。`verify2.log`、`test.err` 在 `../.libcompare/brightness/`。远端 `rollout/verifybrightness.log` 为实际成功日志。旧 `lyrics/all.sums`（`64e82555…`）只对应前版，勿用新改动对照旧清单。
+- **实拍：** 云端 x86_64 DebugPerf 隔离样例 v39（不可分发），`../.libcompare/brightness/afterqv39-{before,after,light}.png`。同位置「Wu」及中英混排，末行保持相同 alpha 单独检验模糊。相同窗口蓝色递减量峰值（线性差阈值不称物理半径）两行 102 → 34、102 → 90，最大相邻差 98 → 12、98 → 34。`edges.log` 是本轮实测；图 `/mnt/data/MeloX-Lyric-Blur.png` 是缩略对照，非整机真实歌曲。云源码已还原，v39 容器已停。未复测真实封面遮罩空间与 HDR/浅色不同模式上限。原始 MeiloX 风格图和最初 v37 实测仍在 `../.libcompare/lyrics/`，而本轮亮度已改，**不能拿最初对照图当作当前最终观感**。
+- **APK：** 用户要求 APK 后，构建并核对无探针 **ARM64** `rollout/arm-lyrics-c84b8b46.apk`。源码相同、DebugPerf 调试签名沿用原包，与原 `.dev` / 0.8.1 (33) 可覆盖；R8 映射含新 `blurredLyricMask`。交付 `MeloX-0.8.1-LyricSweep-BlurFix-Dev-arm64-v8a.apk`，29,463,861 字节，SHA-256 `e04f9fb70bf5314af56863c32c0232dfd315a147a5f753ad9af94705983c7b6d`。**已复制并回读校验手机 `PhoneWork`、同时存 `/mnt/data`**；下载链接为 `/mnt/data/MeloX-0.8.1-LyricSweep-BlurFix-Dev-arm64-v8a.apk`。第一轮仅给下载链接未同步复制手机，发现后已补。旧 LyricSweep（无 BlurFix）不是修复版；后续以新文件名和摘要辨别。未单独重新构建其它 ABI，未运行真机自动化。
+- **接续限制：** 继续在 Instabox 构建、运行测试及验收，不使用手机本地编译。此工作目录的 `../remote` 包装可连接已有环境，Mihomo 仅保留已有项目配置，不输出或迁移订阅/凭据。`Python`/R8 构建先前出现过打包死锁，已停指定阻塞任务并调并行池；本轮已正常完成。若出现新问题需先检查新反馈，不自行再改亮度和缩放目标。最终建议把这四个修复文件与新的证据/交接归入独立提交（用户尚未要求提交本修复）。历史安全与工作树约束仍适用。
+
+## 历史计划（前一轮）：MeiloX 逐字歌词对齐计划（2026-12-26）
 
 **下一位代理先读 [逐字歌词实施计划](docs/MEILOX-LYRICS-PLAN.md)。本轮只写了计划和本入口，未修改歌词代码、编译、测试或提交。** 用户要把计划交给下一个代理；获准实施后，按文档里的分步对照与验收清单推进。
 
