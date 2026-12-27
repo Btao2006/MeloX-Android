@@ -4917,8 +4917,7 @@ private fun MeloXStandardPlaylistHero(
         Color.Black
     }
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val screenHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
-        val artworkSize = minOf(maxWidth * .68f, screenHeight * .225f, 300.dp)
+        val artworkSize = minOf(maxWidth * 0.68f, 300.dp)
         var descriptionExpanded by remember(playlist.id) { mutableStateOf(false) }
         Column(
             modifier = Modifier
