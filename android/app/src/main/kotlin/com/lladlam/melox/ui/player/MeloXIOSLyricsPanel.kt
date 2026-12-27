@@ -648,18 +648,25 @@ private fun MeloXAppleMusicLyricsPanel(
         ),
     )
     val density = LocalDensity.current
-    val mediaId = state.mediaId
+    val transition = com.lladlam.melox.playback.MeloXAutoMixTransitionRuntime
+    val lead = transition.lyricLeadId?.takeIf { it != state.mediaId }
+    val lyricGeneration by MeloXProviderLyricsLoader.cacheGeneration.collectAsState()
+    val cachedMixLyrics = remember(lead, lyricGeneration) {
+        lead?.let { MeloXProviderLyricsLoader.mixDocument(it) }
+    }
+    val preview = cachedMixLyrics != null
+    val mediaId = if (preview) lead else state.mediaId
+    val displayPosition = if (preview) transition.incomingPositionMs else state.positionMs
 
     val automaticLyricSelectionEnabled = MeloXSettingsRuntime.automaticLyricSelectionEnabled
-    val lyricGeneration by MeloXProviderLyricsLoader.cacheGeneration.collectAsState()
     var lyrics by remember(mediaId, automaticLyricSelectionEnabled, lyricGeneration) { mutableStateOf<LyricsDocument?>(null) }
     var isLoading by remember(mediaId) { mutableStateOf(false) }
     var errorMessage by remember(mediaId) { mutableStateOf<String?>(null) }
     var shareInitialIndex by remember(mediaId) { mutableStateOf<Int?>(null) }
 
-    var anchorPositionMs by remember(mediaId) { mutableLongStateOf(state.positionMs) }
+    var anchorPositionMs by remember(mediaId) { mutableLongStateOf(displayPosition) }
     var anchorRealtimeMs by remember(mediaId) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    val renderedPositionState = remember(mediaId) { mutableLongStateOf(state.positionMs) }
+    val renderedPositionState = remember(mediaId) { mutableLongStateOf(displayPosition) }
     var holdTrackAtStart by remember(mediaId) { mutableStateOf(false) }
     var initializedMediaId by remember { mutableStateOf(mediaId) }
     var hasInitializedTrack by remember { mutableStateOf(false) }
@@ -671,9 +678,9 @@ private fun MeloXAppleMusicLyricsPanel(
     // retain its reported position.
     LaunchedEffect(mediaId) {
         val initialization = lyricsPanelPlaybackInitialization(
-            isFirstComposition = !hasInitializedTrack,
+            isFirstComposition = preview || !hasInitializedTrack,
             mediaIdChanged = hasInitializedTrack && initializedMediaId != mediaId,
-            reportedPositionMs = state.positionMs,
+            reportedPositionMs = displayPosition,
         )
         initializedMediaId = mediaId
         hasInitializedTrack = true
@@ -684,19 +691,25 @@ private fun MeloXAppleMusicLyricsPanel(
         if (initialization.resetListToStart) listState.scrollToItem(0)
     }
 
-    LaunchedEffect(state.positionMs, state.isPlaying, mediaId) {
+    LaunchedEffect(displayPosition, state.isPlaying, mediaId) {
         // ⚠ hold 期间也照样收位置回调：只冻「显示位」（renderedPositionState 归上面的时钟
         // 循环管，它 hold 期会跳过刷新），**不冻锚点**。否则歌词慢加载（红尘客栈实测
         // 13.5s）期间播放/暂停的位置全被吞掉，歌词晚到时锚点还停在初始值 —— 暂停后
         // 没有新回调进来，高亮位置会一直错着（2026-10-24 实测缺陷）。
-        anchorPositionMs = state.positionMs
+        anchorPositionMs = displayPosition
         anchorRealtimeMs = SystemClock.elapsedRealtime()
-        if (!holdTrackAtStart) renderedPositionState.longValue = state.positionMs
+        if (!holdTrackAtStart) renderedPositionState.longValue = displayPosition
     }
 
     val lyricRequestKey = lyricUiRequestKey(state, automaticLyricSelectionEnabled) + ":$lyricGeneration"
     val currentLyricRequestKey = rememberUpdatedState(lyricRequestKey)
-    LaunchedEffect(lyricRequestKey) {
+    LaunchedEffect(lyricRequestKey, mediaId, preview) {
+        if (preview) {
+            lyrics = cachedMixLyrics
+            isLoading = false
+            holdTrackAtStart = false
+            return@LaunchedEffect
+        }
         if (mediaId.isNullOrBlank()) return@LaunchedEffect
         isLoading = true
         errorMessage = null
@@ -750,7 +763,7 @@ private fun MeloXAppleMusicLyricsPanel(
     }
 
     val document = lyrics
-    SideEffect { if (active) MeloXProviderLyricsLoader.recordShownDocument(mediaId, document, lyricGeneration) }
+    SideEffect { if (active && !preview) MeloXProviderLyricsLoader.recordShownDocument(mediaId, document, lyricGeneration) }
     val pseudoTimingEnabled = MeloXSettingsRuntime.lyricPseudoTimingEnabled
     val qqBracketBackingEnabled = MeloXSettingsRuntime.qqBracketBackingVocals
     // Downloaded lyrics are re-parsed as LyricSource.Local and online QQ
@@ -863,16 +876,16 @@ private fun MeloXAppleMusicLyricsPanel(
 
     val lineIndexSeekSignal = remember(mediaId) { Channel<Unit>(Channel.CONFLATED) }
     var seekGeneration by remember(mediaId) { mutableIntStateOf(0) }
-    var previousSeekPositionMs by remember(mediaId) { mutableLongStateOf(state.positionMs) }
+    var previousSeekPositionMs by remember(mediaId) { mutableLongStateOf(displayPosition) }
     var previousSeekRealtimeMs by remember(mediaId) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(state.positionMs) {
-        if (state.positionMs != previousSeekPositionMs) {
+    LaunchedEffect(displayPosition) {
+        if (displayPosition != previousSeekPositionMs) {
             val expected = previousSeekPositionMs + if (state.isPlaying) {
                 SystemClock.elapsedRealtime() - previousSeekRealtimeMs
             } else {
                 0L
             }
-            val driftMs = state.positionMs - expected
+            val driftMs = displayPosition - expected
             if (kotlin.math.abs(driftMs) > 200L) {
                 lineIndexSeekSignal.trySend(Unit)
             }
@@ -883,7 +896,7 @@ private fun MeloXAppleMusicLyricsPanel(
             if (kotlin.math.abs(driftMs) > 1_000L) {
                 seekGeneration++
             }
-            previousSeekPositionMs = state.positionMs
+            previousSeekPositionMs = displayPosition
             previousSeekRealtimeMs = SystemClock.elapsedRealtime()
         }
     }
@@ -1830,9 +1843,9 @@ private fun MeloXAppleMusicLyricsPanel(
                             onMeasured = { measured ->
                                 if (measured > 0 && rowHeightsPx[index] != measured) rowHeightsPx[index] = measured
                             },
-                            tapSeekEnabled = MeloXSettingsRuntime.lyricTapSeekEnabled,
+                            tapSeekEnabled = !preview && MeloXSettingsRuntime.lyricTapSeekEnabled,
                             onClick = { onInterfaceInteraction(); state.seekTo(line.timeMs) },
-                            longPressShareEnabled = MeloXSettingsRuntime.lyricLongPressShareEnabled,
+                            longPressShareEnabled = !preview && MeloXSettingsRuntime.lyricLongPressShareEnabled,
                             onLongClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onInterfaceInteraction()

@@ -1525,7 +1525,8 @@ fun rememberMeloXPlaybackUiState(
         }
     }
 
-    val mixActive = MeloXAutoMixTransitionRuntime.active
+    val mixActive = MeloXAutoMixTransitionRuntime.active &&
+        (MeloXAutoMixTransitionRuntime.incomingLead || MeloXAutoMixTransitionRuntime.handedOff)
     val mixProgress = MeloXAutoMixTransitionRuntime.progress
     val mixHandedOff = MeloXAutoMixTransitionRuntime.handedOff
     val mixOutgoingArtwork = MeloXAutoMixTransitionRuntime.outgoingArtworkUrl
