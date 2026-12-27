@@ -25,6 +25,32 @@ class PluginManagerTest {
     }
     private fun registry(shared: DynamicMusicProviders) = MusicProviderRegistry(listOf(builtin), shared)
 
+    @Test fun interactiveInstallEnablesOnlyMusicAndPreservesManualDisable() {
+        val repository = MemoryRepository()
+        val ui = registry(DynamicMusicProviders())
+        val factory = PluginManager.ProviderFactory { plugin ->
+            PluginManager.LoadedProvider(object : MusicProvider {
+                override val sourceId = plugin.manifest.sourceId
+                override val displayName = plugin.manifest.name
+                override val capabilities = emptySet<MusicCapability>()
+            }, Closeable {})
+        }
+        val manager = PluginManager(repository, ui, factory)
+        manager.installFromUi(archive("1.0.0"))
+        assertNull(ui[id])
+        manager.uninstall(id)
+        manager.installFromUi(archive("1.1.0", music = true))
+        assertNotNull(ui[id])
+        assertEquals(setOf(id), repository.enabledSources())
+        manager.disable(id)
+        manager.close()
+        val restored = PluginManager(repository, ui, factory)
+        restored.restore()
+        assertEquals(PluginManager.Status.Disabled, restored.plugins.value[id]?.status)
+        assertNull(ui[id])
+        restored.close()
+    }
+
     @Test fun installEnableRestoreDisableAndUninstallUpdateSharedRegistry() {
         val repository = MemoryRepository()
         val shared = DynamicMusicProviders()
@@ -372,10 +398,10 @@ class PluginManagerTest {
         }.onFailure { failures += "$slug: $it" }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
-    private fun archive(version: String, domains: Set<String> = emptySet(), packageId: String = "org.example.test"): ByteArray {
+    private fun archive(version: String, domains: Set<String> = emptySet(), packageId: String = "org.example.test", music: Boolean = false): ByteArray {
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->
-            val manifest = """{"id":"$packageId","name":"Test","version":"$version","apiVersion":1,"entry":"index.js","capabilities":[],"networkDomains":${org.json.JSONArray(domains.toList())}}"""
+            val manifest = """{"id":"$packageId","name":"Test","version":"$version","apiVersion":1,"entry":"index.js","capabilities":${org.json.JSONArray(if (music) listOf("search") else emptyList<String>())},"networkDomains":${org.json.JSONArray(domains.toList())}}"""
             listOf("manifest.json" to manifest, "index.js" to "globalThis.meloxPlugin = {}").forEach { (name, content) ->
                 zip.putNextEntry(ZipEntry(name)); zip.write(content.toByteArray()); zip.closeEntry()
             }

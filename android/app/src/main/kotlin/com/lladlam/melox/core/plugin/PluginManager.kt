@@ -265,6 +265,13 @@ class PluginManager(
     }
     private var closed = false
 
+    /** Interactive installs only. Restores and updates retain the user's enabled state. */
+    fun installFromUi(archive: ByteArray, approvedPublisherArchive: String? = null) = synchronized(lock) {
+        val manifest = install(archive, approvedPublisherArchive)
+        if (manifest.isMusicSource) enable(manifest.sourceId)
+        manifest
+    }
+
     fun install(archive: ByteArray, approvedPublisherArchive: String? = null): PluginManifest = synchronized(lock) {
         checkOpen()
         revokeTrials()

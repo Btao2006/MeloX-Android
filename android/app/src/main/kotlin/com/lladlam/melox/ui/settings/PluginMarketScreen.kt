@@ -208,7 +208,7 @@ private fun MarketProduct(entry: PluginMarket.Entry, manager: PluginManager,
                                 try {
                                     withContext(Dispatchers.IO) {
                                         val hash = if (changed && approved) data.pkg.archiveSha256 else null
-                                        if (installed == null) manager.install(data.bytes, hash)
+                                        if (installed == null) manager.installFromUi(data.bytes, hash)
                                         else manager.update(entry.source, data.bytes, approvedManifest = manifest,
                                             approvedPublisherArchive = hash)
                                     }
@@ -220,7 +220,7 @@ private fun MarketProduct(entry: PluginMarket.Entry, manager: PluginManager,
                         Text(when {
                             busy -> "处理中…"
                             remove -> "卸载"
-                            installed == null -> "确认安装"
+                            installed == null -> if (manifest?.isMusicSource == true) "安装并启用" else "确认安装"
                             else -> "确认更新"
                         }, color = Color.White, fontWeight = FontWeight.Bold)
                     }

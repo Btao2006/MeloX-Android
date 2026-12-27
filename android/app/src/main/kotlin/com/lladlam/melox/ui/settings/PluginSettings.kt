@@ -237,7 +237,7 @@ internal fun PluginSettings(openMarket: () -> Unit) {
                                 pendingArchive = null
                                 pendingPackage = null
                                 perform {
-                                    if (previous == null) manager.install(archive, approvedHash)
+                                    if (previous == null) manager.installFromUi(archive, approvedHash)
                                     else manager.update(manifest.sourceId, archive, approvedManifest = manifest,
                                         approvedPublisherArchive = approvedHash)
                                 }
@@ -247,7 +247,7 @@ internal fun PluginSettings(openMarket: () -> Unit) {
                     enabled = manifest.apiVersion == 1 && !busy && (!changedPublisher || publisherChangeApproved),
                     modifier = Modifier.weight(1f),
                     style = MeloXGlassButtonStyle.BorderedProminent,
-                ) { Text(if (manifest.apiVersion == 2) "未开放安装" else if (previous == null) "确认安装" else "确认更新") }
+                ) { Text(if (manifest.apiVersion == 2) "未开放安装" else if (previous == null) (if (manifest.isMusicSource) "安装并启用" else "确认安装") else "确认更新") }
             }
         }
     }
