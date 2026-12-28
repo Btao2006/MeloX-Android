@@ -155,10 +155,24 @@ internal object MeloXProviderLyricsLoader {
             cache.clear()
             inFlight.clear()
             shownDocuments.clear()
+            timingKeys.clear()
         }
     }
 
     /** 屏幕上的那份歌词（可能来自 AMLL/QQ 逐字升级）；没有记录返回 null。 */
+    // Keep only a link into the existing generation-scoped LRU, not a second lyric cache.
+    private val timingKeys = object : LinkedHashMap<MusicResourceId, String>(24, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MusicResourceId, String>?) = size > MaxCachedDocuments
+    }
+
+    fun mixDocument(id: String): LyricsDocument? {
+        val resource = PlaybackTrackIdentity.decode(id)
+        return synchronized(lock) {
+            shownDocuments[id]?.takeUnless { it.isUnsynchronized || it.lines.isEmpty() }
+                ?: resource?.let { timingKeys[it] }?.let { cache[it] }?.takeUnless { it.isUnsynchronized || it.lines.isEmpty() }
+        }
+    }
+
     fun shownDocument(mediaId: String): LyricsDocument? = synchronized(lock) { shownDocuments[mediaId] }
 
     fun recordShownDocument(mediaId: String?, document: LyricsDocument?, observedGeneration: Long) {
@@ -336,6 +350,9 @@ internal object MeloXProviderLyricsLoader {
             if (!samePrivateLibrary()) throw java.io.IOException("Jellyfin 曲库或插件已切换，请重新加载歌词")
         }
         requireCurrentLibrary()
+        if (!forDownload && !snapshot.usesJellyfin) synchronized(lock) {
+            if (generation.isCurrent(snapshot.generation)) timingKeys[snapshot.resourceId] = cacheKey
+        }
         val publishUpgrade: ((LyricsDocument) -> Unit)? = onUpgrade?.let { callback ->
             { document -> if (generation.isCurrent(snapshot.generation) && samePrivateLibrary()) callback(document) }
         }

@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.sp
 import com.lladlam.melox.core.plugin.*
 import com.lladlam.melox.ui.MeloXBottomContentClearance
 import com.lladlam.melox.ui.glass.*
-import com.lladlam.melox.ui.glass.glasmio.MeloXGlasmioSearchField
 import kotlinx.coroutines.*
 
 private val blue @Composable get() = if (MaterialTheme.colorScheme.background.red > .5f)
@@ -36,8 +35,10 @@ private fun Heading(text: String) {
 
 @Composable
 private fun Retry(message: String, retry: () -> Unit) {
-    Text(message, color = MaterialTheme.colorScheme.error)
-    TextButton(onClick = retry) { Text("重试") }
+    MeloXPreferenceGroup {
+        MeloXPreferenceRow(message, showTopSeparator = false)
+        MeloXInlineAction("重试", Modifier.fillMaxWidth().padding(12.dp), retry)
+    }
 }
 
 private fun PluginMarket.Entry.action(installed: PluginManager.State?): String = when {
@@ -84,24 +85,26 @@ internal fun PluginMarketScreen(exit: () -> Unit) {
     val scope = rememberCoroutineScope()
     MeloXPinnedListPage("插件市场", exit, MeloXBottomContentClearance, listState = list) {
         item {
-            var active by remember { mutableStateOf(false) }
-            fun finish() { active = false; focus.clearFocus() }
-            MeloXGlasmioSearchField(query, {
+            MeloXLocalFilterField(query, {
+                val changed = query.text != it.text
                 query = it
-                scope.launch { list.scrollToItem(0) }
-            }, active, { active = it }, { finish() }, "搜索插件", "取消", Modifier.fillMaxWidth(),
-                onSearch = { finish() })
+                if (changed) scope.launch { list.scrollToItem(0) }
+            }, "搜索插件")
         }
         item {
             Column(Modifier.padding(top = 12.dp)) {
                 when {
                     failure != null -> Retry("无法加载插件市场 · $failure") { attempt++ }
                     entries == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                    results.isEmpty() -> {
-                        Heading("没有匹配的插件")
-                        TextButton(onClick = { query = TextFieldValue() }) { Text("清除搜索") }
+                    results.isEmpty() && term.isBlank() -> MeloXPreferenceHeading("暂无可用插件")
+                    results.isEmpty() -> MeloXPreferenceGroup {
+                        MeloXPreferenceRow("没有匹配的插件", showTopSeparator = false)
+                        MeloXInlineAction("清除搜索", Modifier.fillMaxWidth().padding(12.dp)) {
+                            query = TextFieldValue()
+                            focus.clearFocus()
+                        }
                     }
-                    else -> Heading(if (term.isBlank()) "全部插件" else "搜索结果")
+                    else -> MeloXPreferenceHeading(if (term.isBlank()) "全部插件" else "搜索结果")
                 }
             }
         }
@@ -208,7 +211,7 @@ private fun MarketProduct(entry: PluginMarket.Entry, manager: PluginManager,
                                 try {
                                     withContext(Dispatchers.IO) {
                                         val hash = if (changed && approved) data.pkg.archiveSha256 else null
-                                        if (installed == null) manager.install(data.bytes, hash)
+                                        if (installed == null) manager.installFromUi(data.bytes, hash)
                                         else manager.update(entry.source, data.bytes, approvedManifest = manifest,
                                             approvedPublisherArchive = hash)
                                     }
@@ -220,7 +223,7 @@ private fun MarketProduct(entry: PluginMarket.Entry, manager: PluginManager,
                         Text(when {
                             busy -> "处理中…"
                             remove -> "卸载"
-                            installed == null -> "确认安装"
+                            installed == null -> if (manifest?.isMusicSource == true) "安装并启用" else "确认安装"
                             else -> "确认更新"
                         }, color = Color.White, fontWeight = FontWeight.Bold)
                     }

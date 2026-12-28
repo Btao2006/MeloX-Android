@@ -35,8 +35,8 @@ import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
 import com.lladlam.melox.ui.glass.MeloXAlertDialog
 import com.lladlam.melox.ui.glass.MeloXGlassTextField
 import com.lladlam.melox.ui.glass.MeloXGlassToggle
-import com.lladlam.melox.ui.glass.MeloXIosGroupedList
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceGroup
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -60,7 +60,8 @@ private fun PluginAccountContent(expected: PluginManager.State, manager: PluginM
     val oauthStatus by PluginOAuth.status.collectAsState()
     var accounts by remember { mutableStateOf(emptyList<PluginAccountVault.Account>()) }
     var selected by remember { mutableStateOf<String?>(null) }
-    var label by remember { mutableStateOf("") }
+    val sourceAccount = manifest.isMusicSource
+    var label by remember { mutableStateOf(if (sourceAccount) manifest.name else "") }
     var token by remember { mutableStateOf("") }
     val sessionFields = remember(manifest.sourceId, authentication) { mutableStateMapOf<String, String>() }
     var busy by remember { mutableStateOf(false) }
@@ -179,13 +180,17 @@ private fun PluginAccountContent(expected: PluginManager.State, manager: PluginM
         }
     }
 
+    val linkedLogin = sourceAccount && com.lladlam.melox.ui.plugin.linkedLoginTarget(expected) != null
+    if (sourceAccount && accounts.isEmpty() && authentication.type != "oauth2Pkce" && error == null &&
+        (linkedLogin ||
+        com.lladlam.melox.core.plugin.LegacyAccountLink.linkTarget(manifest.sourceId, expected.archiveSha256, authentication) == null)) return
     Text(
-        "插件账号",
+        if (sourceAccount) "${manifest.name}账号" else "插件账号",
         Modifier.padding(start = 8.dp, top = 12.dp, bottom = 8.dp),
         style = MaterialTheme.typography.titleSmall,
     )
-    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-        MeloXIosListRow(
+    MeloXPreferenceGroup {
+        MeloXPreferenceRow(
             title = "当前账号",
             subtitle = selected?.let { id ->
                 accounts.firstOrNull { it.id == id }?.displayName ?: id
@@ -193,7 +198,7 @@ private fun PluginAccountContent(expected: PluginManager.State, manager: PluginM
             detail = if (selected == null) "未选择" else "已选择",
             showTopSeparator = false,
         )
-        MeloXIosListRow(
+        if (!sourceAccount) MeloXPreferenceRow(
             title = "凭据范围",
             subtitle = authentication.domains.joinToString(),
             subtitleMaxLines = 4,
@@ -203,7 +208,7 @@ private fun PluginAccountContent(expected: PluginManager.State, manager: PluginM
             Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            MeloXGlassTextField(
+            if (!sourceAccount) MeloXGlassTextField(
                 label,
                 { label = it },
                 Modifier.fillMaxWidth(),
@@ -214,7 +219,7 @@ private fun PluginAccountContent(expected: PluginManager.State, manager: PluginM
             val installed = state[manifest.sourceId]
             val approved = installed?.takeIf { it.status == PluginManager.Status.Enabled && it.manifest == manifest }
                 ?.let { com.lladlam.melox.core.plugin.LegacyAccountLink.linkTarget(manifest.sourceId, it.archiveSha256, authentication) }
-            if (approved != null && installed != null) {
+            if (!linkedLogin && approved != null && installed != null) {
                 Text("仅授权此插件通过宿主向 ${authentication.domains.joinToString()} 发送当前账号的登录凭据。插件不保存凭据副本，退出原账号后关联失效。更换插件包后需要重新关联，原账号仍保留。")
                 MeloXGlassButton(
                     onClick = {
@@ -228,7 +233,7 @@ private fun PluginAccountContent(expected: PluginManager.State, manager: PluginM
                     style = MeloXGlassButtonStyle.Bordered,
                 ) { Text("关联当前${approved.displayName}账号并使用") }
             }
-            when (authentication.type) {
+            if (!sourceAccount || authentication.type == "oauth2Pkce") when (authentication.type) {
                 "apiToken" -> {
                     MeloXGlassTextField(
                         token,
@@ -349,7 +354,7 @@ private fun PluginAccountContent(expected: PluginManager.State, manager: PluginM
             }
         }
         accounts.forEach { account ->
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = account.displayName,
                 subtitle = if (selected == account.id) "当前账号" else null,
                 detail = if (selected == account.id) "已选择" else "切换",
@@ -364,8 +369,12 @@ private fun PluginAccountContent(expected: PluginManager.State, manager: PluginM
                 showTopSeparator = true,
             )
         }
+        if (sourceAccount && accounts.isEmpty()) {
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            return@MeloXPreferenceGroup
+        }
         if (accounts.isEmpty()) {
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = "暂无已保存账号",
                 subtitle = "导入凭据、扫码或完成授权后会显示在这里",
                 showTopSeparator = true,

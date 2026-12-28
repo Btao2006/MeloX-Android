@@ -24,8 +24,6 @@ enum class MeloXPlayerBackgroundMode { FlowingLight, AppleLyrics, BlurredArtwork
 /** Only the two procedural modes use the flowing-light shader path. */
 internal val MeloXPlayerBackgroundMode.usesFlowingBackdrop: Boolean
     get() = this != MeloXPlayerBackgroundMode.BlurredArtwork && this != MeloXPlayerBackgroundMode.CustomImage
-enum class MeloXPlayerShell { AppleMusic, Classic }
-
 /**
  * 底栏 / 迷你栏的**材质档**（2026-11-11 用户口径：「设置 → 外观」里的材质切换）。
  *
@@ -224,7 +222,9 @@ object MeloXSettingsRuntime {
         internal set
     var flowingLightSaturation by mutableStateOf(1f)
         internal set
-    var flowingLightBrightness by mutableStateOf(1f)
+    // New installs start at the less aggressive 80% brightness. Existing
+    // preference values remain untouched by using the stored value when present.
+    var flowingLightBrightness by mutableStateOf(.8f)
         internal set
     /**
      * AutoMix boost: while two covers are being cross-faded, ramp the flowing
@@ -237,8 +237,6 @@ object MeloXSettingsRuntime {
         internal set
     /** Absolute path of the imported image used by [MeloXPlayerBackgroundMode.CustomImage]. */
     var customBackgroundPath by mutableStateOf<String?>(null)
-        internal set
-    var playerShell by mutableStateOf(MeloXPlayerShell.AppleMusic)
         internal set
     var artworkMotionEnabled by mutableStateOf(true)
         internal set
@@ -338,7 +336,9 @@ object MeloXSettingsRuntime {
     var lyricWordByWordEnabled by mutableStateOf(true)
         internal set
     var lyricPseudoTimingEnabled by mutableStateOf(false)
-    var qqBracketBackingVocals by mutableStateOf(false)
+    // Whole-line bracket vocals are recognized automatically; retain the field
+    // only for old preference/API compatibility.
+    var qqBracketBackingVocals by mutableStateOf(true)
         internal set
     var lyricTapSeekEnabled by mutableStateOf(true)
         internal set
@@ -692,7 +692,7 @@ object MeloXSettingsRuntime {
         flowingBackdropEnabled = playerBackgroundMode.usesFlowingBackdrop
         flowingLightSpeed = MeloXSettingsPreferences.float(app, "player_flowing_speed", 1f).coerceIn(.25f, 2f)
         flowingLightSaturation = MeloXSettingsPreferences.float(app, "player_flowing_saturation", 1f).coerceIn(0f, 2f)
-        flowingLightBrightness = MeloXSettingsPreferences.float(app, "player_flowing_brightness", 1f).coerceIn(.4f, 1.6f)
+        flowingLightBrightness = MeloXSettingsPreferences.float(app, "player_flowing_brightness", .8f).coerceIn(.4f, 1.6f)
         flowingLightMixBoostEnabled = MeloXSettingsPreferences.boolean(app, "player_flowing_mix_boost", false)
         // 2026-11-30（方案 A+D）：流光背景「动/静」的运行时判定。读盘 = 用户开关 + 本机
         // 自动降级结果（K20 Pro 这类撑不住「主界面 + 全屏流光」的机器直接静态）。
@@ -702,9 +702,6 @@ object MeloXSettingsRuntime {
         // Interrupted imports can leave orphan files behind; neither of them is
         // referenced by preferences anymore, so clean them once at startup.
         runCatching { MeloXCustomBackgroundStore.prune(app, customBackgroundPath) }
-        playerShell = runCatching {
-            MeloXPlayerShell.valueOf(MeloXSettingsPreferences.string(app, "player_shell", MeloXPlayerShell.AppleMusic.name))
-        }.getOrDefault(MeloXPlayerShell.AppleMusic)
         artworkMotionEnabled = MeloXSettingsPreferences.boolean(app, "player_artwork_motion", true)
         reduceMotion = MeloXSettingsPreferences.boolean(app, "reduce_motion", false)
         recedeEnabled = MeloXSettingsPreferences.boolean(app, "general_recede_enabled", false)
@@ -776,7 +773,7 @@ object MeloXSettingsRuntime {
         showLyricRomanization = MeloXSettingsPreferences.boolean(app, "lyrics_romanization", false)
         lyricWordByWordEnabled = MeloXSettingsPreferences.boolean(app, "lyrics_word_by_word", true)
         lyricPseudoTimingEnabled = MeloXSettingsPreferences.boolean(app, "lyrics_pseudo_timing", false)
-        qqBracketBackingVocals = MeloXSettingsPreferences.boolean(app, "lyrics_qq_bracket_backing", false)
+        qqBracketBackingVocals = MeloXSettingsPreferences.boolean(app, "lyrics_qq_bracket_backing", true)
         lyricTapSeekEnabled = MeloXSettingsPreferences.boolean(app, "lyrics_tap_seek", true)
         lyricLongPressShareEnabled = MeloXSettingsPreferences.boolean(app, "lyrics_long_press_share", true)
         lyricInterludeCountdownEnabled = MeloXSettingsPreferences.boolean(app, "lyrics_interlude_countdown", true)
@@ -1393,9 +1390,6 @@ object MeloXSettingsPreferences {
             }
             "player_custom_background_path" -> MeloXSettingsRuntime.customBackgroundPath =
                 value.takeIf { it.isNotBlank() }
-            "player_shell" -> MeloXSettingsRuntime.playerShell = runCatching {
-                MeloXPlayerShell.valueOf(value)
-            }.getOrDefault(MeloXPlayerShell.AppleMusic)
             "lyrics_text_pv_style" -> {
                 MeloXSettingsRuntime.textPVStyle = runCatching {
                     MeloXTextPVStyle.valueOf(value)
@@ -1441,7 +1435,6 @@ object MeloXSettingsPreferences {
     fun resetRecommendedPlayerSettings(context: Context) {
         prefs(context).edit()
             .remove("player_background_mode")
-            .remove("player_shell")
             .remove("player_flowing_backdrop")
             .remove("player_artwork_motion")
             .remove("player_background_isolation")

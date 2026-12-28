@@ -1,5 +1,12 @@
 package com.lladlam.melox.ui.messages
 
+import androidx.compose.foundation.lazy.itemsIndexed
+import io.github.neoruaa.glasmio.ui.GlasmioBadge
+import io.github.neoruaa.glasmio.ui.GlasmioBarButtonItemBadge
+import io.github.neoruaa.glasmio.ui.glasmioGroupedListRowBackground
+import com.lladlam.melox.ui.glass.MeloXInlineIconButton
+import com.lladlam.melox.ui.glass.MeloXLocalFilterField
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.lladlam.melox.ui.state.rememberRetainedPageState
 
@@ -20,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -53,7 +61,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -76,9 +87,9 @@ import com.lladlam.melox.ui.glass.MeloXGlassSelectionItem
 import com.lladlam.melox.ui.glass.MeloXGlassSelectionMenu
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSymbolIcon
-import com.lladlam.melox.ui.glass.MeloXIosGroupedList
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import com.lladlam.melox.ui.glass.meloXLiquidButton
+import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -239,18 +250,15 @@ private fun MessagesConversationList(
                 else -> LazyColumn(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
-                    item(key = "private-conversation-group") {
-                        MeloXIosGroupedList {
-                            contacts.forEachIndexed { index, contact ->
-                                MessagesConversationItem(
-                                    contact = contact,
-                                    showTopSeparator = index > 0,
-                                    onClick = { onContactSelected(contact) },
-                                )
-                            }
-                        }
+                    itemsIndexed(contacts, key = { _, contact -> contact.id }) { index, contact ->
+                        MessagesConversationItem(
+                            contact = contact,
+                            modifier = messageRowBackground(index, contacts.lastIndex),
+                            showTopSeparator = index > 0,
+                            onClick = { onContactSelected(contact) },
+                        )
                     }
                 }
             }
@@ -263,18 +271,19 @@ private fun MessageGlassIconButton(
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .size(44.dp)
-            .meloXLiquidButton(
-                shape = CircleShape,
-                surfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = .10f),
-            )
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        content()
+    MeloXInlineIconButton(onClick) { content() }
+}
+
+// Virtual rows keep a single rounded group without composing all 1,000 contacts up front.
+@Composable
+private fun messageRowBackground(index: Int, last: Int): Modifier {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        return Modifier.glasmioGroupedListRowBackground(first = index == 0, last = index == last)
     }
+    val top = if (index == 0) 20.dp else 0.dp
+    val bottom = if (index == last) 20.dp else 0.dp
+    return Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(top, top, bottom, bottom))
+        .background(MaterialTheme.colorScheme.surface)
 }
 
 @Composable
@@ -290,7 +299,7 @@ private fun MessageContactsScreen(
         NeteaseSearchClient(cookieProvider = { NeteaseSessionStore.readCookie(context) })
     }
     var contacts by rememberRetainedPageState { mutableStateOf<List<MeloXMessageContact>>(emptyList()) }
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -306,8 +315,8 @@ private fun MessageContactsScreen(
         }.onFailure { error = context.messageFailure(it, R.string.message_contacts_failed) }
         loading = false
     }
-    val filtered = remember(query, contacts) {
-        val keyword = query.trim()
+    val filtered = remember(query.text, contacts) {
+        val keyword = query.text.trim()
         if (keyword.isBlank()) contacts else contacts.filter {
             it.name.contains(keyword, ignoreCase = true) || it.signature.contains(keyword, ignoreCase = true)
         }
@@ -338,36 +347,7 @@ private fun MessageContactsScreen(
                 MeloXSymbolIcon(MeloXSymbol.Refresh, Modifier.size(21.dp), MaterialTheme.colorScheme.primary)
             }
         }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .meloXLiquidButton(
-                    shape = Capsule(),
-                    surfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = .10f),
-                )
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MeloXSymbolIcon(MeloXSymbol.Search, Modifier.size(18.dp), MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
-            Spacer(Modifier.width(9.dp))
-            BasicTextField(
-                value = query,
-                onValueChange = { query = it },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-                textStyle = androidx.compose.ui.text.TextStyle(
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 16.sp,
-                ),
-                decorationBox = { inner ->
-                    Box {
-                        if (query.isBlank()) Text(stringResource(R.string.message_search_contacts), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .45f))
-                        inner()
-                    }
-                },
-            )
-        }
+        MeloXLocalFilterField(query, { query = it }, stringResource(R.string.message_search_contacts))
         Spacer(Modifier.height(14.dp))
         when {
             loading && contacts.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -376,24 +356,18 @@ private fun MessageContactsScreen(
             error != null && contacts.isEmpty() -> Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
             filtered.isEmpty() -> Text(stringResource(R.string.message_no_contacts), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f))
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                item(key = "message-contact-group") {
-                    MeloXIosGroupedList {
-                        filtered.forEachIndexed { index, contact ->
-                            MeloXIosListRow(
-                                title = contact.name,
-                                subtitle = contact.signature.takeIf(String::isNotBlank),
-                                leading = {
-                                    AsyncImage(
-                                        model = contact.avatarUrl,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(44.dp).clip(CircleShape),
-                                    )
-                                },
-                                showTopSeparator = index > 0,
-                                onClick = { onContactSelected(contact) },
-                            )
-                        }
-                    }
+                itemsIndexed(filtered, key = { _, contact -> contact.id }) { index, contact ->
+                    MeloXPreferenceRow(
+                        title = contact.name,
+                        modifier = messageRowBackground(index, filtered.lastIndex),
+                        subtitle = contact.signature.takeIf(String::isNotBlank),
+                        leading = {
+                            AsyncImage(model = contact.avatarUrl, contentDescription = null,
+                                modifier = Modifier.size(44.dp).clip(CircleShape))
+                        },
+                        showTopSeparator = index > 0,
+                        onClick = { onContactSelected(contact) },
+                    )
                 }
             }
         }
@@ -402,11 +376,13 @@ private fun MessageContactsScreen(
 
 @Composable
 private fun MessagesConversationItem(
+    modifier: Modifier,
     contact: MeloXMessageContact,
     showTopSeparator: Boolean,
     onClick: () -> Unit,
 ) {
-    MeloXIosListRow(
+    MeloXPreferenceRow(
+        modifier = modifier,
         title = contact.name,
         subtitle = contact.latestMessage ?: contact.signature.ifBlank { stringResource(R.string.message_none) },
         leading = {
@@ -419,23 +395,37 @@ private fun MessagesConversationItem(
                     .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.08f)),
             )
         },
-        trailing = if (contact.unreadCount > 0) {
-            {
-                Box(
-                    Modifier.size(24.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        contact.unreadCount.coerceAtMost(99).toString(),
-                        fontSize = 11.sp,
-                        color = androidx.compose.ui.graphics.Color.White,
-                    )
-                }
-            }
-        } else null,
+        trailing = if (contact.unreadCount > 0) ({ MessageUnreadBadge(contact.unreadCount) }) else null,
         showTopSeparator = showTopSeparator,
         onClick = onClick,
     )
+}
+
+/** Bound the visual label on narrow rows; keep the exact localized count for accessibility. */
+@Composable
+private fun MessageUnreadBadge(count: Int) {
+    val locale = LocalConfiguration.current.locales[0]
+    val number = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    val full = remember(count, number) { number.format(count) }
+    val label = if (count > 99) number.format(99) + "+" else full
+    val colors = MaterialTheme.colorScheme
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        GlasmioBadge(GlasmioBarButtonItemBadge.badgeWithString(
+            stringValue = label,
+            contentDescription = full,
+            backgroundColor = colors.primary,
+            foregroundColor = colors.onPrimary,
+        ))
+    } else {
+        Box(
+            Modifier.widthIn(min = 24.dp).heightIn(min = 24.dp)
+                .background(colors.primary, CircleShape).padding(horizontal = 5.dp)
+                .clearAndSetSemantics { stateDescription = full },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(label, fontSize = 11.sp, maxLines = 1, color = colors.onPrimary)
+        }
+    }
 }
 
 @Composable

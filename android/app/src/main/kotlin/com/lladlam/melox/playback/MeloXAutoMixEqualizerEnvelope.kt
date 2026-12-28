@@ -32,6 +32,7 @@ internal object MeloXAutoMixEqualizerEnvelope {
 /** A PCM insert on each deck, independent of Android's session-based user EQ. */
 @UnstableApi
 internal class MeloXAutoMixEqualizerProcessor : BaseAudioProcessor() {
+    @Volatile var meter: MixPcmMeter? = null
     @Volatile var gains = MeloXAutoMixEqualizerEnvelope.Gains.Flat
     private val bands = arrayOf(PeakingBand(120.0), PeakingBand(1_500.0), PeakingBand(7_000.0))
     private var appliedGains = MeloXAutoMixEqualizerEnvelope.Gains.Flat
@@ -83,6 +84,7 @@ internal class MeloXAutoMixEqualizerProcessor : BaseAudioProcessor() {
         appliedGains = target
         output.put(inputBuffer)
         output.flip()
+        meter?.offer(output,inputAudioFormat.sampleRate,inputAudioFormat.channelCount)
     }
 
     private class PeakingBand(private val frequency: Double) {

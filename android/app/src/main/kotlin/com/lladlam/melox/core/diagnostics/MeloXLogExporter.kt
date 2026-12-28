@@ -65,6 +65,9 @@ object MeloXLogExporter {
                 appendLine(crashReports)
                 appendLine()
             }
+            appendLine("=== AutoMix 独立决策历史（当前进程） ===")
+            appendLine(AutoMixHistory.snapshot())
+            appendLine()
             appendLine("=== 当前 MeloX 进程日志 ===")
             val lines = logcat?.text.orEmpty().lineSequence().filter(String::isNotBlank).toList()
             if (lines.isEmpty()) {
@@ -123,6 +126,9 @@ object MeloXLogExporter {
                 appendLine()
                 appendLine()
             }
+            appendLine("=== AutoMix 独立决策历史（当前进程） ===")
+            appendLine(AutoMixHistory.snapshot())
+            appendLine()
             appendLine("以下为当前 MeloX 进程日志，不包含其他应用进程日志：")
             appendLine()
             append(logcat.text.ifBlank { "（当前没有可读取的应用日志）\n" })

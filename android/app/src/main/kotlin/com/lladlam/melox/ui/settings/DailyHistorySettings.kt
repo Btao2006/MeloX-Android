@@ -56,8 +56,8 @@ import com.lladlam.melox.ui.MeloXBottomContentClearance
 import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
 import com.lladlam.melox.ui.glass.MeloXGlassIconButton
-import com.lladlam.melox.ui.glass.MeloXIosGroupedList
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceGroup
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import com.lladlam.melox.ui.glass.MeloXPinnedListPage
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSystemColors
@@ -283,10 +283,10 @@ private fun DailyHistoryPage(
         // item is safe (no nested scrolling / infinite height).
         if (contentState == EmptyState.HAS_RECORD && entry != null) {
             item(key = "history-songs:$selectedKey") {
-                MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
+                MeloXPreferenceGroup {
                     val songs = entry!!.songs
                     songs.forEachIndexed { index, song ->
-                        MeloXIosListRow(
+                        MeloXPreferenceRow(
                             title = song.name,
                             subtitle = listOf(song.artists, song.album)
                                 .filter { it.isNotBlank() }

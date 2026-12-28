@@ -174,6 +174,7 @@
     <string name="player_rename_playlist">Rename</string>
     <string name="player_move_up">Move up</string>
     <string name="player_move_down">Move down</string>
+    <string name="queue_reorder_song">Reorder %1$s</string>
     <string name="plugin_playlist_reorder">Reorder playlist</string>
     <string name="player_delete_playlist">Delete playlist</string>
     <string name="player_track_count">%1$d songs</string>
@@ -1095,7 +1096,7 @@
     <string name="settings_legal_third_party">Third-party music source terms</string>
     <string name="settings_legal_remote_toggle">Allow remote compatibility config</string>
     <string name="settings_legal_remote_note">When on, MeloX checks each time the app comes to the foreground and every two hours while you keep using it. When off, it stops requesting and applying remote config.</string>
-    <string name="settings_legal_remote_footer">This only controls music sources and their features. When on, MeloX checks each time the app comes to the foreground and every two hours while it stays in the foreground.</string>
+    <string name="settings_legal_remote_footer">Manages music source compatibility and automatically downloads and displays holiday splash images. When on, MeloX checks each time the app comes to the foreground and every two hours while it stays in the foreground.</string>
     <string name="settings_privacy_data_title">On-device data and models</string>
     <string name="settings_privacy_data_body">MeloX does not upload play history, favorites, recommendation models, or account credentials. Rule-based recommendations don\'t need personalization consent. The lightweight model reads on-device listening only after you explicitly agree.</string>
     <string name="settings_privacy_algorithm">On-device models</string>
@@ -1477,8 +1478,6 @@
     <string name="settings_action_enable">Turn on</string>
     <string name="settings_clear_analysis_cache">Clear song analysis cache</string>
     <string name="settings_clear_analysis_cache_confirm">Clear analysis data for every song (BPM, beats, energy, and more)? Smart transitions will analyze them again.</string>
-    <string name="settings_player_shell">Player look</string>
-    <string name="settings_player_shell_classic">Classic player (phone, tablet, and landscape)</string>
     <string name="settings_frosted_glass">Use frosted glass</string>
     <string name="settings_frosted_glass_note">Applies to glass panels other than the bottom bar and mini player (sliders, overlays, list cards): turn off liquid-glass refraction, dispersion and interactive distortion, and use a lighter blur.</string>
     <string name="settings_bottom_material">Bottom bar and mini player material</string>
@@ -1807,7 +1806,6 @@
     <string name="youtube_login_network_error">Couldn\'t load Google sign-in (%1$d: %2$s). Check your network or VPN and retry.</string>
     <string name="youtube_login_http_error">Google sign-in returned HTTP %1$d. Try again later.</string>
     <string name="youtube_login_retry">Retry</string>
-    <string name="settings_lyrics_qq_bracket_backing">QQ Music: bracket lines as backing vocals</string>
     <string name="player_lyrics_upload">Upload this lyric version</string>
     <string name="player_lyrics_upload_done">Uploaded to the shared lyric library</string>
     <string name="player_lyrics_upload_failed">Lyrics upload failed. Try again later.</string>
@@ -1826,7 +1824,6 @@
     <string name="settings_lyrics_shared_title">Lyrics contributed</string>
     <string name="settings_lyrics_shared">Shared word-by-word lyrics</string>
     <string name="settings_lyrics_shared_note">Contributed %1$d tracks. Downloading is always on; uploading follows the cloud switch.</string>
-    <string name="settings_lyrics_qq_bracket_backing_note">Lines wrapped entirely in parentheses (…) become the backing vocal of the previous line. They start when that line ends and keep their original end time.</string>
     <string name="settings_listen_solo">Solo listening (keep room online)</string>
     <string name="settings_listen_solo_note">Keep the room online but control only this device. Your playback is not sent to the other listener, and the room keeps its current song. Turn off to sync back to the room.</string>
     <string name="settings_storage_playback_limit">Playback cache limit</string>
@@ -1934,7 +1931,7 @@
     <string name="onboarding_ui_cloud">Cloud control</string>
     <string name="onboarding_ui_enable">Agree and enable</string>
     <string name="onboarding_ui_skip">Not now</string>
-    <string name="onboarding_ui_body">Cloud control manages only music sources and related compatibility features. MeloX checks signed settings each time you open or return to the app and every two hours while it stays open. Enabling it means you accept the cloud control privacy policy. Other features work without it. You can change this choice in Settings.</string>
+    <string name="onboarding_ui_body">Cloud control manages music source compatibility and automatically downloads and displays holiday splash images. MeloX checks signed settings each time you open or return to the app and every two hours while it stays open. Enabling it means you accept the cloud control privacy policy. Other features work without it. You can change this choice in Settings.</string>
     <string name="onboarding_ui_look">Choose a style</string>
     <string name="onboarding_ui_later">Change this anytime in Settings › Appearance.</string>
     <string name="onboarding_ui_start_hint">Choose a preview to get started</string>

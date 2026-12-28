@@ -27,10 +27,10 @@ class MeloXRemoteConfigSchedulingTest {
     fun policyDisclosesUpdatedFrequency() {
         val policy = File("src/main/assets/legal/cloud-control-privacy-zh-CN.md").readText()
 
-        assertTrue(policy.contains("版本：1.2"))
+        assertTrue(policy.contains("版本：1.3"))
         assertTrue(policy.contains("每次应用从后台进入前台时都会检查一次"))
         assertTrue(policy.contains("每两小时检查一次"))
         assertFalse(policy.contains("每 24 小时"))
-        assertEquals("1.2-2026-08-25", MeloXRemoteConfigConsent.PolicyVersion)
+        assertEquals("1.3-2026-12-25", MeloXRemoteConfigConsent.PolicyVersion)
     }
 }

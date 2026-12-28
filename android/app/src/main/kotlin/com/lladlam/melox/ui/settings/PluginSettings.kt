@@ -51,8 +51,8 @@ import com.lladlam.melox.ui.glass.MeloXAlertDialog
 import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
 import com.lladlam.melox.ui.glass.MeloXGlassToggle
-import com.lladlam.melox.ui.glass.MeloXIosGroupedList
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceGroup
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -237,7 +237,7 @@ internal fun PluginSettings(openMarket: () -> Unit) {
                                 pendingArchive = null
                                 pendingPackage = null
                                 perform {
-                                    if (previous == null) manager.install(archive, approvedHash)
+                                    if (previous == null) manager.installFromUi(archive, approvedHash)
                                     else manager.update(manifest.sourceId, archive, approvedManifest = manifest,
                                         approvedPublisherArchive = approvedHash)
                                 }
@@ -247,7 +247,7 @@ internal fun PluginSettings(openMarket: () -> Unit) {
                     enabled = manifest.apiVersion == 1 && !busy && (!changedPublisher || publisherChangeApproved),
                     modifier = Modifier.weight(1f),
                     style = MeloXGlassButtonStyle.BorderedProminent,
-                ) { Text(if (manifest.apiVersion == 2) "未开放安装" else if (previous == null) "确认安装" else "确认更新") }
+                ) { Text(if (manifest.apiVersion == 2) "未开放安装" else if (previous == null) (if (manifest.isMusicSource) "安装并启用" else "确认安装") else "确认更新") }
             }
         }
     }
@@ -358,15 +358,15 @@ internal fun PluginSettings(openMarket: () -> Unit) {
     }
 
     Column(Modifier.fillMaxWidth()) {
-        MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-            MeloXIosListRow(
+        MeloXPreferenceGroup {
+            MeloXPreferenceRow(
                 title = "插件市场",
                 subtitle = "从 MeloX-Third 下载插件",
                 detail = "浏览",
                 onClick = if (busy) null else openMarket,
                 showTopSeparator = false,
             )
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(R.string.settings_ui_import),
                 detail = if (busy) stringResource(R.string.settings_ui_busy) else stringResource(R.string.settings_ui_choose),
                 onClick = if (busy) null else ({
@@ -378,17 +378,17 @@ internal fun PluginSettings(openMarket: () -> Unit) {
                 }),
                 showTopSeparator = true,
             )
-            MeloXIosListRow(title="管理只读插件（V2）", detail="审核 / 会话 / 已保存的禁用包",
+            MeloXPreferenceRow(title="管理只读插件（V2）", detail="审核 / 会话 / 已保存的禁用包",
                 onClick=if(busy)null else ({catalogArchive=null;catalogOpen=true}),showTopSeparator=true)
             val legacy=plugins.values.filter{it.manifest.apiVersion!=2}
             if (legacy.isEmpty()) {
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = stringResource(R.string.settings_ui_empty),
                     showTopSeparator = true,
                 )
             } else {
                 legacy.sortedBy { it.manifest.sourceId.value }.forEach { plugin ->
-                    MeloXIosListRow(
+                    MeloXPreferenceRow(
                         title = plugin.manifest.name,
                         onClick = { selectedPluginId = plugin.manifest.sourceId },
                         showTopSeparator = true,
@@ -411,8 +411,8 @@ internal fun PluginSettings(openMarket: () -> Unit) {
         }
         recoveryError?.let { message ->
             Spacer(Modifier.height(12.dp))
-            MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-                MeloXIosListRow(
+            MeloXPreferenceGroup {
+                MeloXPreferenceRow(
                     title = "启用状态恢复失败",
                     showTopSeparator = false,
                 )
@@ -430,8 +430,8 @@ internal fun PluginSettings(openMarket: () -> Unit) {
         }
         damaged.forEach { item ->
             Spacer(Modifier.height(12.dp))
-            MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-                MeloXIosListRow(
+            MeloXPreferenceGroup {
+                MeloXPreferenceRow(
                     title = if (item.storageKey?.endsWith(".transaction") == true) {
                         "插件更新恢复失败"
                     } else "已隔离损坏包",
@@ -527,17 +527,17 @@ private fun PluginDetailDialog(
                 .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
         ) {
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = "状态",
                 detail = statusText,
                 showTopSeparator = false,
             )
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = "版本",
                 detail = manifest.version,
                 showTopSeparator = true,
             )
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = "用途",
                 detail = when {
                     manifest.isMusicSource -> "音乐源"
@@ -547,7 +547,7 @@ private fun PluginDetailDialog(
                 showTopSeparator = true,
             )
             if (PluginCapability.Search in manifest.capabilities) {
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = "跨来源搜索",
                     trailing = {
                         MeloXGlassToggle(
@@ -565,7 +565,7 @@ private fun PluginDetailDialog(
             if (compatibility != null &&
                 compatibility.isTrusted(plugin.archiveSha256) && plugin.status == PluginManager.Status.Enabled) {
                 val useForLegacy by compatibility.enabled.collectAsState()
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = "用插件播放旧${compatibility.legacy.displayName}记录",
                     subtitle = "已有下载优先，开关可随时关闭",
                     trailing = {
@@ -651,7 +651,7 @@ private fun PluginDetailDialog(
                     plugin.status != PluginManager.Status.Enabled) continue
                 binding.initialize(context)
                 val enabled by binding.enabled.collectAsState()
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = title,
                     trailing = {
                         MeloXGlassToggle(checked = enabled, enabled = !busy,
@@ -665,7 +665,7 @@ private fun PluginDetailDialog(
                 plugin.status == PluginManager.Status.Enabled) {
                 lyricCompatibility.initialize(context)
                 val enabled by lyricCompatibility.enabled.collectAsState()
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = "用插件读取旧${lyricCompatibility.legacy.displayName}记录的歌词",
                     trailing = {
                         MeloXGlassToggle(checked = enabled, enabled = !busy,
@@ -675,9 +675,9 @@ private fun PluginDetailDialog(
                 )
             }
             if (manifest.usesLan) PluginLanSettings(manifest, manager, busy)
-            PluginUiEntries(PluginUiSlot.PluginDetails, owner = manifest.sourceId, compact = true)
+            if (!manifest.isMusicSource) PluginUiEntries(PluginUiSlot.PluginDetails, owner = manifest.sourceId, compact = true)
             plugin.error?.let { error ->
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = "运行状态",
                     detail = PluginErrors.message(error),
                     showTopSeparator = true,
@@ -718,7 +718,8 @@ private fun PluginDetailDialog(
                     style = MeloXGlassButtonStyle.Destructive,
                 ) { Text("卸载插件") }
             }
-            PluginAccounts(plugin, manager)
+            if (!manifest.isMusicSource) PluginAccounts(plugin, manager)
+            else Text("请前往「音乐服务 → 音乐源」使用此音源和管理账号。")
         }
         Row(
             Modifier.fillMaxWidth().padding(top = 12.dp),

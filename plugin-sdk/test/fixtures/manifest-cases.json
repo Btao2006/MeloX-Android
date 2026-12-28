@@ -9,6 +9,11 @@
     "networkDomains": ["example.com"]
   },
   "cases": [
+    {"name": "login methods ['phone:qqSms', 'qr:qqQr', 'qr:wechatQr']", "patch": {"capabilities": ["search", "ui"], "contributions": [{"id": "login", "title": "Login", "slot": "pluginDetails"}], "loginMethods": ["phone:qqSms", "qr:qqQr", "qr:wechatQr"]}, "valid": true},
+    {"name": "login methods ['qr:entry:login']", "patch": {"capabilities": ["search", "ui"], "contributions": [{"id": "login", "title": "Login", "slot": "pluginDetails"}], "loginMethods": ["qr:entry:login"]}, "valid": true},
+    {"name": "login methods ['qr:entry:unknown']", "patch": {"capabilities": ["search", "ui"], "contributions": [{"id": "login", "title": "Login", "slot": "pluginDetails"}], "loginMethods": ["qr:entry:unknown"]}, "valid": false},
+    {"name": "login methods ['web:https://example.com']", "patch": {"capabilities": ["search", "ui"], "contributions": [{"id": "login", "title": "Login", "slot": "pluginDetails"}], "loginMethods": ["web:https://example.com"]}, "valid": false},
+    {"name": "login methods ['qr:qqQr', 'qr:qqQr']", "patch": {"capabilities": ["search", "ui"], "contributions": [{"id": "login", "title": "Login", "slot": "pluginDetails"}], "loginMethods": ["qr:qqQr", "qr:qqQr"]}, "valid": false},
     {"name": "collection exclusions: one exclusion", "patch": {"capabilities": ["userLibrary"], "unsupportedLibraryCollections": ["savedAlbums"]}, "valid": true},
     {"name": "collection exclusions: both exclusions", "patch": {"capabilities": ["userLibrary"], "unsupportedLibraryCollections": ["savedAlbums", "followedArtists"]}, "valid": true},
     {"name": "collection exclusions: wrong type", "patch": {"capabilities": ["userLibrary"], "unsupportedLibraryCollections": "savedAlbums"}, "valid": false},

@@ -79,6 +79,7 @@ data class MeloXRemoteConfig(
     val rules: MeloXRemoteRules,
     val updatePatches: List<MeloXRemoteUpdatePatch>,
     val securityUpdate: MeloXRemoteSecurityUpdate,
+    val seasonalCovers: List<SeasonalCover> = emptyList(),
 ) {
     fun appliesTo(versionCode: Int): Boolean = versionCode in minVersionCode..maxVersionCode
 
@@ -157,6 +158,7 @@ data class MeloXRemoteConfig(
                 rules = parseRules(root.optJSONObject("rules")),
                 updatePatches = parseUpdatePatches(root.optJSONArray("updatePatches")),
                 securityUpdate = securityUpdate,
+                seasonalCovers = SeasonalCover.parse(root.optJSONArray("seasonalCovers")),
             )
         }
     }

@@ -481,12 +481,6 @@ internal fun MeloXIOSNowPlayingScene(
         derivedStateOf { pageTransition.isRunning }
     }
 
-    // ★ 2026-10-22 第二轮：转屏那条时间线也要参与降档（判据本体在函数作用域，
-    //   因为横屏那套布局同样要吃它，见 `orientationAnimating` 的注释）。
-    //   两个来源合成一个布尔（首尾各变一次），消费点（两块玻璃的 blurRadius、
-    //   队列四键胶囊）都只读它。
-    val motionAnimating = pageAnimating || orientationAnimating
-
     LaunchedEffect(pageAnimating) { MeloXUiMotionRuntime.pageTransition = pageAnimating }
 
     // ⚠⚠⚠ 2026-10-22 动画流畅度：下面这 10 个值**一律不 `by` 解包**。
@@ -872,13 +866,10 @@ internal fun MeloXIOSNowPlayingScene(
                         //   静置 3 秒后随底部条一起淡出，列表顺势铺满整屏；交互即唤回。
                         //   竖屏恒 true ⇒ 按钮常驻（竖屏不占多少纵向空间，也不存在"每屏歌太少"）。
                         modeControlsVisible = if (isLandscape) bottomControlsVisible else true,
-                        // ★ 横屏紧凑：四个按钮高度 64→52dp，给列表让出约 12dp ≈ 多看到近半首歌。
                         compact = isLandscape,
                         // ★ 归零点 = 面板顶沿（隐藏时 0）。列表因此不需要为面板留 padding：
                         //   面板区域内恒透明，面板上方 32dp 内行溶解（见 `queueEdgeFade`）。
                         fadeBottomTerminal = queueFadeTerminal,
-                        // ★ 页间 / 转屏运动期间把这块胶囊的背景模糊降一档（见形参注释）。
-                        motionAnimating = motionAnimating,
                     )
                 }
             }
@@ -1144,11 +1135,6 @@ internal fun MeloXIOSNowPlayingScene(
             //   ⇒ 传的是同一个 `transitionInFlightState`（`expansionProgress < 0.999f`），
             //     与竖屏**完全同源**，不引入新判据、不改任何曲线与几何。
             shellTransitioning = shellTransitioning,
-            // 转屏时竖横两套同场 ⇒ 横屏这半边的模糊也要降档（见形参注释）。
-            // ⚠ 这里只能用 `orientationAnimating`：横屏分支在竖屏那棵 lambda 之外，
-            //   `motionAnimating`（含 `pageAnimating`）不在作用域内。横屏内部的页间切换
-            //   走的是它自己那套 AnimatedContent，不在本条判据覆盖范围内。
-            motionAnimating = orientationAnimating,
             // ★ 2026-10-25：塌缩期间横屏侧也停掉 np-controls 形变（见 Scene 内说明）。
             npControlsMorphEnabled = !closingPlayer.value,
             sharedTransitionScope = sharedTransitionScope,
@@ -1612,14 +1598,6 @@ private fun MeloXIOSLandscapeNowPlayingScene(
     columnCenterProgress: () -> Float = { 0f },
     // ★ 2026-10-23：开 / 闭播放页的 morph 判据，透传给横屏歌词面板（见外层同名形参）。
     shellTransitioning: State<Boolean> = MeloXLyricsNeverTransitioning,
-    /**
-     * 播放页是否正在运动（页间切换 / 横竖屏切换，2026-10-22）。
-     *
-     * 横屏这套布局自己没有 transition 句柄（那条时间线在 Scene 里），但转屏时竖横
-     * **两套同时在画** ⇒ 横屏这块四键胶囊的模糊也得跟着降档，否则「双份全价」只减了一半。
-     * 默认 `false` = 不传即逐像素不变。
-     */
-    motionAnimating: Boolean = false,
     // ★ 2026-10-25：塌缩期间横屏这半边的 `np-controls` 也要停掉形变（与竖屏侧同理）。
     //   默认 true ⇒ 其它调用点逐像素不变。
     npControlsMorphEnabled: Boolean = true,
@@ -2099,9 +2077,6 @@ private fun MeloXIOSLandscapeNowPlayingScene(
                                             ),
                                         showSongHeader = false,
                                         interactive = true,
-                                        // 双栏右列同样是横屏几何 ⇒ 与手机横屏同一档紧凑
-                                        // （四键栏 64 → 30dp）。右列没有常驻控件面板，
-                                        // 少这一档会让横屏双栏比手机横屏多占 34dp。
                                         compact = true,
                                         // ★ 底部渐隐（2026-10-21，学竖屏队列页的 `fadeBottomTerminal`）：
                                         //   · 竖屏让位量 = 控制条高 279dp + 手势条安全区；
@@ -2119,10 +2094,6 @@ private fun MeloXIOSLandscapeNowPlayingScene(
                                         // ★ G3：车机三键搬到左列封面下方 ⇒ 右列底部又无浮层，
                                         //   归零点回到 20dp，与其它档逐像素一致。
                                         fadeBottomTerminal = 20.dp,
-                                        // ★ 2026-10-22：横屏四键胶囊同样吃运动期降档。
-                                        //   转屏时竖横两套都在场，两块胶囊的模糊是**同时**在算的
-                                        //   ⇒ 这是「横竖屏切换百分百卡」里的一分子。
-                                        motionAnimating = motionAnimating,
                                     )
                                 }
                             }

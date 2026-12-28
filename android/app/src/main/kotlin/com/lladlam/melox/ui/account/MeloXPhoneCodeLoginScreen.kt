@@ -86,7 +86,7 @@ fun MeloXPhoneCodeLoginScreen(
     onClose: () -> Unit,
     onSendCode: suspend (countryCode: String, phone: String) -> Result<Unit>,
     onSubmitCode: suspend (countryCode: String, phone: String, code: String) -> Result<Unit>,
-    onWebLogin: () -> Unit,
+    onWebLogin: (() -> Unit)?,
     onQrLogin: (() -> Unit)? = null,
     webFallbackEmphasis: Boolean = false,
     initialPhone: String = "",
@@ -360,7 +360,7 @@ fun MeloXPhoneCodeLoginScreen(
                     }
                 }
             }
-            TextButton(
+            if (onWebLogin != null) TextButton(
                 onClick = onWebLogin,
                 modifier = Modifier
                     .fillMaxWidth()

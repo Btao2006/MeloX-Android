@@ -8,6 +8,6 @@ internal enum class PluginCatalogSurface {
         Search -> listOf("songs", "playlists", "albums", "artists")
         Home -> listOf("home", "playlists", "rankings")
         Explore -> listOf("rankings", "playlists", "home")
-        Library -> listOf("library", "localTracks", "localPlaylists", "savedAlbums", "followedArtists")
+        Library -> listOf("library", "localTracks", "localPlaylists", "daily", "savedAlbums", "followedArtists")
     }.filter { it in available }
 }

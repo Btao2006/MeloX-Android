@@ -13,6 +13,14 @@ object MeloXAutoMixTransitionRuntime {
     private val handler = Handler(Looper.getMainLooper())
     private val clearAfterHandoff = Runnable(::clearNow)
 
+    var leadId by mutableStateOf<String?>(null)
+        private set
+    val incomingLead get() = leadId != null
+    var lyricLeadId by mutableStateOf<String?>(null)
+        private set
+    fun lead(id: String?) { leadId = id }
+    fun leadLyrics(id: String?) { lyricLeadId = id }
+
     var active by mutableStateOf(false)
         private set
     var progress by mutableFloatStateOf(0f)
@@ -34,6 +42,8 @@ object MeloXAutoMixTransitionRuntime {
 
     fun begin(outgoing: androidx.media3.common.MediaItem?, incoming: androidx.media3.common.MediaItem?) {
         handler.removeCallbacks(clearAfterHandoff)
+        leadId = null
+        lyricLeadId = null
         outgoingArtworkUrl = outgoing?.mediaMetadata?.artworkUri?.toString()
             ?: outgoing?.mediaMetadata?.extras?.getString(PlaybackTrackIdentity.ArtworkExtra)
         incomingArtworkUrl = incoming?.mediaMetadata?.artworkUri?.toString()
@@ -57,6 +67,7 @@ object MeloXAutoMixTransitionRuntime {
 
     fun handoff() {
         progress = 1f
+        lyricLeadId = leadId
         handedOff = true
         handler.removeCallbacks(clearAfterHandoff)
         handler.postDelayed(clearAfterHandoff, EXIT_DURATION_MS)
@@ -68,6 +79,8 @@ object MeloXAutoMixTransitionRuntime {
     }
 
     private fun clearNow() {
+        leadId = null
+        lyricLeadId = null
         active = false
         progress = 0f
         handedOff = false

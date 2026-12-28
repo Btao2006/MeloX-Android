@@ -1,5 +1,6 @@
 package com.lladlam.melox.ui.settings
 
+import com.lladlam.melox.ui.glass.MeloXTaskProgress
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -335,6 +336,9 @@ private fun ModelRow(
                 manifest != null -> PanelButton(stringResource(R.string.autosync_model_delete), onClick = onDeleteRequest)
                 else -> PanelButton(stringResource(R.string.autosync_model_download), onClick = onDownload)
             }
+        }
+        if (busy || precisionBusy || (pack.language == "ja" && dictionaryBusy)) {
+            MeloXTaskProgress(progress, Modifier.padding(top = 8.dp))
         }
         if (deleteConfirming && !busy) {
             Text(

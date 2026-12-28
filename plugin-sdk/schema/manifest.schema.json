@@ -30,6 +30,7 @@
   "type": "object",
   "required": ["id", "name", "version", "apiVersion", "entry", "capabilities"],
   "properties": {
+    "loginMethods": {"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,"items":{"type":"string","anyOf":[{"enum":["phone:neteaseSms", "web:neteaseWeb", "qr:neteaseQr", "phone:qqSms", "qr:qqQr", "qr:wechatQr", "phone:kuwoSms", "qr:kugouQr", "qr:qishuiCar", "web:youtubeWeb", "web:spotifyWeb", "web:oauth2Pkce"]},{"pattern":"^qr:entry:.+$"}]}},
     "author": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" },
     "homepage": { "type": "string", "maxLength": 2048 },
     "id": { "type": "string", "maxLength": 121, "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.[a-z0-9]+(?:-[a-z0-9]+)*)+$" },

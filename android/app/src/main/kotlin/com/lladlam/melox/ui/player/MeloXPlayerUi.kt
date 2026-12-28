@@ -199,6 +199,8 @@ data class MeloXQueueEntry(
     val artworkUrl: String?,
     val durationMs: Long = 0L,
     val origin: MeloXQueueOrigin = MeloXQueueOrigin.Base,
+    // Media3 中的原值可能缺失或重复；entryId 是列表实际使用的唯一键。
+    val sourceEntryId: String? = entryId,
 )
 
 @Stable
@@ -791,20 +793,23 @@ class MeloXPlaybackUiState internal constructor(private val appContext: Context)
     }
 
     private fun buildQueue(player: Player): List<MeloXQueueEntry> {
-        // The same track can legitimately sit in the queue more than once (queued
-        // twice by hand, or re-added by the smart queue), which repeats the stored
-        // entry id. LazyColumn keys must be unique or Compose throws at draw time,
-        // so a repeated id is suffixed with its position.
+        // Reuse the moved row's UI key on the coalesced timeline refresh, including legacy
+        // items without an ID and repeated copies of the very same MediaItem.
         val usedEntryIds = HashSet<String>()
         return List(player.mediaItemCount) { index ->
             val item = player.getMediaItemAt(index)
             val metadata = item.mediaMetadata
-            val rawEntryId = metadata.extras?.getString(PlaybackCommands.QUEUE_ENTRY_ID_KEY)
-                ?: "${item.mediaId}@$index"
-            val entryId = if (usedEntryIds.add(rawEntryId)) rawEntryId else "$rawEntryId@$index"
+            val sourceId = metadata.extras?.getString(PlaybackCommands.QUEUE_ENTRY_ID_KEY)
+            val previous = queue.getOrNull(index)
+            val candidate = if (previous != null && previous.mediaId == item.mediaId && previous.sourceEntryId == sourceId) {
+                previous.entryId
+            } else sourceId
+            val entryId = if (candidate != null && usedEntryIds.add(candidate)) candidate
+                else java.util.UUID.randomUUID().toString().also { usedEntryIds.add(it) }
             MeloXQueueEntry(
                 index = index,
                 entryId = entryId,
+                sourceEntryId = sourceId,
                 mediaId = item.mediaId,
                 title = metadata.extras?.getString("melox.system.original_title")
                     ?: metadata.title?.toString().orEmpty().ifBlank { appContext.getString(R.string.player_unknown_song) },
@@ -1332,12 +1337,28 @@ class MeloXPlaybackUiState internal constructor(private val appContext: Context)
         systemVolumeReceiver = null
     }
 
-    fun moveQueueItem(from: Int, to: Int) {
-        val player = controller ?: return
-        if (from == player.currentMediaItemIndex || from !in 0 until player.mediaItemCount) return
-        val safeTarget = to.coerceIn(player.currentMediaItemIndex + 1, player.mediaItemCount - 1)
-        if (from != safeTarget) player.moveMediaItem(from, safeTarget)
-        refresh(rebuildQueue = true)
+    internal fun moveQueueItem(fromKey: Any, toKey: Any): Boolean {
+        val player = controller ?: return false
+        val snapshot = queue
+        val move = resolveQueueMove(snapshot, currentIndex, fromKey, toKey) ?: return false
+        // Timeline updates are coalesced. Never apply a UI index to a newer queue.
+        if (!player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS) ||
+            player.currentMediaItemIndex != currentIndex || player.mediaItemCount != snapshot.size
+        ) return false
+        for (index in listOf(move.from, move.to)) {
+            val item = player.getMediaItemAt(index)
+            val extras = item.mediaMetadata.extras
+            if (item.mediaId != snapshot[index].mediaId ||
+                extras?.getString(PlaybackCommands.QUEUE_ENTRY_ID_KEY) != snapshot[index].sourceEntryId ||
+                (extras?.getString(PlaybackCommands.QUEUE_ORIGIN_KEY) == PlaybackCommands.QUEUE_ORIGIN_MANUAL) !=
+                    (snapshot[index].origin == MeloXQueueOrigin.Manual)
+            ) return false
+        }
+        player.moveMediaItem(move.from, move.to)
+        // Reorderable needs the new order before onMove returns. Don't resolve every cover on
+        // every step: the normal timeline listener will reconcile the complete queue afterwards.
+        if (queue === snapshot) queue = move.applyTo(snapshot)
+        return true
     }
 
     fun addCurrentToQueue() {
@@ -1525,7 +1546,8 @@ fun rememberMeloXPlaybackUiState(
         }
     }
 
-    val mixActive = MeloXAutoMixTransitionRuntime.active
+    val mixActive = MeloXAutoMixTransitionRuntime.active &&
+        (MeloXAutoMixTransitionRuntime.incomingLead || MeloXAutoMixTransitionRuntime.handedOff)
     val mixProgress = MeloXAutoMixTransitionRuntime.progress
     val mixHandedOff = MeloXAutoMixTransitionRuntime.handedOff
     val mixOutgoingArtwork = MeloXAutoMixTransitionRuntime.outgoingArtworkUrl

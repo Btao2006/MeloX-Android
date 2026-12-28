@@ -164,6 +164,7 @@
     <string name="player_rename_playlist">重新命名</string>
     <string name="player_move_up">上移</string>
     <string name="player_move_down">下移</string>
+    <string name="queue_reorder_song">調整「%1$s」的播放順序</string>
     <string name="player_delete_playlist">刪除歌單</string>
     <string name="player_track_count">%1$d 首歌曲</string>
     <string name="player_no_writable_playlists">沒有可寫入的自建歌單。</string>
@@ -946,7 +947,7 @@
     <string name="settings_legal_third_party">第三方音樂來源使用條款</string>
     <string name="settings_legal_remote_toggle">允許遠端相容性設定</string>
     <string name="settings_legal_remote_note">開啟後，每次 App 回到前景都會檢查，持續使用期間每兩小時再檢查一次；關閉後停止要求與套用遠端設定。</string>
-    <string name="settings_legal_remote_footer">僅用於控制音樂來源及其功能。開啟後，每次 App 回到前景都會檢查，前景持續執行期間每兩小時再檢查一次。</string>
+    <string name="settings_legal_remote_footer">用於管理音樂來源相容性及自動下載、顯示節日啟動畫面。開啟後，每次 App 回到前景都會檢查，前景持續執行期間每兩小時再檢查一次。</string>
     <string name="settings_privacy_data_title">本機資料與演算法</string>
     <string name="settings_privacy_data_body">MeloX 不會上傳播放紀錄、收藏、推薦模型或帳號憑證。規則推薦不需要個人化同意；輕量模型只在你明確同意後讀取本機收聽行為。</string>
     <string name="settings_privacy_algorithm">本機演算法模式</string>
@@ -1307,8 +1308,6 @@
     <string name="settings_action_enable">開啟</string>
     <string name="settings_clear_analysis_cache">清除歌曲分析快取</string>
     <string name="settings_clear_analysis_cache_confirm">確定要清除所有歌曲的分析資料（BPM、節拍、能量等）嗎？清除後，智慧過渡會重新分析。</string>
-    <string name="settings_player_shell">播放器外觀</string>
-    <string name="settings_player_shell_classic">經典播放器（手機／平板／橫向）</string>
     <string name="settings_frosted_glass">使用毛玻璃</string>
     <string name="settings_frosted_glass_note">作用於底欄與迷你欄以外的玻璃面板（滑桿、浮層、列表卡）：關閉液態玻璃的折射、色散和互動變形，改用更省效能的普通模糊。</string>
     <string name="settings_bottom_material">底欄與迷你欄材質</string>
@@ -1633,8 +1632,6 @@
     <string name="youtube_login_network_error">無法載入 Google 登入頁（%1$d：%2$s）。請檢查網路或 VPN 後重試。</string>
     <string name="youtube_login_http_error">Google 登入頁傳回 HTTP %1$d，請稍後重試。</string>
     <string name="youtube_login_retry">重試</string>
-    <string name="settings_lyrics_qq_bracket_backing">QQ 音樂：括號歌詞辨識為伴唱</string>
-    <string name="settings_lyrics_qq_bracket_backing_note">整行括號（…）的內容會作為上一句的伴唱：從上一句結束時開始，結束時間沿用原歌詞。</string>
     <string name="settings_listen_solo">單人模式（保持房間在線）</string>
     <string name="settings_listen_solo_note">保持一起聽房間在線，但只控制本機播放：你的切歌和暫停不會影響對方，房間仍顯示原來的歌。關閉後會同步回對方的目前播放。</string>
     <string name="settings_storage_playback_limit">播放快取上限</string>
@@ -1753,7 +1750,7 @@
     <string name="onboarding_ui_cloud">雲端控制</string>
     <string name="onboarding_ui_enable">同意並啟用</string>
     <string name="onboarding_ui_skip">暫不啟用</string>
-    <string name="onboarding_ui_body">雲端控制僅用於音樂來源和相關相容功能。啟用後，MeloX 會在每次進入前景時及持續在前景期間每兩小時檢查一次簽署設定。啟用即表示同意雲端控制隱私權政策。暫不啟用仍可使用其他功能。你可以隨時在設定中變更選擇。</string>
+    <string name="onboarding_ui_body">雲端控制用於管理音樂來源相容性，也會自動下載並依日期顯示節日啟動畫面。啟用後，MeloX 會在每次進入前景時及持續在前景期間每兩小時檢查一次簽署設定。啟用即表示同意雲端控制隱私權政策。暫不啟用仍可使用其他功能。你可以隨時在設定中變更選擇。</string>
     <string name="onboarding_ui_look">選擇外觀</string>
     <string name="onboarding_ui_later">之後可在「設定 › 外觀」中修改</string>
     <string name="onboarding_ui_start_hint">點選預覽即可開始使用</string>

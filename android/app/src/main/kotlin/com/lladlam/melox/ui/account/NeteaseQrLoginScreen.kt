@@ -129,6 +129,7 @@ fun NeteaseQrLoginScreen(
     onDismiss: () -> Unit,
     onLoggedIn: () -> Unit,
     targetSlot: PlaybackAccountSlot = PlaybackAccountSlot.Main,
+    pluginQr: (suspend (String) -> Result<Unit>)? = null,
 ) {
     val activityContext = LocalContext.current
     val context = activityContext.applicationContext
@@ -260,14 +261,14 @@ fun NeteaseQrLoginScreen(
                 "webFallbackDone",
                 "cookieKeys=${NeteaseQrDiag.cookieKeys(cookie)} slot=$targetSlot",
             )
-            val verified = session.acceptAuthenticatedCookie(
+            val verified = pluginQr?.invoke(cookie) ?: session.acceptAuthenticatedCookie(
                 candidate = cookie,
                 persist = targetSlot == PlaybackAccountSlot.Main,
             )
             verifying = false
             verified.fold(
                 onSuccess = {
-                    if (targetSlot == PlaybackAccountSlot.Playback) {
+                    if (pluginQr == null && targetSlot == PlaybackAccountSlot.Playback) {
                         NeteaseSessionStore.writePlaybackCookie(context, cookie)
                     }
                     CookieManager.getInstance().flush()
@@ -428,7 +429,7 @@ fun NeteaseQrLoginScreen(
                             "authorized",
                             "cookieKeys=${NeteaseQrDiag.cookieKeys(cookie)} slot=$targetSlot",
                         )
-                        val verified = session.acceptAuthenticatedCookie(
+                        val verified = pluginQr?.invoke(cookie) ?: session.acceptAuthenticatedCookie(
                             candidate = cookie,
                             persist = targetSlot == PlaybackAccountSlot.Main,
                         )
@@ -436,7 +437,7 @@ fun NeteaseQrLoginScreen(
                         // 授权成功与校验失败都要终止整个轮询：前者离场，后者留给用户手动刷新。
                         val finished = verified.fold(
                             onSuccess = {
-                                if (targetSlot == PlaybackAccountSlot.Playback) {
+                                if (pluginQr == null && targetSlot == PlaybackAccountSlot.Playback) {
                                     NeteaseSessionStore.writePlaybackCookie(context, cookie)
                                 }
                                 CookieManager.getInstance().flush()

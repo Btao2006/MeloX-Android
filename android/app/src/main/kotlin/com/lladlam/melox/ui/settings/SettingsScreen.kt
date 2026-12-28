@@ -1,5 +1,10 @@
 package com.lladlam.melox.ui.settings
 
+import com.lladlam.melox.ui.glass.MeloXLocalFilterField
+import com.lladlam.melox.ui.glass.MeloXInlineAction
+import com.lladlam.melox.ui.glass.MeloXTaskProgress
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.lladlam.melox.core.lyrics.MeloXSharedLyrics
 import com.lladlam.melox.ui.player.MeloXProviderLyricsLoader
 import com.lladlam.melox.ui.player.displayLabel
@@ -64,7 +69,6 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.MaterialTheme
@@ -212,8 +216,8 @@ import com.lladlam.melox.ui.glass.MeloXLiquidSlider
 import com.lladlam.melox.ui.glass.MeloXSettingsDropdown
 import com.lladlam.melox.ui.glass.MeloXShapes
 import com.lladlam.melox.ui.glass.MeloXTypography
-import com.lladlam.melox.ui.glass.MeloXIosGroupedList
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceGroup
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import com.lladlam.melox.ui.glass.MeloXIosTopBar
 import com.lladlam.melox.ui.glass.MeloXPinnedListPage
 import com.lladlam.melox.ui.layout.rememberMeloXStableStatusBarHeight
@@ -398,7 +402,7 @@ fun SettingsScreen(
         return
     }
     val context = LocalContext.current
-    var search by remember { mutableStateOf("") }
+    var search by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     // Section headers are tappable. Persist the collapsed titles in the saved
     // instance state so returning from a detail page does not expand everything.
     var collapsedSections by remember {
@@ -424,9 +428,21 @@ fun SettingsScreen(
         if (session.isLoggedIn) session.refreshProfile()
     }
 
-    val normalized = search.trim().lowercase()
-    val hasPluginExtensions = hasPluginUiEntries(PluginUiSlot.Extensions, normalized)
-    val lyricsSearchItems = if (normalized.isBlank()) emptyList() else listOf(
+    val filter = remember(search.text) { SettingsHomeFilter(search.text) }
+    val builtIn = sourceId.builtIn
+    val pluginSubtitle = if (builtIn == null) com.lladlam.melox.ui.provider.selectedPluginServiceSubtitle(sourceId) else null
+    val serviceVisible = onOpenServices != null || pluginSubtitle != null
+    val showAccountCard = filter.showsCard(
+        source = builtIn,
+        serviceTitle = if (serviceVisible) stringResource(R.string.tab_services) else null,
+        pluginSubtitle = pluginSubtitle,
+        accountTitle = stringResource(R.string.accessibility_account),
+        loginTitle = stringResource(R.string.account_login_service,
+            if (builtIn == MusicSource.Netease) stringResource(R.string.account_netease) else sourceId.displayName),
+        neteaseKeywords = stringResource(R.string.settings_account_keywords),
+    )
+    val hasPluginExtensions = hasPluginUiEntries(PluginUiSlot.Extensions, filter.query)
+    val lyricsSearchItems = if (!filter.active) emptyList() else listOf(
         SettingsItem(SettingsRoute.SystemPlayback, stringResource(R.string.settings_route_system_playback), "▣", "系统歌词显示 通知 锁屏 system lyrics"),
         SettingsItem(SettingsRoute.FloatingLyrics, stringResource(R.string.settings_route_floating), "▤", "悬浮窗歌词 悬浮歌词 floating lyrics"),
     )
@@ -438,8 +454,7 @@ fun SettingsScreen(
                 SettingsRoute.KugouLiteVip -> sourceId.builtIn == MusicSource.KugouLite
                 else -> true
             }
-            supported && (normalized.isBlank() || listOf(item.route.title, item.subtitle, item.keywords)
-                .joinToString(" ").lowercase().contains(normalized))
+            supported && (!filter.active || filter.matches(item.route.title, item.subtitle, item.keywords))
         }
         filtered.takeIf { it.isNotEmpty() || (section.title == "扩展" && hasPluginExtensions) }?.let { SettingsSection(section.title, it) }
     }
@@ -487,12 +502,14 @@ fun SettingsScreen(
                 collapseProgress = settingsHeaderCollapse,
             )
         Spacer(Modifier.height(14.dp))
-        SettingsSearchField(value = search, onValueChange = { search = it })
+        MeloXLocalFilterField(search, { search = it }, stringResource(R.string.settings_search_placeholder))
         Spacer(Modifier.height(20.dp))
 
-        if (normalized.isBlank() || stringResource(R.string.settings_account_keywords).contains(normalized)) {
-            if (sourceId.builtIn == null) com.lladlam.melox.ui.provider.SelectedPluginServicesCard(sourceId, onOpenServices) else SettingsAccountCard(
-                source = sourceId.builtIn ?: source,
+        if (showAccountCard) {
+            if (pluginSubtitle != null) {
+                com.lladlam.melox.ui.provider.SelectedPluginServicesCard(pluginSubtitle, onOpenServices)
+            } else SettingsAccountCard(
+                source = builtIn ?: source,
                 revision = accountRevision,
                 session = session,
                 onLogin = onLogin,
@@ -512,15 +529,17 @@ fun SettingsScreen(
                 else -> R.string.settings_section_about
             })
             // Search results must stay visible even when their section is collapsed.
-            val expanded = normalized.isNotBlank() || section.title !in collapsed
+            val expanded = filter.active || section.title !in collapsed
+            // A search temporarily expands matches. Its headings must not alter saved preferences.
+            val toggle = if (filter.active) Modifier else Modifier.clickable {
+                val next = if (expanded) collapsed + section.title else collapsed - section.title
+                collapsedSections = next.joinToString("|")
+                MeloXSettingsPreferences.setString(context, "settings_collapsed_sections", collapsedSections)
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        val next = if (section.title in collapsed) collapsed - section.title else collapsed + section.title
-                        collapsedSections = next.joinToString("|")
-                        MeloXSettingsPreferences.setString(context, "settings_collapsed_sections", collapsedSections)
-                    }
+                    .then(toggle)
                     .padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -531,14 +550,14 @@ fun SettingsScreen(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                 )
-                MeloXSymbolIcon(
+                if (!filter.active) MeloXSymbolIcon(
                     symbol = MeloXSymbol.ChevronRight,
                     modifier = Modifier.size(18.dp).rotate(if (expanded) 90f else 0f),
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.38f),
                 )
             }
             if (expanded) {
-                if (section.title == "扩展") PluginUiEntries(PluginUiSlot.Extensions, filter = normalized)
+                if (section.title == "扩展") PluginUiEntries(PluginUiSlot.Extensions, filter = filter.query)
                 if (section.items.isNotEmpty()) SettingsSectionCard(section) { selected ->
                     if (selected == SettingsRoute.Messages && onOpenMessages != null) {
                         onOpenMessages()
@@ -552,7 +571,7 @@ fun SettingsScreen(
             }
         }
 
-        if (visibleSections.isEmpty() && normalized.isNotBlank()) {
+        if (filter.showEmpty(hasCard = showAccountCard, hasSections = visibleSections.isNotEmpty())) {
             Text(
                 stringResource(R.string.settings_search_empty),
                 modifier = Modifier.padding(vertical = 36.dp),
@@ -560,7 +579,7 @@ fun SettingsScreen(
             )
         }
 
-        if (normalized.isBlank()) {
+        if (!filter.active) {
             SettingsResetCard()
             Spacer(Modifier.height(18.dp))
             if (session.isLoggedIn) {
@@ -579,28 +598,6 @@ fun SettingsScreen(
             modifier = Modifier.align(Alignment.TopCenter),
         )
     }
-}
-
-@Composable
-private fun SettingsSearchField(value: String, onValueChange: (String) -> Unit) {
-    MeloXGlassTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth(),
-        leadingContent = {
-            MeloXSymbolIcon(
-                symbol = MeloXSymbol.Search,
-                modifier = Modifier.size(20.dp),
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f),
-            )
-        },
-        placeholder = stringResource(R.string.settings_search_placeholder),
-        textStyle = androidx.compose.ui.text.TextStyle(
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 16.sp,
-            lineHeight = 21.sp,
-        ),
-    )
 }
 
 @Composable
@@ -645,8 +642,8 @@ private fun SettingsAccountCard(
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.48f),
         )
-        MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-            MeloXIosListRow(
+        MeloXPreferenceGroup {
+            MeloXPreferenceRow(
                 title = stringResource(R.string.tab_services),
                 leading = { MeloXSymbolIcon(MeloXSymbol.MusicNote, Modifier.size(30.dp), accent) },
                 chevronTint = accent,
@@ -670,15 +667,15 @@ private fun SettingsAccountCard(
         fontSize = 13.sp,
         color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.48f),
     )
-    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
+    MeloXPreferenceGroup {
         when {
-            info.loggedIn && source == MusicSource.Netease && session.isRefreshing -> MeloXIosListRow(
+            info.loggedIn && source == MusicSource.Netease && session.isRefreshing -> MeloXPreferenceRow(
                 title = stringResource(R.string.settings_account_loading),
                 leading = { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = accent) },
                 onClick = onOpenServices,
                 showTopSeparator = false,
             )
-            info.loggedIn && info.nickname != null -> MeloXIosListRow(
+            info.loggedIn && info.nickname != null -> MeloXPreferenceRow(
                 title = info.nickname!!,
                 leading = {
                     val avatar = info.avatarUrl
@@ -693,7 +690,7 @@ private fun SettingsAccountCard(
                 onClick = loggedInClick,
                 showTopSeparator = false,
             )
-            info.loggedIn -> MeloXIosListRow(
+            info.loggedIn -> MeloXPreferenceRow(
                 title = if (source == MusicSource.Netease) stringResource(R.string.account_netease) else source.displayName,
                 leading = { MeloXSymbolIcon(MeloXSymbol.Person, Modifier.size(30.dp), accent, MeloXSymbolVariant.Fill) },
                 detail = stringResource(R.string.provider_logged_in),
@@ -701,7 +698,7 @@ private fun SettingsAccountCard(
                 onClick = loggedInClick,
                 showTopSeparator = false,
             )
-            else -> MeloXIosListRow(
+            else -> MeloXPreferenceRow(
                 title = stringResource(R.string.account_login_service,
                     if (source == MusicSource.Netease) stringResource(R.string.account_netease) else source.displayName),
                 leading = { MeloXSymbolIcon(MeloXSymbol.Person, Modifier.size(30.dp), accent, MeloXSymbolVariant.Fill) },
@@ -711,7 +708,7 @@ private fun SettingsAccountCard(
             )
         }
         if (onOpenServices != null) {
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(R.string.tab_services),
                 leading = { MeloXSymbolIcon(MeloXSymbol.MusicNote, Modifier.size(30.dp), accent) },
                 chevronTint = accent,
@@ -871,9 +868,9 @@ private fun SettingsAccountLogin(
 @Composable
 private fun SettingsSectionCard(section: SettingsSection, onOpen: (SettingsRoute) -> Unit) {
     val accent = com.lladlam.melox.ui.theme.meloXAccent()
-    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
+    MeloXPreferenceGroup {
         section.items.forEach { item ->
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = item.route.title,
                 leading = {
                     Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
@@ -992,8 +989,8 @@ private fun LegalSettings(context: android.content.Context) {
         }
     }
     Spacer(Modifier.height(10.dp))
-    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-        MeloXIosListRow(
+    MeloXPreferenceGroup {
+        MeloXPreferenceRow(
             title = stringResource(R.string.legal_privacy),
             leading = {
                 MeloXSymbolIcon(
@@ -1005,7 +1002,7 @@ private fun LegalSettings(context: android.content.Context) {
             onClick = { selectedDocument = MeloXLegalDocument.PrivacyPolicy },
             showTopSeparator = false,
         )
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = stringResource(R.string.settings_legal_disclaimer),
             leading = {
                 MeloXSymbolIcon(
@@ -1017,7 +1014,7 @@ private fun LegalSettings(context: android.content.Context) {
             onClick = { selectedDocument = MeloXLegalDocument.Disclaimer },
             showTopSeparator = true,
         )
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = stringResource(R.string.legal_cloud),
             leading = {
                 MeloXSymbolIcon(
@@ -1029,7 +1026,7 @@ private fun LegalSettings(context: android.content.Context) {
             onClick = { selectedDocument = MeloXLegalDocument.CloudControlPrivacy },
             showTopSeparator = true,
         )
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = stringResource(R.string.settings_legal_third_party),
             leading = {
                 MeloXSymbolIcon(
@@ -1356,7 +1353,7 @@ private fun LanSettings(context: android.content.Context) {
                 port = MeloXLanRuntime.port(context)
             }
         }
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = stringResource(R.string.settings_lan_port),
             subtitle = port.toString(),
             onClick = {
@@ -1365,7 +1362,7 @@ private fun LanSettings(context: android.content.Context) {
             },
             showTopSeparator = true,
         )
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = stringResource(R.string.settings_lan_pin),
             subtitle = pin,
             trailing = {
@@ -1381,7 +1378,7 @@ private fun LanSettings(context: android.content.Context) {
             showTopSeparator = true,
         )
         if (trusted.isEmpty()) {
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(R.string.settings_lan_trusted),
                 subtitle = stringResource(R.string.settings_lan_no_trusted),
                 showTopSeparator = true,
@@ -1390,7 +1387,7 @@ private fun LanSettings(context: android.content.Context) {
             trusted.forEach { device ->
                 val id = device.optString("deviceId")
                 val name = device.optString("name").ifBlank { device.optString("platform") }
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = name.ifBlank { stringResource(R.string.settings_lan_trusted) },
                     subtitle = device.optString("platform"),
                     trailing = {
@@ -1412,7 +1409,7 @@ private fun LanSettings(context: android.content.Context) {
             trusted.none { it.optString("deviceId") == peer.optString("deviceId") }
         }
         if (recentToAdd.isNotEmpty()) {
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(R.string.settings_lan_recent),
                 subtitle = null,
                 showTopSeparator = true,
@@ -1421,7 +1418,7 @@ private fun LanSettings(context: android.content.Context) {
                 val id = peer.optString("deviceId")
                 val name = peer.optString("name").ifBlank { peer.optString("platform") }
                 val platform = peer.optString("platform")
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = name.ifBlank { stringResource(R.string.settings_lan_recent) },
                     subtitle = platform,
                     trailing = {
@@ -1643,20 +1640,20 @@ private fun ExperimentalSettings(context: android.content.Context, source: Music
         val qqLoggedIn = remember(refreshRevision) { QQMusicSessionStore.read(context, playback = true).isLoggedIn }
 
         SettingsGlassGroup {
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(R.string.account_netease),
                 subtitle = if (NeteaseSessionStore.containsMusicU(neteaseCookie)) stringResource(R.string.provider_logged_in) else stringResource(R.string.provider_not_signed_in),
                 leading = { MeloXSymbolIcon(MeloXSymbol.MusicNote, Modifier.size(24.dp), MaterialTheme.colorScheme.primary) },
                 onClick = { neteaseLoginLauncher.launch(MeloXNeteaseLoginActivity.createIntent(context, PlaybackAccountSlot.Playback)) },
                 showTopSeparator = false,
             )
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(R.string.settings_qq_music),
                 subtitle = if (qqLoggedIn) stringResource(R.string.provider_logged_in) else stringResource(R.string.provider_not_signed_in),
                 leading = { MeloXSymbolIcon(MeloXSymbol.MusicNote, Modifier.size(24.dp), MaterialTheme.colorScheme.primary) },
                 onClick = { showQQLogin = true },
             )
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(R.string.settings_apple_music),
                 leading = { MeloXSymbolIcon(MeloXSymbol.MusicNote, Modifier.size(24.dp), MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)) },
                 onClick = null,
@@ -2008,7 +2005,7 @@ private fun StatusBarLyricsSettings(context: android.content.Context) {
                 grouped = true,
             )
             // Restore defaults
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(R.string.settings_status_bar_reset),
                 onClick = {
                     MeloXSettingsPreferences.setFloat(context, "status_bar_lyrics_font_size", 14f)
@@ -2065,7 +2062,7 @@ private fun StatusBarLyricsColorRow(context: android.content.Context) {
         MeloXSettingsPreferences.setString(context, "status_bar_lyrics_color", color.value)
     }
 
-    MeloXIosListRow(
+    MeloXPreferenceRow(
         title = stringResource(R.string.settings_status_bar_color),
         trailing = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2598,26 +2595,13 @@ private fun PlayerAppearanceSettings(context: android.content.Context, source: M
             grouped = true,
         )
     }
-    Spacer(Modifier.height(18.dp))
-    LyricsStringChoiceSetting(
-        context,
-        stringResource(R.string.settings_player_shell),
-        "player_shell",
-        MeloXSettingsRuntime.playerShell.name,
-        com.lladlam.melox.ui.settings.MeloXPlayerShell.entries.map { it.name },
-    ) {
-        when (com.lladlam.melox.ui.settings.MeloXPlayerShell.valueOf(it)) {
-            com.lladlam.melox.ui.settings.MeloXPlayerShell.AppleMusic -> "Apple Music"
-            com.lladlam.melox.ui.settings.MeloXPlayerShell.Classic -> "经典播放器（手机 / 平板 / 横屏）"
-        }
-    }
     Spacer(Modifier.height(10.dp))
     // ★ 2026-12-12（用户口径）：底栏/迷你栏材质分段控件 + 毛玻璃开关**收进独立
     //   「材质」二级页**（两档液态滑块 + 液态玻璃调节）。外观页只留一行带箭头入口。
     //   ⚠ 这一行自己必须包一层 `SettingsGlassGroup`，否则没有白底卡片（用户 2026-12-12
     //     报「一级设置里的材质选项没有被白条框起来」）。
     SettingsGlassGroup {
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = stringResource(R.string.settings_route_material),
             chevronTint = com.lladlam.melox.ui.theme.meloXAccent(),
             onClick = { MeloXSettingsDetailActivity.launch(context, SettingsRoute.Material, source) },
@@ -2683,7 +2667,7 @@ private fun PlayerAppearanceSettings(context: android.content.Context, source: M
         )
         if (MeloXSettingsRuntime.playerBackgroundMode == MeloXPlayerBackgroundMode.CustomImage) {
             val customBackgroundPath = MeloXSettingsRuntime.customBackgroundPath
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(
                     if (customBackgroundPath == null) {
                         R.string.settings_custom_background_pick
@@ -2718,7 +2702,7 @@ private fun PlayerAppearanceSettings(context: android.content.Context, source: M
                 onClick = pickCustomBackgroundImage,
             )
             if (customBackgroundPath != null) {
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = stringResource(R.string.settings_custom_background_remove),
                     onClick = {
                         MeloXCustomBackgroundStore.delete(context, customBackgroundPath)
@@ -2755,7 +2739,7 @@ private fun PlayerAppearanceSettings(context: android.content.Context, source: M
                 context,
                 stringResource(R.string.settings_flowing_brightness),
                 "player_flowing_brightness",
-                1f,
+                .8f,
                 .4f..1.6f,
                 11,
             ) { "${(it * 100).toInt()}%" }
@@ -2784,7 +2768,7 @@ private fun PlayerAppearanceSettings(context: android.content.Context, source: M
         //   ⚠ 这里要用 LocalSettingsGroupRowIndex 手动占位，保持玻璃分组分隔线计数连续。
         val fullscreenCoverGroupIndex = LocalSettingsGroupRowIndex.current
         val fullscreenCoverShowTopSeparator = remember { fullscreenCoverGroupIndex.intValue++.let { it > 0 } }
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = stringResource(R.string.settings_route_fullscreen_cover),
             chevronTint = com.lladlam.melox.ui.theme.meloXAccent(),
             onClick = { MeloXSettingsDetailActivity.launch(context, SettingsRoute.FullscreenCover, source) },
@@ -2992,7 +2976,6 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
             }
         }
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_pseudo_timing), "lyrics_pseudo_timing", false, stringResource(R.string.settings_lyrics_pseudo_timing_note), grouped = true)
-        SettingsToggleRow(context, stringResource(R.string.settings_lyrics_qq_bracket_backing), "lyrics_qq_bracket_backing", false, stringResource(R.string.settings_lyrics_qq_bracket_backing_note), grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_tap_seek), "lyrics_tap_seek", true, grouped = true)
         SettingsToggleRow(context, stringResource(R.string.settings_lyrics_long_press_share), "lyrics_long_press_share", true, grouped = true)
         SettingsToggleRow(
@@ -3130,14 +3113,14 @@ private fun LyricsSettings(context: android.content.Context, source: MusicSource
 
     // Group 12: 系统歌词显示、悬浮窗歌词入口
     Spacer(Modifier.height(10.dp))
-    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-        MeloXIosListRow(
+    MeloXPreferenceGroup {
+        MeloXPreferenceRow(
             title = stringResource(R.string.settings_route_system_playback),
             chevronTint = com.lladlam.melox.ui.theme.meloXAccent(),
             onClick = { MeloXSettingsDetailActivity.launch(context, SettingsRoute.SystemPlayback, source) },
             showTopSeparator = false,
         )
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = stringResource(R.string.settings_route_floating),
             chevronTint = com.lladlam.melox.ui.theme.meloXAccent(),
             onClick = { MeloXSettingsDetailActivity.launch(context, SettingsRoute.FloatingLyrics, source) },
@@ -3301,7 +3284,7 @@ private fun SettingsFloatSlider(
     var draggingValue by remember { mutableStateOf<Float?>(null) }
     val shownValue = draggingValue ?: value
     Row(
-        // Match MeloXIosListRow's 16dp gutter so the label lines up with the
+        // Match MeloXPreferenceRow's 16dp gutter so the label lines up with the
         // neighbouring setting titles.
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -3785,10 +3768,10 @@ private fun ListenTogetherSettings(context: android.content.Context) {
         }
     } else {
         SettingsGlassGroup {
-            MeloXIosListRow(stringResource(R.string.settings_listen_room), detail = room.id, showTopSeparator = false)
-            MeloXIosListRow(stringResource(R.string.settings_listen_members), detail = "${room.users.size.coerceAtLeast(1)} 人")
-            room.users.forEach { user -> MeloXIosListRow(user.name) }
-            MeloXIosListRow(
+            MeloXPreferenceRow(stringResource(R.string.settings_listen_room), detail = room.id, showTopSeparator = false)
+            MeloXPreferenceRow(stringResource(R.string.settings_listen_members), detail = "${room.users.size.coerceAtLeast(1)} 人")
+            room.users.forEach { user -> MeloXPreferenceRow(user.name) }
+            MeloXPreferenceRow(
                 stringResource(R.string.settings_listen_connection),
                 detail = when (state.phase) {
                     MeloXListenTogetherCoordinator.Phase.Connected -> stringResource(R.string.settings_listen_synced)
@@ -3796,7 +3779,7 @@ private fun ListenTogetherSettings(context: android.content.Context) {
                     MeloXListenTogetherCoordinator.Phase.Idle -> stringResource(R.string.settings_listen_resuming)
                 },
             )
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(R.string.settings_listen_solo),
                 leading = { MeloXSymbolIcon(MeloXSymbol.Person, Modifier.size(24.dp), MeloXSystemColors.Red) },
                 trailing = {
@@ -3889,10 +3872,7 @@ private fun StorageSettings(context: android.content.Context) {
             MeloXSymbolIcon(MeloXSymbol.Storage, Modifier.size(30.dp), MaterialTheme.colorScheme.onSurface)
             Text(stringResource(R.string.settings_storage_managed), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .55f))
             Text(if (loading) stringResource(R.string.settings_storage_calculating) else formatBytes(usage.managed), fontSize = 34.sp, fontWeight = FontWeight.Bold)
-            LinearProgressIndicator(
-                progress = { deviceFraction.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-            )
+            MeloXTaskProgress(deviceFraction.takeIf { !loading && usage.deviceTotal > 0L })
             Text(
                 stringResource(R.string.settings_storage_device, formatBytes(deviceUsed), formatBytes(usage.deviceAvailable)),
                 fontSize = 12.sp,
@@ -4202,7 +4182,7 @@ private fun NetworkUsageSettings(context: android.content.Context) {
 
 @Composable
 private fun StorageUsageRow(symbol: MeloXSymbol, title: String, bytes: Long, showSeparator: Boolean) {
-    MeloXIosListRow(
+    MeloXPreferenceRow(
         title = title,
         detail = formatBytes(bytes),
         leading = { MeloXSymbolIcon(symbol, Modifier.size(22.dp), MeloXSystemColors.Red) },
@@ -4212,7 +4192,7 @@ private fun StorageUsageRow(symbol: MeloXSymbol, title: String, bytes: Long, sho
 
 @Composable
 private fun StorageActionRow(symbol: MeloXSymbol, title: String, showSeparator: Boolean, onClick: () -> Unit) {
-    MeloXIosListRow(
+    MeloXPreferenceRow(
         title = title,
         leading = { MeloXSymbolIcon(symbol, Modifier.size(22.dp), MeloXSystemColors.Red) },
         onClick = onClick,
@@ -4365,7 +4345,7 @@ private fun GeneralSettings(context: android.content.Context) {
                 grouped = true,
             )
         } else {
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(R.string.settings_general_language),
                 subtitle = stringResource(R.string.settings_general_language_legacy),
                 onClick = { context.startActivity(Intent(AndroidSettings.ACTION_LOCALE_SETTINGS)) },
@@ -4759,6 +4739,8 @@ private fun RemoteConfigSettings() {
     Spacer(Modifier.height(12.dp))
     SettingsGlassGroup {
         RemoteConfigStatusLine(stringResource(R.string.settings_remote_version), status.config.configVersion.toString())
+        val coverState by com.lladlam.melox.core.remoteconfig.SeasonalCovers.status.collectAsState()
+        RemoteConfigStatusLine("节日开屏", if (consentEnabled) coverState else "云控未授权")
         RemoteConfigStatusLine(
             stringResource(R.string.settings_remote_access),
             githubRouting.effectiveRoute()?.takeIf { githubRouting.selectedSource() == MeloXGitHubSource.Auto }
@@ -5481,7 +5463,7 @@ private fun SettingsToggleRow(
         }
     }
     @Composable fun row() {
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = title,
             trailing = {
                 MeloXGlassToggle(checked = value, onCheckedChange = {
@@ -5509,7 +5491,7 @@ private fun SettingsExternalToggleRow(
     val groupRowIndex = LocalSettingsGroupRowIndex.current
     val effectiveShowTopSeparator = remember(grouped) { if (grouped) groupRowIndex.intValue++.let { it > 0 } else false }
     val row = @Composable {
-        MeloXIosListRow(
+        MeloXPreferenceRow(
             title = title,
             trailing = { MeloXGlassToggle(checked = value, onCheckedChange = onValueChange) },
             showTopSeparator = effectiveShowTopSeparator,
@@ -5539,7 +5521,7 @@ private fun SettingsGlassGroup(content: @Composable ColumnScope.() -> Unit) {
     val rowIndex = remember { mutableIntStateOf(0) }
     rowIndex.intValue = 0
     CompositionLocalProvider(LocalSettingsGroupRowIndex provides rowIndex) {
-        MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface, content = content)
+        MeloXPreferenceGroup(content = content)
     }
 }
 
@@ -5556,20 +5538,7 @@ private fun SettingsInfoCard(value: String) {
 
 @Composable
 private fun SettingsActionButton(title: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    if (com.lladlam.melox.ui.glass.LocalDialogGlass.current != null) {
-        MeloXGlassButton(onClick = onClick, modifier = modifier.fillMaxWidth().heightIn(min = 50.dp)) {
-            Text(title, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-        }
-        return
-    }
-    Box(
-        modifier.fillMaxWidth().heightIn(min = 50.dp).meloXLiquidButton(
-            shape = RoundedCornerShape(25.dp),
-            surfaceColor = MaterialTheme.colorScheme.onBackground.copy(alpha = .06f),
-        ).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) { Text(title, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center) }
+    MeloXInlineAction(title, modifier.fillMaxWidth().heightIn(min = 50.dp), onClick)
 }
 
 @Composable

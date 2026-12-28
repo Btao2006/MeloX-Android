@@ -184,6 +184,7 @@ import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBack
 import io.github.neoruaa.glasmio.glass.progressiveBlurBackdrop
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
+import io.github.neoruaa.glasmio.ui.GlasmioSwipeActionsState
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
 import com.lladlam.melox.ui.glass.glasmio.MeloXGlasmioSearchField
 import io.github.neoruaa.glasmio.core.LocalGlassColors
@@ -192,7 +193,6 @@ import io.github.neoruaa.glasmio.core.segmentedControlBackground
 import com.lladlam.melox.ui.theme.isMeloXDarkTheme
 import androidx.compose.ui.text.input.TextFieldValue
 import com.lladlam.melox.ui.glass.MeloXSwipeAction
-import com.lladlam.melox.ui.glass.MeloXSwipeActionRow
 import com.lladlam.melox.ui.podcast.MeloXPodcastScreen
 import com.lladlam.melox.ui.library.MeloXUnifiedPlaylistDetailScreen
 import com.lladlam.melox.ui.library.MeloXUnifiedProviderAlbumDetailScreen
@@ -2026,6 +2026,7 @@ internal fun ProviderSearchSongResults(
             ?: values.indexOfFirst { it.id == playing }
     }
     val scope = rememberCoroutineScope()
+    val swipeState = rememberSearchSwipeState(state)
     val listContent: @Composable () -> Unit = {
         LazyColumn(
             state = state,
@@ -2076,6 +2077,7 @@ internal fun ProviderSearchSongResults(
                 val canPlay = track.id.sourceId.builtIn != null || providerDownloads.isDownloaded(track.id) ||
                     providers[track.id.sourceId]?.supports(com.lladlam.melox.core.music.provider.MusicCapability.Playback) == true
                 SearchSwipeSongRow(
+                    swipeState = swipeState,
                     song = MeloXLegacyUiBridge.track(track),
                     canPlay = canPlay,
                     isCurrent = index == playingIndex,
@@ -2199,6 +2201,7 @@ private fun SearchSongResults(
         }
         return
     }
+    val swipeState = rememberSearchSwipeState(state)
     LazyColumn(
         state = state,
         // 触顶/触底橡胶回弹触感。
@@ -2208,6 +2211,7 @@ private fun SearchSongResults(
         header?.let { h -> item(key = "search_header") { h() } }
         items(values, key = { it.id }) { song ->
             SearchSwipeSongRow(
+                swipeState = swipeState,
                 song = song,
                 onPlay = { onPlay(song) },
                 onMore = { onMore(song) },
@@ -2220,6 +2224,7 @@ private fun SearchSongResults(
 
 @Composable
 private fun SearchSwipeSongRow(
+    swipeState: GlasmioSwipeActionsState?,
     song: SearchSong,
     onPlay: () -> Unit,
     onMore: (() -> Unit)?,
@@ -2229,7 +2234,8 @@ private fun SearchSwipeSongRow(
     canPlay: Boolean = true,
 ) {
     val context = LocalContext.current
-    MeloXSwipeActionRow(
+    SearchResultSwipeActions(
+        state = swipeState,
         startActions = if (canPlay) listOf(
             MeloXSwipeAction(stringResource(R.string.player_play_next), MeloXSymbol.Next, Color(0xFF8E5AF7)) { PlaybackCommands.playNext(context, song) },
             MeloXSwipeAction(stringResource(R.string.artist_play_later), MeloXSymbol.Queue, Color(0xFFFF9F0A)) { PlaybackCommands.addToQueue(context, song) },
@@ -2531,7 +2537,9 @@ private fun SearchCollectionDetail(
 
     Column(Modifier.fillMaxSize().padding(top = rememberMeloXStableStatusBarHeight()).padding(top = 16.dp)) {
         SearchDetailHeader(destination.title, onBack)
-        LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = MeloXBottomContentClearance)) {
+        val listState = rememberLazyListState()
+        val swipeState = rememberSearchSwipeState(listState)
+        LazyColumn(state = listState, contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = MeloXBottomContentClearance)) {
             item {
                 Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     AsyncImage(
@@ -2583,6 +2591,7 @@ private fun SearchCollectionDetail(
                 error != null -> item { Text(error.orEmpty(), color = MaterialTheme.colorScheme.error) }
                 providerTracks.isNotEmpty() -> items(providerTracks, key = { "detail:${it.id.sourceId.value}:${it.id.value}" }) { track ->
                     SearchSwipeSongRow(
+                        swipeState = swipeState,
                         song = MeloXLegacyUiBridge.track(track),
                         onPlay = { ProviderPlaybackCommands.playQueue(context, providerTracks, track.id) },
                         onMore = { selectedActionSong = MeloXLegacyUiBridge.track(track) },
@@ -2596,6 +2605,7 @@ private fun SearchCollectionDetail(
                 }
                 else -> items(songs, key = { it.id }) { song ->
                     SearchSwipeSongRow(
+                        swipeState = swipeState,
                         song = song,
                         onPlay = { PlaybackCommands.playQueue(context, songs, song.id) },
                         onMore = { selectedActionSong = song },

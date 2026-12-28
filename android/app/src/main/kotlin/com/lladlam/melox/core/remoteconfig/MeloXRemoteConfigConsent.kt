@@ -3,7 +3,7 @@ package com.lladlam.melox.core.remoteconfig
 import android.content.Context
 
 object MeloXRemoteConfigConsent {
-    const val PolicyVersion = "1.2-2026-08-25"
+    const val PolicyVersion = "1.3-2026-12-25"
     private const val PreferencesName = "melox_remote_config_consent"
     private const val ChoiceMadeKey = "choice_made"
     private const val EnabledKey = "enabled"

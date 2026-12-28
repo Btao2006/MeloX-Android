@@ -97,7 +97,10 @@ private const val SonifyBackgroundSinkCornerSpan = 0.80f
 
 @Composable
 internal fun SonifyLibraryHost(
-    source: MusicSource,
+    source: MusicSource?,
+    pluginEntries: List<SonifyLibraryEntry>? = null,
+    pluginId: com.lladlam.melox.core.music.model.SourceId? = null,
+    extraEntries: List<SonifyLibraryEntry> = emptyList(),
     session: NeteaseSessionStore,
     snapshot: NeteaseLibrarySnapshot?,
     providerAlbums: List<MusicAlbumSummary>,
@@ -120,7 +123,7 @@ internal fun SonifyLibraryHost(
         NeteaseMusicOperationsClient(cookieProvider = { NeteaseSessionStore.readCookie(appContext) }, context = appContext.applicationContext)
     }
     val provider = remember(source, appContext) {
-        if (source == MusicSource.Netease) null else runCatching {
+        if (source == null || source == MusicSource.Netease) null else runCatching {
             MeloXMusicProviders.create(appContext).require(source)
         }.getOrNull()
     }
@@ -432,9 +435,10 @@ internal fun SonifyLibraryHost(
             }
             SonifyLibraryPage(
                 localEntries = localEntries,
-                onlineEntries = onlineEntries,
+                onlineEntries = pluginEntries ?: onlineEntries,
+                pluginId = pluginId,
                 showLocal = downloadedSongs.isNotEmpty(),
-                meloxEntries = meloxEntries,
+                meloxEntries = meloxEntries + extraEntries,
                 onOpenSettings = onOpenSettings ?: {},
             )
         }

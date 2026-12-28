@@ -723,6 +723,7 @@ fun MeloXApp(
         MeloXFlowingLightBackdropPrewarm.prewarm(
             context = context,
             artworkUrl = playbackState.artworkUrl,
+            isPlaying = playbackState.isPlaying,
             outgoingArtworkUrl = playbackState.outgoingArtworkUrl
                 .takeIf { playbackState.isInTransition && !playbackState.transitionHandedOff },
             incomingArtworkUrl = playbackState.incomingArtworkUrl
@@ -1947,7 +1948,10 @@ fun MeloXApp(
                                  if (selectedTab == AppTab.Search) searchFieldActive = active
                              },
                          ) else ProviderSearchScreen(selectedSource)
-                         AppTab.Home -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, com.lladlam.melox.core.music.provider.PluginCatalogSurface.Home) else MeloXHomeScreen(
+                         AppTab.Home -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, com.lladlam.melox.core.music.provider.PluginCatalogSurface.Home,
+                            onOpenSettings = { selectedTab = AppTab.Settings },
+                            onOpenTool = { route -> if (route == "Recognition") recognitionVisible = true else detailPaneState.openTool(route) },
+                         ) else MeloXHomeScreen(
                             source = selectedSource,
                             onOpenTool = { route ->
                                 when (route) {
@@ -1964,7 +1968,7 @@ fun MeloXApp(
                             onOpenSettings = { selectedTab = AppTab.Settings },
                         )
                          AppTab.Explore -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, com.lladlam.melox.core.music.provider.PluginCatalogSurface.Explore) else if (selectedSource == MusicSource.Netease) MeloXExploreScreen() else ProviderExploreScreen(selectedSource)
-                         AppTab.Library -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, com.lladlam.melox.core.music.provider.PluginCatalogSurface.Library) else if (selectedSource == MusicSource.Netease) {
+                         AppTab.Library -> if (selectedSourceId.builtIn == null) com.lladlam.melox.ui.provider.PluginSourcePage(selectedSourceId, com.lladlam.melox.core.music.provider.PluginCatalogSurface.Library, onOpenSettings = { selectedTab = AppTab.Settings }) else if (selectedSource == MusicSource.Netease) {
                             LibraryScreen(
                                 session = neteaseSession,
                                 playlistBackEnabled = !fullPlayerVisible && !libraryModalVisible,

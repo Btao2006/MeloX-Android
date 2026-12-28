@@ -347,10 +347,15 @@ internal class PluginNativeSignIn private constructor(
             if (mode == Mode.YouTubeWeb || mode == Mode.YouTubeChannel) {
                 val bound = com.lladlam.melox.core.provider.youtubemusic.LegacyYouTubeLibrary.binding
                 return state.manifest.sourceId == bound.source && state.manifest.authentication == null &&
-                    PluginCapability.UserLibrary in state.manifest.capabilities && bound.isTrusted(state.archiveSha256)
+                    PluginCapability.UserLibrary in state.manifest.capabilities && (bound.isTrusted(state.archiveSha256) ||
+                        DevelopmentLoginPackages.matches(state.manifest.sourceId, state.archiveSha256))
             }
             val auth = state.manifest.authentication ?: return false
-            val source = LegacyAccountLink.approved(state.manifest.sourceId, state.archiveSha256, auth) ?: return false
+            val id = state.manifest.sourceId
+            val source = LegacyAccountLink.approved(id, state.archiveSha256, auth)
+                ?: LegacyAccountLink.policy(id)?.takeIf { (_, expected) ->
+                    auth == expected && DevelopmentLoginPackages.matches(id, state.archiveSha256)
+                }?.first ?: return false
             return supports(source, mode) && when (mode) {
                 Mode.QishuiCar -> PluginCapability.SessionAdapter in state.manifest.capabilities && auth.type == "apiToken"
                 Mode.NeteaseSms -> auth.type == "apiToken"

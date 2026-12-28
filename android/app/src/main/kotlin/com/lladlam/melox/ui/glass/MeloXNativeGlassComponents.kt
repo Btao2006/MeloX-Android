@@ -1,5 +1,8 @@
 package com.lladlam.melox.ui.glass
 
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
+import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import android.os.Build
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
@@ -609,6 +612,21 @@ fun MeloXGlassSegmentedControl(
     onSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (items.isEmpty()) return
+    if (canUseInlineGlass()) {
+        val backdrop = rememberCanvasBackdrop(MaterialTheme.colorScheme.background)
+        GlasmioBackdropProvider(backdrop) {
+            GlasmioSegmentedControl(
+                items = items.mapIndexed { i, label -> i to label },
+                selected = selectedIndex.takeIf { it in items.indices },
+                onSelected = { if (it != selectedIndex && it in items.indices) onSelected(it) },
+                modifier = modifier.fillMaxWidth(),
+                height = 36.dp,
+                backdrop = backdrop,
+            )
+        }
+        return
+    }
     Row(
         modifier = modifier
             .meloXGlassSurface(

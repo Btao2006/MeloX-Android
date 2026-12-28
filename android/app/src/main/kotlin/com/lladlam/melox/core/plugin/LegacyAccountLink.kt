@@ -64,7 +64,8 @@ internal object LegacyAccountLink {
 
     fun linkTarget(source: SourceId, archive: String, auth: PluginAuthentication): MusicSource? {
         val (legacy, expected) = policy(source) ?: return null
-        return legacy.takeIf { auth == expected && archive in linkArchives[legacy].orEmpty() }
+        return legacy.takeIf { auth == expected && (archive in linkArchives[legacy].orEmpty() ||
+            legacy == MusicSource.Spotify && DevelopmentLoginPackages.matches(source, archive)) }
     }
 
     fun grant(app: Context, source: SourceId, archive: String, auth: PluginAuthentication): Grant? {

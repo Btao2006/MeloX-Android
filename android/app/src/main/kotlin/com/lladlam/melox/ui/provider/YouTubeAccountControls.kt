@@ -37,8 +37,8 @@ internal fun YouTubeAccountControls(onRelogin: () -> Unit, allowRelogin: Boolean
         YouTubeSessionStore.revalidate(context)
     }
     if (!session.isLoggedIn) return
-    MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-        MeloXIosListRow(
+    MeloXPreferenceGroup {
+        MeloXPreferenceRow(
             title = stringResource(R.string.youtube_channel),
             subtitle = session.accountName,
             onClick = if (busy) null else ({
@@ -60,7 +60,7 @@ internal fun YouTubeAccountControls(onRelogin: () -> Unit, allowRelogin: Boolean
             }),
             showTopSeparator = false,
         )
-        if (allowRelogin) MeloXIosListRow(
+        if (allowRelogin) MeloXPreferenceRow(
             title = stringResource(R.string.youtube_refresh_login),
             subtitle = stringResource(if (expired) R.string.youtube_session_expired else R.string.youtube_refresh_login_hint),
             onClick = onRelogin,
@@ -75,7 +75,7 @@ internal fun YouTubeAccountControls(onRelogin: () -> Unit, allowRelogin: Boolean
             channels.forEach { channel ->
                 val selected = if (session.pageId.isNotBlank()) channel.pageId == session.pageId
                     else channel.selected
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = channel.name,
                     subtitle = channel.handle,
                     detail = if (selected) "✓" else null,

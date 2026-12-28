@@ -75,47 +75,89 @@ internal class AcousticTransition(
         return Evidence.FULL
     }
 
-    fun plan(diagnostic: (String) -> Unit, score: (Long, Long) -> Double): MeloXAutoMixPlan? {
+    private fun stableOverlap(start: Long, duration: Long): Boolean = (1..3).all { step ->
+        val t = duration * step / 4
+        val a = start + t
+        val b = entry + t
+        val left = out.blockPowers.mixLevel(a) ?: return@all false
+        val right = next.blockPowers.mixLevel(b) ?: return@all false
+        kotlin.math.abs(left - right) <= 6.0 && probe(out, a, "OUTRO") == Evidence.FULL &&
+            probe(next, b, "INTRO") == Evidence.FULL
+    }
+
+    fun plan(diagnostic: (String) -> Unit, voices: MixVoices, score: (Long, Long, AutoMixProfile?) -> Double): MeloXAutoMixPlan? {
         if (settings.fallback == MeloXAutoMixFallback.Normal) {
             diagnostic("NORMAL_SELECTED")
             return null
         }
-        val end = measuredEnd()
+        val measured = measuredEnd()
+        var end = measured
         val cap = when {
-            earlyLine -> 2_500L
-            settings.fallback == MeloXAutoMixFallback.ShortCrossfade -> 3_000L
-            else -> min(4_000L, settings.fixedDurationMs)
+            settings.fallback == MeloXAutoMixFallback.ShortCrossfade -> if (earlyLine) 2_500L else 3_000L
+            else -> min(20_000L, settings.fixedDurationMs)
         }
-        val limit = minOf(cap, end - 500, next.durationMs - entry - 500,
-            firstVoice?.let { max(minimum, it - 200) } ?: cap,
-            lastLine?.let { max(minimum, end - it) } ?: cap)
+
+        // Do not accept a silent opening merely because a longer candidate moves the midpoint.
+        if (earlyLine && firstVoice != null && firstVoice <= 1500 &&
+            probe(next, entry + minimum / 2, "INTRO") == Evidence.NONE) {
+            diagnostic("QUIET_INTRO entry=$entry reasons=$reasons")
+            return null
+        }
         var best = Evidence.NONE
+        var chosen: MixChoice? = null
+        fun energy(track: MeloXAutoMixTrackAnalysis, at: Long) = track.frameAt(at)?.energy?.toDouble() ?: 0.0
         var bestScore = Double.POSITIVE_INFINITY
         var duration = 0L
         var count = 0
-        var candidate = limit
-        while (candidate >= minimum) {
-            count++
-            val a = probe(out, end - candidate + candidate / 2, "OUTRO")
-            val b = probe(next, entry + candidate / 2, "INTRO")
-            val tier = minOf(a, b)
-            val ceiling = when (tier) {
-                Evidence.FULL -> limit
-                Evidence.LEVEL -> min(limit, 3_000L)
-                Evidence.RMS -> min(limit, 2_000L)
-                Evidence.NONE -> 0L
-            }
-            if (tier >= best && candidate <= ceiling) {
-                val penalty = if (tier == Evidence.FULL) score(end - candidate, candidate) else 0.0
-                val cost = .30 * (ceiling - candidate) / ceiling + if (penalty.isFinite()) penalty else 1.0
-                if (tier > best || cost < bestScore) {
-                    best = tier
-                    duration = candidate
-                    bestScore = cost
+        val exits = linkedSetOf(measured)
+        if (lastLine != null && measured-lastLine < 3500 && out.durationMs-guard-measured >= 800)
+            exits.add(min(out.durationMs-guard,measured+1600))
+        for (exit in exits) {
+            val limit = minOf(cap,exit-500,next.durationMs-entry-500)
+            val outro = lastLine?.let { (exit-it).coerceAtLeast(0L) }
+            var candidate = limit
+            while (candidate >= minimum) {
+                count++
+                val a = probe(out, exit - candidate + candidate / 2, "OUTRO")
+                val b = probe(next, entry + candidate / 2, "INTRO")
+                val tier = minOf(a, b)
+                val ceiling = when (tier) {
+                    // Without a reliable grid, extend only when both sides have measured
+                    // signal and compatible levels throughout the central overlap.
+                    Evidence.FULL -> if (candidate > 4_000 && !stableOverlap(exit - candidate, candidate)) {
+                        min(limit, 4_000L)
+                    } else limit
+                    Evidence.LEVEL -> min(limit, 3_000L)
+                    Evidence.RMS -> min(limit, 2_000L)
+                    Evidence.NONE -> 0L
                 }
+                if (tier >= best && candidate <= ceiling) {
+                    val start = exit - candidate
+                    val options = if (tier == Evidence.RMS) listOf(null) else mixChoices(
+                        AutoMixProfile.forPair(out, next, start + candidate / 2, entry + candidate / 2, earlyLine,
+                            useBands = tier == Evidence.FULL), candidate, outro?.let { candidate - it }, firstVoice,
+                        energy(out, start) - energy(out, exit), energy(next, entry + candidate) - energy(next, entry),
+                        pulse = 0.0, drift = 0.0, alignment = 1.0, phrase = false,
+                        voiceLimited = vocalWindow(outro, firstVoice, cap) < cap)
+                    for (raw in options) {
+                        val choice = raw?.copy(profile = raw.profile.protected())
+                        val window = choice?.strategy?.window ?: MixWindow.Crossfade
+                        val penalty = score(start, candidate, choice?.profile)
+                        if (!penalty.isFinite()) { note("QUALITY"); continue }
+                        val cost = window.timing(candidate, window.target(if (choice?.strategy == AutoMixStrategy.VocalSafe) vocalWindow(outro, firstVoice, ceiling) else ceiling, 0.0, 0.0)) +
+                            (choice?.penalty ?: 0.0) + penalty + .02*(exit-measured)/1000
+                        if (tier > best || cost < bestScore) {
+                            end = exit
+                            best = tier
+                            chosen = choice
+                            duration = candidate
+                            bestScore = cost
+                        }
+                    }
+                }
+                if (candidate == minimum) break
+                candidate = max(minimum, candidate - 100L)
             }
-            if (candidate == minimum) break
-            candidate = max(minimum, candidate - 100L)
         }
         val mode = when (best) {
             Evidence.FULL -> "acoustic"
@@ -123,16 +165,22 @@ internal class AcousticTransition(
             Evidence.RMS -> "short-rms"
             Evidence.NONE -> if (count == 0) "TOO_SHORT" else "NO_VALID_CANDIDATE"
         }
-        diagnostic("$mode candidates=$count end=$end lastAudible=${out.lastAudibleMs} lastLine=$lastLine " +
-            "entry=$entry firstVoice=$firstVoice blocks=${out.blockPowers.size}/${next.blockPowers.size} reasons=$reasons")
-        if (best == Evidence.NONE) return null
-        val start = end - duration
-        val profile = when (best) {
-            Evidence.RMS -> null // No K powers: use a bounded ordinary envelope, never estimate EQ or dB trim.
-            else -> AutoMixProfile.forPair(out, next, start + duration / 2, entry + duration / 2, earlyLine,
-                useBands = best == Evidence.FULL)
+        val quality = if (best == Evidence.NONE) null else MixContinuity(out,next).evaluate(
+            end-duration,entry,duration,1f,1f,chosen?.profile,settings.fadeCurve)
+        val edges = if (best == Evidence.NONE) null else voices.edges(end-duration,entry,duration,1f,1f,chosen?.profile)
+        val risk = if (best == Evidence.NONE) null else voices.risk(end-duration,entry,duration,1f,1f,chosen?.profile)
+        diagnostic("$mode candidates=$count strategy=${chosen?.strategy ?: AutoMixStrategy.Crossfade} selected=$duration end=$end lastAudible=${out.lastAudibleMs} lastLine=$lastLine " +
+            "entry=$entry firstVoice=$firstVoice blocks=${out.blockPowers.size}/${next.blockPowers.size} reasons=$reasons $edges $quality windowRisk=${risk?.summary()}")
+        if (best == Evidence.NONE) {
+            if ("QUALITY" !in reasons) return null
+            return MixContinuity(out,next).backup(settings,exits,entry,
+                min(cap,next.durationMs-entry-500),voices,diagnostic)
         }
+        val start = end - duration
+        val choice = chosen
         return MeloXAutoMixPlan(durationMs = duration, outgoingStartMs = start, incomingStartMs = entry,
-            usedSmartAnalysis = best != Evidence.RMS, beatIndependent = true, profile = profile, analysisMode = mode)
+            usedSmartAnalysis = best != Evidence.RMS, beatIndependent = true, profile = choice?.profile, analysisMode = mode,
+            estimatedOverlapMs = quality?.overlap ?: -1L,
+            strategy = choice?.strategy ?: AutoMixStrategy.Crossfade)
     }
 }

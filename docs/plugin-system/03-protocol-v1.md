@@ -156,7 +156,7 @@ UI 按声明隐藏未提供的栏目和操作。全部平台字段转换依然�
 | `lyrics`, `queue` | 该插件当前曲目的歌词与队列面板 |
 | `navigation`, `playerPage` | 主导航内的扩展入口、播放器页面选择器内的扩展入口 |
 
-Android 迁移分支在「音乐服务 → 音乐源」为每个已安装且提供音乐源的插件注册一行，与内置来源使用同一列表。启用并通过运行时校验后才可选为当前来源；安装不自动启用或切换来源。插件账号、局域网配置及该插件声明的 `services` / `pluginDetails` 操作出现在当前音源下方；新功能优先使用 `services`。仅解析器或通用 UI 扩展不注册为音乐源。安装、更新、权限、诊断和卸载仍由插件管理处理。
+Android 迁移分支在「音乐服务 → 音乐源」为每个已安装且提供音乐源的插件注册一行，与内置来源使用同一列表。启用并通过运行时校验后才可选为当前来源；从市场或本地确认安装音乐源后默认启用，不自动切换来源；更新、重启保留用户停用选择。插件账号、局域网配置及该插件声明的 `services` / `pluginDetails` 操作出现在当前音源下方；新功能优先使用 `services`。仅解析器或通用 UI 扩展不注册为音乐源。安装、更新、权限、诊断和卸载仍由插件管理处理。
 
 `uiPage(request, context)` 返回 `UiPage`。请求包含入口 `entry`、当前页面 `page`、从 1 开始的页号 `index`、查询词 `query`。资源入口另附带 `scope`，包含本插件拥有的 `type` 和资源 `id`。首次打开时 `page` 等于入口 ID。`link` 将同插件子页加入返回栈。
 
@@ -177,3 +177,22 @@ Manifest 可用 `lanCookie` 声明会话 Cookie 名称，或用 `lanTokenHeader`
 `context.media?.durationMs(url)` 在 `resolvePlayback` 中返回渐进式音频的时长，单位为毫秒。宿主校验该 URL 的网络权限，每次解析最多探测两次，单次上限 1.5 秒。无法读取时返回 `null`。探测请求使用匿名连接。
 
 `apiToken` 可声明 `Cookie` 请求头。此模式只允许一个确切的 HTTPS 域名，`prefix` 必须为单个 Cookie 名加 `=`。用户在插件账号页导入该 Cookie 的值，宿主通过 `credential: "active"` 附加凭据。携带该凭据的请求禁止跳转，插件返回的媒体请求头不得直接声明 Cookie。
+
+### 音乐源交互登录（V1）
+
+`authentication` 只定义会话如何存储和使用，不用于生成音乐源登录输入框。`loginMethods` 为可选的有序列表（1–12 项，不重复），需声明 `ui`。例如：
+
+- 网易云：`["phone:neteaseSms", "web:neteaseWeb", "qr:neteaseQr"]`。
+- QQ 音乐：`["phone:qqSms", "qr:qqQr", "qr:wechatQr"]`，两条扫码通道独立创建及取消。
+- `qr:entry:login` 指向同包 `pluginDetails` 下的 `login`，复用临时登录会话；可以用不同入口 ID 声明多条扫码通道。
+
+固定通道须经宿主校验来源、授权策略与安装包，声明不授予权限。不得通过方法名传入任意网页地址、脚本或凭据。手机号、短信验证码以及官方网页的完整 Cookie 不传给 JS。未声明此字段的旧包保留原有入口；登录成功后由音乐服务管理账号。OAuth PKCE 和局域网服务器连接保持各自的授权流程。
+
+插件 SDK 提供 `login.phone(adapter)`、`login.qr(adapter)`、`login.web(adapter)`，用于在构建时生成有序的 `loginMethods`。例如：
+
+```ts
+import {login} from '@melox/plugin-sdk';
+const loginMethods = [login.phone('qqSms'), login.qr('qqQr'), login.qr('wechatQr')];
+```
+
+`phone` 为受控短信适配器（`neteaseSms`、`qqSms`、`kuwoSms`），不接受任意脚本表单。`qr` 支持多条独立的 `entry:入口ID` 或受控扫码通道。`web` 包括网易云、YouTube、Spotify 官方通道和 `oauth2Pkce`（须有对应 OAuth 配置，宿主处理回调）。开发包校验只允许指定 `.dev` 构建与指定包字节使用登录通道，不放行生产包、原生媒体或旧歌单写入。Spotify 需要在官方授权后确认关联；旧版只允许账号关联的包不复制会话。Jellyfin 和飞牛直接使用各自服务器连接页；本地音乐无需登录。

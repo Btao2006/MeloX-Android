@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
 import com.lladlam.melox.R
 import com.lladlam.melox.ui.glass.MeloXAlertButton
 import com.lladlam.melox.ui.glass.MeloXAlertDialog
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import com.lladlam.melox.ui.theme.accessibleMeloXAccent
 import com.lladlam.melox.ui.theme.parseMeloXAccent
 
@@ -24,7 +24,7 @@ internal fun MeloXAccentSettings(context: Context) {
     var open by remember { mutableStateOf(false) }
     val saved = MeloXSettingsRuntime.accentHex
     var hex by remember { mutableStateOf(saved.ifEmpty { "#FF3B30" }) }
-    MeloXIosListRow(title = stringResource(R.string.settings_accent_color),
+    MeloXPreferenceRow(title = stringResource(R.string.settings_accent_color),
         detail = saved.ifEmpty { stringResource(R.string.settings_accent_default) }, onClick = {
             hex = saved.ifEmpty { "#FF3B30" }
             open = true

@@ -26,7 +26,7 @@ internal object MeloXAutoMixTransportPolicy {
     ): MeloXAutoMixTransportAction {
         if (!hasPreparedMix) return MeloXAutoMixTransportAction.Allow
         return when (command) {
-            Player.COMMAND_PLAY_PAUSE -> if (playWhenReady) {
+            Player.COMMAND_PLAY_PAUSE -> if (playWhenReady && !transitionStarted) {
                 MeloXAutoMixTransportAction.PauseAndCancel
             } else {
                 MeloXAutoMixTransportAction.Allow
@@ -128,6 +128,8 @@ data class MeloXAutoMixPlan(
     val profile: AutoMixProfile? = null,
     val beatIndependent: Boolean = false,
     val analysisMode: String = if (usedSmartAnalysis) "grid" else "ordinary",
+    val strategy: AutoMixStrategy = if (usedSmartAnalysis) AutoMixStrategy.Energy else AutoMixStrategy.Crossfade,
+    val estimatedOverlapMs: Long = -1L,
 ) {
     val performsTransition: Boolean get() = durationMs > 0L
 }
@@ -172,7 +174,7 @@ object MeloXAutoMixPlanner {
     }
 
     private fun fallback(settings: MeloXAutoMixSettings, remainingMs: Long): MeloXAutoMixPlan = when (settings.fallback) {
-        MeloXAutoMixFallback.Crossfade -> fallbackCrossfade(settings.fixedDurationMs, settings.tailCutBars, remainingMs)
+        MeloXAutoMixFallback.Crossfade -> fallbackCrossfade(settings.fixedDurationMs.coerceIn(MixWindow.Crossfade.low, MixWindow.Crossfade.high), settings.tailCutBars, remainingMs)
         MeloXAutoMixFallback.ShortCrossfade -> fallbackCrossfade(3_000L, settings.tailCutBars, remainingMs)
         MeloXAutoMixFallback.Normal -> MeloXAutoMixPlan(0L, 0L)
     }
@@ -213,8 +215,22 @@ object MeloXAutoMixPlanner {
 object MeloXAutoMixEnvelope {
     data class Gains(val outgoing: Float, val incoming: Float)
 
+    // Blend toward the outgoing deadline only near handoff. Smoothstep has zero
+    // slope at both ends; a lagging incoming decoder cannot leave trim at the guard.
+    internal fun handoffProgress(previous: Double, outgoing: Double, incoming: Double,
+                                 untilGuard: Long, duration: Long): Double {
+        if (incoming <= 0.0) return previous
+        val shared = minOf(outgoing, incoming)
+        val span = minOf(1500L, duration * 3 / 4).coerceAtLeast(1L)
+        val x = (1.0 - untilGuard.toDouble() / span).coerceIn(0.0, 1.0)
+        val blend = x * x * (3 - 2 * x)
+        val deadline = maxOf(outgoing, x)
+        return maxOf(previous, shared + (deadline - shared) * blend).coerceIn(0.0, 1.0)
+    }
+
     fun gains(progress: Double, curve: MeloXAutoMixFadeCurve): Gains {
         val p = progress.coerceIn(0.0, 1.0)
+        if (p == 1.0) return Gains(0f,1f)
         val smooth = p * p * (3.0 - 2.0 * p)
         return when (curve) {
             MeloXAutoMixFadeCurve.EqualPower -> Gains(

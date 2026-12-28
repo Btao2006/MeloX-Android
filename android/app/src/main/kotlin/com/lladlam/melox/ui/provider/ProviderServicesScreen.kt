@@ -1,5 +1,8 @@
 package com.lladlam.melox.ui.provider
 
+import com.lladlam.melox.ui.glass.MeloXInlineIconButton
+import com.lladlam.melox.ui.glass.MeloXPreferenceHeading
+import androidx.compose.ui.semantics.selected
 import com.lladlam.melox.core.plugin.PluginUiSlot
 import com.lladlam.melox.ui.plugin.PluginUiEntries
 import android.Manifest
@@ -80,8 +83,8 @@ import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
 import com.lladlam.melox.ui.glass.MeloXAlertDialog
 import com.lladlam.melox.ui.glass.MeloXGlassToggle
-import com.lladlam.melox.ui.glass.MeloXIosGroupedList
-import com.lladlam.melox.ui.glass.MeloXIosListRow
+import com.lladlam.melox.ui.glass.MeloXPreferenceGroup
+import com.lladlam.melox.ui.glass.MeloXPreferenceRow
 import com.lladlam.melox.ui.glass.MeloXIosTopBar
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSymbolIcon
@@ -331,21 +334,16 @@ fun ProviderServicesScreen(
             title = stringResource(R.string.provider_music_services),
             contentPadding = PaddingValues(horizontal = 0.dp),
             navigation = {
-                Box(
-                    Modifier
-                        .size(44.dp)
-                        .clickable(role = Role.Button, onClick = onBack),
-                    contentAlignment = Alignment.Center,
-                ) {
+                MeloXInlineIconButton(onBack) {
                     MeloXSymbolIcon(MeloXSymbol.ChevronLeft, Modifier.size(28.dp), MaterialTheme.colorScheme.onBackground, iconSize = 24.sp)
                 }
             },
         )
-        Spacer(Modifier.size(26.dp))
+        Spacer(Modifier.size(14.dp))
 
         ServicesSectionLabel(stringResource(R.string.provider_sources))
         val builtInSources = MusicProviderSelectionStore.visibleSources()
-        MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
+        MeloXPreferenceGroup {
             builtInSources.forEachIndexed { index, source ->
                 MusicServiceSourceRow(
                     title = source.displayName,
@@ -380,8 +378,8 @@ fun ProviderServicesScreen(
                 onEnable = { enablePlugin(pluginPanel.id) },
             )
         } else if (selectedId.builtIn == null) {
-            MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-                MeloXIosListRow(
+            MeloXPreferenceGroup {
+                MeloXPreferenceRow(
                     title = stringResource(R.string.provider_plugin_source_unavailable),
                     subtitle = selectedId.value,
                     showTopSeparator = false,
@@ -390,8 +388,8 @@ fun ProviderServicesScreen(
         }
         if (showNativeAccount) {
             ServicesSectionLabel(stringResource(R.string.provider_current_account))
-            MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-                MeloXIosListRow(
+            MeloXPreferenceGroup {
+                MeloXPreferenceRow(
                     title = currentSource.displayName,
                     subtitle = when {
                         currentSource == MusicSource.Local -> stringResource(R.string.provider_local_no_login)
@@ -421,13 +419,13 @@ fun ProviderServicesScreen(
                     showTopSeparator = false,
                 )
                 if (currentAccount.loggedIn) {
-                    MeloXIosListRow(
+                    MeloXPreferenceRow(
                         title = stringResource(R.string.provider_switch_account),
                         subtitle = stringResource(R.string.provider_switch_relogin_subtitle),
                         leading = { MeloXSymbolIcon(MeloXSymbol.Refresh, Modifier.size(24.dp), MeloXSystemColors.Red) },
                         onClick = { pendingAction = currentSource to ServicesAccountAction.Switch },
                     )
-                    MeloXIosListRow(
+                    MeloXPreferenceRow(
                         title = stringResource(R.string.provider_logout_title, currentSource.displayName),
                         subtitle = stringResource(R.string.provider_logout_this),
                         leading = { MeloXSymbolIcon(MeloXSymbol.Xmark, Modifier.size(24.dp), MeloXSystemColors.Red) },
@@ -444,22 +442,22 @@ fun ProviderServicesScreen(
         }
         if (showNativeAccount && currentSource == MusicSource.Local) {
             ServicesSectionLabel(stringResource(R.string.provider_local_library))
-            MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-                MeloXIosListRow(
+            MeloXPreferenceGroup {
+                MeloXPreferenceRow(
                     title = if (localScanBusy) stringResource(R.string.provider_scanning_local) else stringResource(R.string.provider_scan_device),
                     subtitle = stringResource(R.string.provider_scan_subtitle, localTrackCount),
                     leading = { MeloXSymbolIcon(MeloXSymbol.Search, Modifier.size(24.dp), MeloXSystemColors.Red) },
                     onClick = { requestLocalScan() },
                     showTopSeparator = false,
                 )
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = stringResource(R.string.provider_add_folder),
                     leading = { MeloXSymbolIcon(MeloXSymbol.Storage, Modifier.size(24.dp), MeloXSystemColors.Red) },
                     onClick = { localTreeLauncher.launch(null) },
                     showTopSeparator = true,
                 )
                 localScanMessage?.let { message ->
-                    MeloXIosListRow(
+                    MeloXPreferenceRow(
                         title = message,
                         leading = { Spacer(Modifier.width(25.dp)) },
                         onClick = null,
@@ -467,7 +465,7 @@ fun ProviderServicesScreen(
                     )
                 }
                 localScanRoots.forEach { root ->
-                    MeloXIosListRow(
+                    MeloXPreferenceRow(
                         title = stringResource(R.string.provider_authorized_folder),
                         subtitle = root.uri,
                         leading = { Spacer(Modifier.width(25.dp)) },
@@ -486,8 +484,8 @@ fun ProviderServicesScreen(
             }
             Spacer(Modifier.size(24.dp))
         }
-        MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-            MeloXIosListRow(
+        MeloXPreferenceGroup {
+            MeloXPreferenceRow(
                 title = stringResource(R.string.provider_plugin_manage),
                 onClick = { MeloXSettingsDetailActivity.launch(context, SettingsRoute.Plugins, currentSource) },
                 showTopSeparator = false,
@@ -498,15 +496,15 @@ fun ProviderServicesScreen(
         }
         Spacer(Modifier.size(24.dp))
         ServicesSectionLabel(stringResource(R.string.provider_third_party))
-        MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-            MeloXIosListRow(
+        MeloXPreferenceGroup {
+            MeloXPreferenceRow(
                 title = "Jellyfin",
                 subtitle = if (accountManager.state(MusicSource.Jellyfin).loggedIn) stringResource(R.string.provider_jellyfin_connected) else stringResource(R.string.provider_jellyfin_connect_hint),
                 leading = { MeloXSymbolIcon(MeloXSymbol.Devices, Modifier.size(24.dp), MeloXSystemColors.Red) },
                 onClick = { jellyfinError = null; showJellyfinDialog = true },
                 showTopSeparator = false,
             )
-            MeloXIosListRow(
+            MeloXPreferenceRow(
                 title = stringResource(R.string.provider_enable_third_party),
                 subtitle = stringResource(R.string.provider_third_party_consent_hint),
                 leading = { MeloXSymbolIcon(MeloXSymbol.Info, Modifier.size(24.dp), MeloXSystemColors.Red) },
@@ -525,7 +523,7 @@ fun ProviderServicesScreen(
                 showTopSeparator = true,
             )
             if (thirdPartySourcesEnabled) {
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = stringResource(R.string.provider_membership_fallback),
                     subtitle = stringResource(R.string.provider_membership_fallback_subtitle),
                     leading = { Spacer(Modifier.width(25.dp)) },
@@ -541,7 +539,7 @@ fun ProviderServicesScreen(
                     showTopSeparator = false,
                 )
                 ResolverSettingsRows()
-                MeloXIosListRow(
+                MeloXPreferenceRow(
                     title = stringResource(R.string.provider_view_third_party_terms),
                     subtitle = stringResource(R.string.provider_third_party_terms_subtitle),
                     leading = { Spacer(Modifier.width(25.dp)) },
@@ -553,8 +551,8 @@ fun ProviderServicesScreen(
         if (thirdPartySourcesEnabled) {
             Spacer(Modifier.size(24.dp))
             ServicesSectionLabel(stringResource(R.string.provider_added_sources))
-            MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-                MeloXIosListRow(
+            MeloXPreferenceGroup {
+                MeloXPreferenceRow(
                     title = stringResource(R.string.provider_add_source),
                     subtitle = stringResource(R.string.provider_add_source_subtitle),
                     leading = { MeloXSymbolIcon(MeloXSymbol.Plus, Modifier.size(24.dp), MeloXSystemColors.Red) },
@@ -562,7 +560,7 @@ fun ProviderServicesScreen(
                     showTopSeparator = false,
                 )
                 lxSources.forEach { source ->
-                    MeloXIosListRow(
+                    MeloXPreferenceRow(
                         title = source.metadata.name ?: source.id,
                         subtitle = listOfNotNull(
                             source.metadata.version?.let { "v$it" },
@@ -582,8 +580,8 @@ fun ProviderServicesScreen(
 
         Spacer(Modifier.size(24.dp))
         ServicesSectionLabel(stringResource(R.string.provider_cross_search))
-        MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
-            MeloXIosListRow(
+        MeloXPreferenceGroup {
+            MeloXPreferenceRow(
                 title = stringResource(R.string.provider_unified_title),
                 subtitle = stringResource(R.string.provider_unified_subtitle),
                 leading = { MeloXSymbolIcon(MeloXSymbol.Apps, Modifier.size(24.dp), MeloXSystemColors.Red) },
@@ -602,7 +600,7 @@ fun ProviderServicesScreen(
             if (unifiedEnabled) {
                 MusicProviderSelectionStore.visibleSources().forEach { source ->
                     val account = accountManager.state(source)
-                    MeloXIosListRow(
+                    MeloXPreferenceRow(
                         title = source.displayName,
                         subtitle = if (account.loggedIn) stringResource(R.string.provider_unified_participates) else stringResource(R.string.provider_unified_skipped),
                         detail = if (SourceId.fromBuiltIn(source) in unifiedIds) stringResource(R.string.provider_enabled) else "",
@@ -617,7 +615,7 @@ fun ProviderServicesScreen(
                 }
                 pluginSources.filter { it.canSearch }.forEach { source ->
                     val isEnabled = source.id in unifiedIds
-                    MeloXIosListRow(
+                    MeloXPreferenceRow(
                         title = source.plugin.manifest.name,
                         subtitle = stringResource(R.string.provider_plugin_source),
                         detail = if (isEnabled) stringResource(R.string.provider_enabled) else "",
@@ -633,7 +631,7 @@ fun ProviderServicesScreen(
                         },
                     )
                     pluginError?.takeIf { it.first == source.id && pluginPanel?.id != source.id }?.let {
-                        MeloXIosListRow(title = it.second)
+                        MeloXPreferenceRow(title = it.second)
                     }
                 }
             }
@@ -837,13 +835,7 @@ private fun persistableTreeFlags(context: Context, uri: Uri): Int {
 
 @Composable
 private fun ServicesSectionLabel(text: String) {
-    Text(
-        text,
-        modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
-        color = MaterialTheme.colorScheme.onBackground.copy(alpha = .48f),
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Medium,
-    )
+    MeloXPreferenceHeading(text)
 }
 
 @Composable
@@ -854,8 +846,9 @@ private fun MusicServiceSourceRow(
     onClick: () -> Unit,
     subtitle: String? = null,
 ) {
-    MeloXIosListRow(
+    MeloXPreferenceRow(
         title = title,
+        modifier = Modifier.semantics { this.selected = selected },
         subtitle = subtitle,
         leading = {
             MeloXSymbolIcon(MeloXSymbol.MusicNote, Modifier.size(25.dp),

@@ -26,6 +26,7 @@ data class PluginManifest(
     val catalogReads: List<PluginCatalogRequest> = emptyList(),
     /** V1-only exclusions: never an independent capability or grant. */
     val unsupportedLibraryCollections: Set<String> = emptySet(),
+    val loginMethods: List<String> = emptyList(),
 ) {
     /**
      * Resolver-only plugins participate in the third-party playback stage and
@@ -295,6 +296,19 @@ object PluginManifestParser {
         } else null
         require(value.has("contributions") == (PluginCapability.UserInterface in capabilities))
         val contributions = if (value.has("contributions")) PluginUiContract.entries(value.getJSONArray("contributions")) else emptyList()
+        val loginMethods = if (!value.has("loginMethods")) emptyList() else {
+            val methods = value.getJSONArray("loginMethods")
+            require(methods.length() in 1..12 && PluginCapability.UserInterface in capabilities)
+            val supported = setOf("phone:neteaseSms", "web:neteaseWeb", "qr:neteaseQr", "phone:qqSms", "qr:qqQr", "qr:wechatQr", "phone:kuwoSms", "qr:kugouQr", "qr:qishuiCar", "web:youtubeWeb", "web:spotifyWeb", "web:oauth2Pkce")
+            List(methods.length()) { i ->
+                val method = methods.get(i) as? String ?: error("invalid login method")
+                if (method == "web:oauth2Pkce") require(authentication?.type == "oauth2Pkce")
+                require(method in supported || contributions.any {
+                    it.slot == PluginUiSlot.PluginDetails && method == "qr:entry:${it.id}"
+                })
+                method
+            }.also { require(it.distinct().size == it.size) }
+        }
         val lanCookie = if (value.has("lanCookie")) {
             require(value.opt("lanCookie") is String && value.getString("lanCookie").matches(Regex("[A-Za-z0-9_-]{1,64}")))
             require(networkDomains.isEmpty() && authentication == null && PluginCapability.UserInterface in capabilities && PluginCapability.Resolver !in capabilities)
@@ -324,6 +338,6 @@ object PluginManifestParser {
             host
         } else null
         return PluginManifest(sourceId, name, version, apiVersion, entry, capabilities, networkDomains,
-            authentication, author, homepage, contributions, lanCookie, lanTokenHeader, mediaDomainSuffixes, loginJarHost, catalogReads, unsupportedLibraryCollections)
+            authentication, author, homepage, contributions, lanCookie, lanTokenHeader, mediaDomainSuffixes, loginJarHost, catalogReads, unsupportedLibraryCollections, loginMethods)
     }
 }

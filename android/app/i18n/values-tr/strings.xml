@@ -140,6 +140,7 @@
     <string name="player_rename_playlist">Yeniden adlandır</string>
     <string name="player_move_up">Yukarı taşı</string>
     <string name="player_move_down">Aşağı taşı</string>
+    <string name="queue_reorder_song">%1$s için çalma sırasını değiştir</string>
     <string name="player_delete_playlist">Çalma listesini sil</string>
     <string name="player_track_count">%1$d şarkı</string>
     <string name="player_no_writable_playlists">Ekleyebileceğiniz çalma listesi yok.</string>
@@ -328,8 +329,6 @@
     <string name="youtube_login_network_error">Google oturum açma sayfası yüklenemedi (%1$d: %2$s). Ağınızı veya VPN\'inizi kontrol edip tekrar deneyin.</string>
     <string name="youtube_login_http_error">Google oturum açma sayfası HTTP %1$d döndürdü. Daha sonra tekrar deneyin.</string>
     <string name="youtube_login_retry">Tekrar dene</string>
-    <string name="settings_lyrics_qq_bracket_backing">QQ Music: parantezli satırları geri vokal olarak kullan</string>
-    <string name="settings_lyrics_qq_bracket_backing_note">Tamamen parantez içine alınmış (…) satırlar önceki satırın geri vokali olur. Önceki satır bittiğinde başlar ve özgün bitiş zamanını korur.</string>
     <string name="settings_listen_solo">Tek başına dinleme (oda çevrimiçi kalır)</string>
     <string name="settings_listen_solo_note">Oda çevrimiçi kalır ama yalnızca bu cihazı kontrol edersiniz. Şarkı değiştirme ve duraklatma karşı tarafa gönderilmez; odada özgün şarkı görünür. Kapatınca karşı tarafın mevcut oynatımına geri dönersiniz.</string>
     <string name="settings_storage_playback_limit">Oynatma önbelleği sınırı</string>

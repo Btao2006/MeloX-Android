@@ -2,6 +2,8 @@ package com.lladlam.melox.ui.plugin
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
@@ -138,9 +140,11 @@ private fun NativeSignInDialog(engine: PluginNativeSignIn, mode: Mode, onClose: 
             }
         }
     }
-    Dialog(onDismissRequest = onClose) {
-        Surface(shape = MaterialTheme.shapes.large) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LaunchedEffect(engine) { if (!mode.usesSms) action { view = engine.begin() } }
+    Dialog(onDismissRequest = onClose, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                TextButton(onClick = onClose) { Text("‹ 返回") }
                 Text(when (mode) {
                     Mode.QQ -> "QQ 扫码登录"
                     Mode.WeChat -> "微信扫码登录 QQ 音乐"
@@ -150,7 +154,7 @@ private fun NativeSignInDialog(engine: PluginNativeSignIn, mode: Mode, onClose: 
                     Mode.NeteaseSms -> "网易云音乐短信登录"
                     Mode.QishuiCar -> "汽水音乐车机扫码"
                     Mode.YouTubeWeb, Mode.YouTubeChannel -> error("not a QR or SMS login")
-                }, style = MaterialTheme.typography.titleLarge)
+                }, style = MaterialTheme.typography.headlineLarge)
                 Text(if (mode == Mode.QishuiCar) "保存后切换到宿主车机账号。原 PC 账号保留，可手动重新选择；插件不会收到车机票据或私钥。"
                     else "只添加插件账号，不替换旧音源或独立播放账号。")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -190,7 +194,10 @@ private fun NativeSignInDialog(engine: PluginNativeSignIn, mode: Mode, onClose: 
                     }
                     qrPending -> {
                         Text(if (view.status == Status.Scanned) "已扫码，请在官方客户端确认" else "请用官方客户端扫码")
-                        view.image?.let { NativeQr(it) }
+                        Box(Modifier.fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                            view.image?.let { NativeQr(it) }
+                        }
+                        Button(enabled = !working, onClick = { action { view = engine.begin() } }) { Text("刷新二维码") }
                     }
                     else -> {
                         if (view.status == Status.Expired) Text("二维码已过期")
@@ -214,11 +221,11 @@ private fun NativeQr(data: PluginNativeSignIn.Image) {
                     BitmapFactory.decodeByteArray(data.bytes, 0, data.bytes.size)?.asImageBitmap()
                 else null
             }
-            bitmap?.let { Image(it, "登录二维码", Modifier.size(192.dp)) }
+            bitmap?.let { Image(it, "登录二维码", Modifier.size(288.dp)) }
         }
         is PluginNativeSignIn.Image.Text -> {
             val matrix = remember(data.value) { runCatching { QRCodeWriter().encode(data.value, BarcodeFormat.QR_CODE, 0, 0) }.getOrNull() }
-            if (matrix != null) Canvas(Modifier.size(192.dp)) {
+            if (matrix != null) Canvas(Modifier.size(288.dp)) {
                 drawRect(Color.White)
                 val unit = size.width / matrix.width
                 repeat(matrix.height) { y -> repeat(matrix.width) { x ->

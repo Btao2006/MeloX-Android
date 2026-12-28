@@ -1,5 +1,7 @@
 package com.lladlam.melox.ui.cloud
 
+import com.lladlam.melox.ui.glass.MeloXLocalFilterField
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.lladlam.melox.ui.state.rememberRetainedPageState
 
@@ -325,7 +327,13 @@ fun MeloXCloudMusicScreen(
                 )
             }
         }
-        Box(
+        if (!embedded) {
+            var input by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(query)) }
+            MeloXLocalFilterField(input, { value ->
+                input = value
+                query = value.text
+            }, stringResource(R.string.cloud_search), Modifier.padding(horizontal = 18.dp))
+        } else Box(
             Modifier.padding(horizontal = 18.dp).fillMaxWidth().meloXLiquidButton(
                 shape = RoundedCornerShape(22.dp),
                 surfaceColor = MaterialTheme.colorScheme.onBackground.copy(alpha = .055f),

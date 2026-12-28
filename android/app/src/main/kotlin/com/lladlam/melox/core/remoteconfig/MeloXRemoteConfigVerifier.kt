@@ -46,10 +46,10 @@ class MeloXRemoteConfigVerifier(
     }
 
     companion object {
-        const val KeyId = "melox-remote-config-2026-11"
+        const val KeyId = "melox-remote-config-2026-12"
         const val Algorithm = "SHA256withECDSA"
         const val MaxEnvelopeBytes = 256 * 1024
         const val PinnedPublicKeyBase64 =
-            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqMh15cLW/5OMmlGtkjTa/b5NZTUesqsjoYmDPIhbiVpnMszwAkQdZvVbebZQbYKjr9p7QIGVGtSkKldlqLBn8A=="
+            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsEMUj91zJDV33uXe0K8EzaS9ybYQsnVL+up5kQRt3xvvIHUHFS4JrvILP2dw0k2LMT8g8+1JuF+VsOMhBd5Ovg=="
     }
 }

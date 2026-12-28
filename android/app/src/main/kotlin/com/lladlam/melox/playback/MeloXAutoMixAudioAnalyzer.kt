@@ -11,6 +11,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.LinkedHashMap
 import kotlin.math.PI
+import kotlin.math.pow
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -511,13 +512,21 @@ object MeloXAutoMixTransitionScorer {
         incoming: MeloXAutoMixTrackAnalysis,
         firstLineMs: Long? = null,
         lastLineEndMs: Long? = null,
+        outIntervals: List<LongRange> = emptyList(),
+        inIntervals: List<LongRange> = emptyList(),
         diagnostic: (String) -> Unit = {},
     ): MeloXAutoMixPlan? {
         val confidence = min(outgoing.confidence, incoming.confidence)
         if (!confidence.isFinite()) { diagnostic("INVALID_CONFIDENCE"); return null }
         if (outgoing.frames.isEmpty() || incoming.frames.isEmpty()) { diagnostic("NO_FRAMES"); return null }
         val firstLine = firstLineMs?.takeIf { it in 0 until incoming.durationMs }
-        val lastLine = lastLineEndMs?.coerceIn(0L, outgoing.durationMs.coerceAtLeast(0L))
+        val bounded = outIntervals.mixWithin(outgoing)
+        val lastLine = if (outIntervals.isNotEmpty()) bounded.lastOrNull()?.last else
+            lastLineEndMs?.takeIf { it in 0L..outgoing.durationMs }
+        val outgoingLines = bounded.ifEmpty { lastLine?.let { listOf(0L..it) }.orEmpty() }
+        val incomingLines = inIntervals.mixWithin(incoming).ifEmpty { firstLine?.let { listOf(it..incoming.durationMs) }.orEmpty() }
+        val continuity = MixContinuity(outgoing, incoming)
+        val voices = MixVoices(outgoing, incoming, outgoingLines, incomingLines, settings.fadeCurve)
         // Hard invariant: beats and lyrics can never authorize a seek past the intro.
         val entry = if (!settings.skipQuietOpening) 0L else min(
             incoming.silentLeadMs.coerceIn(0L, 2_000L), ((firstLine ?: Long.MAX_VALUE) - 250L).coerceAtLeast(0L),
@@ -527,9 +536,14 @@ object MeloXAutoMixTransitionScorer {
         if (confidence < settings.minimumConfidence || !outgoing.bpm.isFinite() || outgoing.bpm <= 0 ||
             !incoming.bpm.isFinite() || incoming.bpm <= 0
         ) return AcousticTransition(settings, outgoing, incoming, entry, firstVoice, lastLine, earlyLine)
-            .plan(diagnostic) { start, duration ->
+            .plan(diagnostic, voices) { start, duration, profile ->
+                val q = continuity.evaluate(start,entry,duration,1f,1f,profile,settings.fadeCurve)
+                val edges = voices.edges(start,entry,duration,1f,1f,profile)
+                val risk = voices.risk(start,entry,duration,1f,1f,profile)
+                if (q.reject(duration,edges,risk.supportedMs > 120) != null || risk.veto(duration) != null) Double.POSITIVE_INFINITY
+                else q.cost + q.blendCost(duration,risk) + edges.penalty + risk.cost +
                 .30 * (1 - boundaryStrength(outgoing, start)) +
-                    .40 * overlapPenalty(start, entry, duration, 1f, 1f, outgoing, incoming)
+                    .40 * overlapPenalty(start, entry, duration, 1f, 1f, outgoing, incoming, profile, settings.fadeCurve)
             }
         val rates = tempoRates(outgoing.bpm, incoming.bpm, settings)
         val outgoingBeatMs = 60_000.0 / outgoing.bpm
@@ -537,74 +551,271 @@ object MeloXAutoMixTransitionScorer {
         val requestedDurationMs = (settings.transitionBars * 4 * (outgoingBeatMs + incomingBeatMs) / 2.0).toLong()
         val tailBudget = (settings.tailCutBars * 4 * outgoingBeatMs).toLong().coerceAtLeast(0L)
         val quietTail = (outgoing.durationMs - max(outgoing.lastAudibleMs, lastLine ?: 0L) - 250L).coerceAtLeast(0L)
-        val end = outgoing.durationMs - max(MeloXAutoMixPlanner.HANDOFF_GUARD_MS, min(tailBudget, quietTail))
-        val outSpeed = (1.0 + rates.outgoingEnd) / 2
-        val inSpeed = (1.0 + rates.incomingStart) / 2
-        val head = incoming.frameAt(entry + 1_000) ?: return null
-        val tail = outgoing.frameAt(end - 2_000) ?: return null
-        val tempoGap = abs(outgoing.bpm / rates.alignedIncomingBpm - 1.0)
-        val cap = when {
-            earlyLine -> 2_500L
-            tempoGap > .12 || min(head.midRatio, tail.midRatio) > .58f -> 4_000L
-            min(head.energy, tail.energy) < .10f -> 5_000L
-            min(head.lowRatio, tail.lowRatio) > .38f && tempoGap < .06 && confidence > .5 -> 12_000L
-            else -> 7_000L
-        }
+        val normalEnd = outgoing.durationMs - max(MeloXAutoMixPlanner.HANDOFF_GUARD_MS, min(tailBudget, quietTail))
         val minimum = MeloXAutoMixPlanner.MIN_DURATION_MS
-        val vocalLimit = firstVoice?.let { max(minimum, ((it - 200) / inSpeed).toLong()) } ?: cap
-        val tailLimit = lastLine?.let { max(minimum, ((end - it) / outSpeed).toLong()) } ?: cap
-        val limit = minOf(requestedDurationMs, cap, vocalLimit, tailLimit,
-            ((incoming.durationMs - entry - 500) / inSpeed).toLong(), ((end - 500) / outSpeed).toLong())
-        if (limit < minimum) return null
-        val target = end - (limit * outSpeed).toLong()
-        val latest = end - (max(minimum, limit * 2 / 3) * outSpeed).toLong()
-        // Vary duration instead of moving the exit or skipping forward on the new deck.
-        val starts = linkedSetOf(target)
-        for (grid in listOf(outgoing.beatTimesMs, outgoing.downbeatTimesMs, outgoing.phraseBoundariesMs)) {
-            grid.filterTo(starts) { it in target..latest }
-        }
         val firstBeat = incoming.beatTimesMs.firstOrNull { it >= entry && it - entry <= incomingBeatMs * 2 }
-        fun aligned(start: Long): Double {
-            val phase = (firstBeat?.minus(entry) ?: 0L) / rates.incomingStart
-            val beatTime = start + phase.toLong()
-            fun near(grid: LongArray): Boolean {
-                val index = grid.binarySearch(beatTime)
-                if (index >= 0) return true
-                val insert = -index - 1
-                return (insert > 0 && beatTime - grid[insert - 1] <= 80) ||
-                    (insert < grid.size && grid[insert] - beatTime <= 80)
-            }
-            return when {
-                near(outgoing.phraseBoundariesMs) -> 0.0
-                near(outgoing.downbeatTimesMs) -> .30
-                near(outgoing.beatTimesMs) -> .65
-                else -> 1.0
+        // Search whole phrases down to short overlaps. Only media bounds and the
+        // user's bar budget constrain the window; a single FFT frame cannot veto it.
+        val uncertainOpening = firstBeat == null && (incoming.firstAudibleMs > entry + 2000L ||
+            incoming.frames.none { it.timeMs in entry..(entry + 2000L) && it.energy > .025f })
+        val metered = outgoing.blockPowers.size >= 4 && incoming.blockPowers.size >= 4 &&
+            outgoing.blockPowers.size * 100L >= normalEnd - 100 &&
+            incoming.blockPowers.size * 100L >= min(incoming.durationMs,entry + 34_000L) - 100
+        val budget = mixBudget(requestedDurationMs, settings.preloadLeadMs,
+            outgoing.durationMs - normalEnd, uncertainOpening, metered)
+        fun balance(q: MixContinuity.Result, duration: Long, risk: MixVoices.Risk): Double {
+            // Legacy cache entries without metered powers cannot reliably distinguish
+            // gain overlap from audible overlap. Keep their musical anchors dominant.
+            // Continuous short-window cost. Never create a scoring cliff that
+            // rewards a candidate for crossing a duet-evidence threshold.
+            val short = if (budget >= 5500) .24 * (1 - duration / 4800.0).coerceIn(0.0,1.0) else 0.0
+            return short + if (metered) q.blendCost(duration,risk) else q.seamPenalty(duration)
+        }
+        val beatStats = MixBeatStats()
+        val leaderRisks = mutableMapOf<AutoMixStrategy, String>()
+        val gap = abs(outgoing.bpm / rates.alignedIncomingBpm - 1)
+        val natural = TempoRates(rates.alignedIncomingBpm, 1f, 1f)
+        var best: MeloXAutoMixPlan? = null
+        var bestCost = Double.POSITIVE_INFINITY
+        var report = ""
+        val leaders = mutableMapOf<AutoMixStrategy, Pair<Double, String>>()
+        val rejected = mutableMapOf<String,Int>()
+        data class Trial(val plan: MeloXAutoMixPlan, val baseCost: Double, val coarse: Double, val info: () -> String)
+        val trials = mutableListOf<Trial>()
+        val exits = linkedSetOf(normalEnd)
+        // Retain a little of an otherwise trimmed quiet tail when it creates room for a pickup.
+        val lastExit = outgoing.durationMs - MeloXAutoMixPlanner.HANDOFF_GUARD_MS
+        if (lastExit - normalEnd >= 800 && lastLine != null && normalEnd-lastLine<3500) {
+            exits.add(min(lastExit, normalEnd + 1050))
+            exits.add(min(lastExit, normalEnd + 2200))
+        }
+        // Only shorten a measured, fading low-energy tail. Never cut a solo or a timed line.
+        val floor = maxOf(normalEnd - 6000, outgoing.durationMs - tailBudget, (lastLine ?: 0L) + 250)
+        outgoing.phraseBoundariesMs.lastOrNull { it in floor..(normalEnd - 500) }?.let { boundary ->
+            val tail = outgoing.frames.filter { it.timeMs in boundary..normalEnd }
+            if (tail.size >= (normalEnd-boundary)/40 && tail.all { it.energy < .14 && it.novelty < .35 } &&
+                meanEnergy(outgoing,boundary,400) > meanEnergy(outgoing,normalEnd-400,400)) exits.add(boundary)
+        }
+        val entries = linkedSetOf(entry)
+        if (earlyLine && entry > 80L) entries.add(max(0L,entry - 400))
+        for (end in exits) for (entry in entries) {
+            val firstVoice = firstLine?.minus(entry)
+            for (speed in if (firstBeat == null) setOf(natural) else setOf(rates, natural)) {
+                val outSpeed = (1.0 + speed.outgoingEnd) / 2
+                val inSpeed = (1.0 + speed.incomingStart) / 2
+                val intro = firstVoice?.let { (it / inSpeed).toLong() }
+                val outro = lastLine?.let { ((end - it) / outSpeed).toLong().coerceAtLeast(0L) }
+                val limit = minOf(budget, ((incoming.durationMs - entry - 500) / inSpeed).toLong(),
+                    ((end - 500) / outSpeed).toLong())
+                if (limit < minimum) continue
+                val earliest = end - (limit * outSpeed).toLong()
+                val latest = end - (minimum * outSpeed).toLong()
+                val phase = ((firstBeat?.minus(entry) ?: 0L) / speed.incomingStart).toLong()
+                val phraseOffset = incoming.phraseBoundariesMs.firstOrNull { it >= entry && it - entry <= budget }
+                    ?.let { ((it - entry) / inSpeed).toLong() }
+                val safe = vocalWindow(outro, intro, limit)
+                val starts = linkedSetOf(earliest, latest, end - (safe * outSpeed).toLong())
+                // Align actual energy shoulders, not just file ends or the first lyric.
+                val pickup = max(0L, incoming.firstAudibleMs-entry)
+                val fade = min(end,outgoing.lastAudibleMs)
+                for (shared in listOf(1800L,3600L,6000L,9000L,12500L,16500L,21000L,26000L,30000L)) {
+                    val point = fade - ((pickup/inSpeed + shared)*outSpeed).toLong()
+                    if (point in earliest..latest) starts.add(point)
+                }
+                for (delta in listOf(-300L, 200L, 500L, 1000L)) {
+                    if (safe + delta in minimum..limit) starts += end - ((safe + delta) * outSpeed).toLong()
+                }
+                for (line in outgoingLines.takeLast(16)) {
+                    for (point in listOf(line.first, line.last)) {
+                        val anchor = point - ((intro ?: 0L) * outSpeed).toLong()
+                        if (anchor in earliest..latest) starts.add(anchor)
+                    }
+                }
+                // Long windows need their own anchors even when the beat list is dense.
+                for (bars in listOf(2,4,6,8,10,12,14,16)) {
+                    val point = end - (bars * 4 * outgoingBeatMs).toLong()
+                    if (point in earliest..latest) starts += point
+                }
+                for (i in 1..12) starts += earliest + (latest - earliest) * i / 13
+                for (grid in listOf(outgoing.phraseBoundariesMs, outgoing.downbeatTimesMs, outgoing.beatTimesMs)) {
+                    for (beat in grid) {
+                        if (grid === outgoing.phraseBoundariesMs && phraseOffset != null &&
+                            beat - phraseOffset in earliest..latest) starts += beat - phraseOffset
+                        if (beat in earliest..latest) starts += beat
+                        if (beat - phase in earliest..latest) starts += beat - phase
+                        if (starts.size >= 256) break
+                    }
+                }
+                // Integrate both actual speed ramps: clipping a rate can leave residual drift.
+                val residual = abs(outgoing.bpm * outSpeed / (rates.alignedIncomingBpm * inSpeed) - 1)
+                val stretch = max(abs(speed.outgoingEnd - 1.0), abs(speed.incomingStart - 1.0))
+                // Explicitly seed the preferred windows in addition to beat and phrase anchors.
+                for (window in MixWindow.entries) {
+                    for (ms in listOf(window.low, (window.low + window.high) / 2, window.high)) {
+                        if (ms in minimum..limit) starts += end - (ms * outSpeed).toLong()
+                    }
+                }
+                for (start in starts) {
+                    val duration = ((end - start) / outSpeed).toLong().coerceIn(minimum, limit)
+                    val base = AutoMixProfile.forPair(outgoing, incoming,
+                        start + contentOffset(duration, 1f, speed.outgoingEnd, .5),
+                        entry + contentOffset(duration, speed.incomingStart, 1f, .5), earlyLine)
+                    val phrase = phraseOffset != null && phraseOffset < duration &&
+                        near(outgoing.phraseBoundariesMs, start + phraseOffset)
+                    val alignment = when {
+                        phrase -> 0.0
+                        near(outgoing.phraseBoundariesMs, start + phase) -> 0.0
+                        near(outgoing.downbeatTimesMs, start + phase) -> .55
+                        near(outgoing.beatTimesMs, start + phase) -> .78
+                        else -> 1.0
+                    }
+                    val drift = min(1.0, duration * residual / outgoingBeatMs)
+                    val drop = meanEnergy(outgoing, start, 800) - meanEnergy(outgoing, end - 800, 800)
+                    val rise = meanEnergy(incoming, entry + (duration * inSpeed).toLong() - 800, 800) -
+                        meanEnergy(incoming, entry, 800)
+                    fun pulse(track: MeloXAutoMixTrackAnalysis, from: Long, to: Long): Double {
+                        var sum = 0.0
+                        var beats = 0
+                        for (beat in track.beatTimesMs) {
+                            if (beat < from) continue
+                            if (beat > to) break
+                            fun onset(ms: Long) = track.frameAt(ms)?.onset?.toDouble()
+                                ?.takeIf { it.isFinite() }?.coerceIn(0.0,1.0) ?: 0.0
+                            val direct = onset(beat)
+                            // BeatNet and the 20 ms spectral grid may differ by a frame or two.
+                            sum += .55*direct + .45*maxOf(direct,onset(max(from,beat-40)),onset(min(to,beat+40)))
+                            beats++
+                        }
+                        return if (beats < 4) 0.0 else (sum / beats).coerceIn(0.0, 1.0)
+                    }
+                    val strength = min(pulse(outgoing, start, end), pulse(incoming, entry, entry + (duration * inSpeed).toLong()))
+                    // A good start alone does not guarantee synchrony: compare actual beat positions
+                    // near the audible crossover, using the same integrated clocks as playback.
+                    val lock = beatLock(outgoing, incoming, start, entry, duration, speed, outgoingBeatMs)
+                    // Reward a real reduction of tempo error only when there are audible transients.
+                    if (stretch > .03 && strength < .30 && lock < .45) continue
+                    val correction = (gap - residual).coerceIn(0.0, .12) * strength * (1.0 + lock)
+                    val phraseAnchor = if (phraseOffset == null && alignment == 0.0) .07 else 0.0
+                    fun time(ms: Long, a: Float, b: Float): Long = when {
+                        ms < 0L -> -1L
+                        ms > MeloXAutoMixEnvelope.contentDuration(duration,a,b) -> duration+1
+                        else -> (duration * MeloXAutoMixEnvelope.progress(ms,duration,a,b)).toLong()
+                    }
+                    beatStats.record(strength * lock,drift,alignment)
+                    val alternatives = mixChoices(base, duration, lastLine?.let { time(it-start,1f,speed.outgoingEnd) },
+                        firstVoice?.let { time(it,speed.incomingStart,1f) },
+                        drop, rise, strength * lock, drift, alignment, phrase,
+                        voiceLimited = vocalWindow(outro, intro, budget) < budget)
+                    val common = .12 * (1 - boundaryStrength(outgoing, start)) + .08 * contourPenalty(outgoing, start) +
+                        (.35 + 4.0 * max(0.0, .45 - strength) + 1.5 * max(0.0, .42 - lock) + 1.8 * max(0.0, .38 - confidence)) * stretch +
+                        .02 * abs(normalEnd - end) / 1000.0
+                    // Compare a longer backing release against the normal contour for an early lead.
+                    val contours = if (firstVoice != null && firstVoice < duration * .48) alternatives +
+                        alternatives.map { it.copy(profile = it.profile.copy(
+                            tailMix = min(.55, it.profile.tailMix + .15),
+                            lowCenter = max(.18, it.profile.lowCenter - .09)), penalty = it.penalty + .008) }
+                    else alternatives
+                    for (raw in contours) {
+                        val choice = raw.copy(profile = raw.profile.protected())
+                        val window = choice.strategy.window
+                        val preferred = window.target(if (choice.strategy == AutoMixStrategy.VocalSafe) safe else limit, strength, residual)
+                        val sync = max(window.rhythm, strength)
+                        val overlap = overlapPenalty(start, entry, duration, speed.outgoingEnd, speed.incomingStart,
+                            outgoing, incoming, choice.profile, settings.fadeCurve)
+                        val cost = common - correction - phraseAnchor + choice.penalty + window.blendTiming(duration, preferred, limit, metered) + .85 * overlap +
+                            (.06 + .33 * sync) * alignment + strength * window.rhythm * (.22 * drift + .12 * (1 - lock))
+                        if (!cost.isFinite()) continue
+                        val plan = MeloXAutoMixPlan(durationMs = duration, outgoingStartMs = start, incomingStartMs = entry,
+                            outgoingEndRate = speed.outgoingEnd, incomingStartRate = speed.incomingStart,
+                            usedSmartAnalysis = true, profile = choice.profile, strategy = choice.strategy)
+                        val risk = voices.risk(start, entry, duration, speed.outgoingEnd, speed.incomingStart, choice.profile, 400)
+                        val q = continuity.evaluate(start,entry,duration,speed.outgoingEnd,speed.incomingStart,
+                            choice.profile,settings.fadeCurve,coarse=true)
+                        val edges = voices.edges(start,entry,duration,speed.outgoingEnd,speed.incomingStart,choice.profile)
+                        val coarse = cost + risk.cost + edges.penalty + q.cost + balance(q,duration,risk)
+                        trials += Trial(plan, cost, coarse) {
+                            "strategy=${choice.strategy} start=$start entry=$entry end=$end firstVoice=$firstVoice safe=$safe pulse=$strength lock=$lock drop=$drop rise=$rise limit=$limit target=${preferred.toLong()} residual=$residual alignment=$alignment overlap=$overlap"
+                        }
+                    }
+                }
             }
         }
-        if (firstBeat != null) {
-            val phase = ((firstBeat - entry) / rates.incomingStart).toLong()
-            outgoing.beatTimesMs.forEach { if (it - phase in target..latest) starts += it - phase }
+        // Keep both long and short solutions from each family, then replay at 100 ms resolution.
+        var refined = 0
+        for (group in trials.groupBy { it.plan.strategy to it.plan.durationMs / 4000 }.values) {
+            val ranked = group.sortedBy { it.coarse }
+            val diverse = ranked.distinctBy { t -> with(t.plan) {
+                incomingStartMs to (outgoingStartMs + MeloXAutoMixEnvelope.contentDuration(durationMs,1f,outgoingEndRate).toLong())
+            } }.take(12) // Keep alternate exits without making device analysis unbounded.
+
+            // Keep an early contender in each bucket even if rough 350 ms samples
+            // miss a word or the start of its shared run.
+            val early = ranked.minByOrNull { it.plan.outgoingStartMs }
+            for (trial in (ranked.take(4) + diverse + listOfNotNull(early)).distinct()) {
+                refined++
+                val p = trial.plan
+                val risk = voices.risk(p.outgoingStartMs, p.incomingStartMs, p.durationMs,
+                    p.outgoingEndRate, p.incomingStartRate, p.profile)
+                val quality = continuity.evaluate(p.outgoingStartMs,p.incomingStartMs,p.durationMs,
+                    p.outgoingEndRate,p.incomingStartRate,p.profile,settings.fadeCurve)
+                val edges = voices.edges(p.outgoingStartMs,p.incomingStartMs,p.durationMs,p.outgoingEndRate,p.incomingStartRate,p.profile)
+                val reason = quality.reject(p.durationMs,edges,risk.supportedMs > 120) ?: risk.veto(p.durationMs)
+                if (reason != null) {
+                    rejected[reason] = 1 + (rejected[reason] ?: 0)
+                    continue
+                }
+                val preference = balance(quality,p.durationMs,risk)
+                val cost = trial.baseCost + risk.cost + quality.cost + edges.penalty + preference
+                if (cost < (leaders[p.strategy]?.first ?: Double.POSITIVE_INFINITY)) {
+                    leaders[p.strategy] = cost to quality.summary(p.durationMs,edges)
+                    leaderRisks[p.strategy] = risk.summary()
+                }
+                if (cost >= bestCost || !cost.isFinite()) continue
+                bestCost = cost
+                best = p.copy(estimatedOverlapMs = quality.overlap)
+                report = trial.info() + " $edges $quality low=${p.profile?.lowCenter} mid=${p.profile?.center} high=${p.profile?.highCenter} tail=${p.profile?.tailMix} concurrentMs=${risk.simultaneousMs} exposedMs=${risk.exposedMs.toInt()} maskedMs=${risk.lostMs.toInt()} windowRisk=${risk.summary()} balance=$preference cost=$cost"
+            }
         }
-        fun length(start: Long) = ((end - start) / outSpeed).toLong().coerceIn(minimum, limit)
-        val start = starts.minByOrNull { t ->
-            val duration = length(t)
-            val timing = (limit - duration).toDouble() / limit
-            val overlap = overlapPenalty(t, entry, duration, rates.outgoingEnd, rates.incomingStart, outgoing, incoming)
-            0.30 * timing + .22 * aligned(t) + .18 * (1 - boundaryStrength(outgoing, t)) +
-                .10 * contourPenalty(outgoing, t) + .20 * overlap
-        } ?: return null
-        val duration = length(start)
-        return MeloXAutoMixPlan(
-            durationMs = duration,
-            outgoingStartMs = start,
-            incomingStartMs = entry,
-            outgoingEndRate = rates.outgoingEnd,
-            incomingStartRate = rates.incomingStart,
-            usedSmartAnalysis = true,
-            profile = AutoMixProfile.forPair(outgoing, incoming,
-                start + contentOffset(duration, 1f, rates.outgoingEnd, .5),
-                entry + contentOffset(duration, rates.incomingStart, 1f, .5), earlyLine),
-        )
+        if (best == null && refined > 0) {
+            best = continuity.backup(settings,exits,entry,min(budget,incoming.durationMs-entry-500),voices,diagnostic)
+        }
+        diagnostic("grid candidates=${trials.size} refined=$refined bpm=${outgoing.bpm}/${incoming.bpm} gap=$gap confidence=$confidence " +
+            "requested=$requestedDurationMs lastLine=$lastLine exits=$exits " +
+            "selected=${best?.durationMs} $report rejected=$rejected leadersMsCost=$leaders leaderRisks=$leaderRisks $beatStats budgetMs=$budget")
+        return best
+    }
+
+    private fun beatLock(
+        out: MeloXAutoMixTrackAnalysis, next: MeloXAutoMixTrackAnalysis, start: Long, entry: Long,
+        duration: Long, speed: TempoRates, period: Double,
+    ): Double {
+        val grid = out.beatTimesMs
+        var count = 0
+        var score = 0.0
+        val from = entry + contentOffset(duration, speed.incomingStart, 1f, .25)
+        val to = entry + contentOffset(duration, speed.incomingStart, 1f, .75)
+        for (beat in next.beatTimesMs) {
+            if (beat < from) continue
+            if (beat > to) break
+            val progress = MeloXAutoMixEnvelope.progress(beat - entry, duration, speed.incomingStart, 1f)
+            val expected = start + contentOffset(duration, 1f, speed.outgoingEnd, progress)
+            val idx = grid.binarySearch(expected)
+            val delta = if (idx >= 0) 0L else min(
+                grid.getOrNull(-idx - 1)?.minus(expected) ?: Long.MAX_VALUE,
+                grid.getOrNull(-idx - 2)?.let { expected - it } ?: Long.MAX_VALUE,
+            )
+            score += (1 - delta / min(120.0, period * .25)).coerceIn(0.0, 1.0)
+            count++
+        }
+        return if (count < 2) 0.0 else score / count
+    }
+
+    private fun near(grid: LongArray, time: Long): Boolean {
+        val index = grid.binarySearch(time)
+        if (index >= 0) return true
+        val insert = -index - 1
+        return (insert > 0 && time - grid[insert - 1] <= 80) ||
+            (insert < grid.size && grid[insert] - time <= 80)
     }
 
     private fun overlapPenalty(
@@ -615,6 +826,8 @@ object MeloXAutoMixTransitionScorer {
         incomingRate: Float,
         outgoing: MeloXAutoMixTrackAnalysis,
         incoming: MeloXAutoMixTrackAnalysis,
+        profile: AutoMixProfile? = null,
+        curve: MeloXAutoMixFadeCurve = MeloXAutoMixFadeCurve.EqualPower,
     ): Double {
         val sampleCount = 16
         val outgoingReference = meanEnergy(outgoing, outgoingStart, 1_000L)
@@ -631,17 +844,23 @@ object MeloXAutoMixTransitionScorer {
             val incomingTime = incomingStart + contentOffset(durationMs, incomingRate, 1f, progress)
             val outgoingFrame = outgoing.frameAt(outgoingTime) ?: continue
             val incomingFrame = incoming.frameAt(incomingTime) ?: continue
-            val gains = MeloXAutoMixEnvelope.gains(progress, MeloXAutoMixFadeCurve.EqualPower)
+            val gains = profile?.gains(progress, curve) ?: MeloXAutoMixEnvelope.gains(progress, curve)
             val combined = outgoingFrame.energy * gains.outgoing + incomingFrame.energy * gains.incoming
             val expected = outgoingReference + (incomingReference - outgoingReference) * progress
             continuity += abs(combined - expected).coerceAtMost(1.0)
+            // Approximate band-center attenuation using the same per-deck EQ as playback.
+            val bands = profile?.eq(progress)
+            fun scale(db: Double?) = if (db == null || db == 0.0) 1.0 else 10.0.pow(db / 20.0)
+            if (!outgoingFrame.midRatio.isFinite() || !incomingFrame.midRatio.isFinite() ||
+                !outgoingFrame.lowRatio.isFinite() || !incomingFrame.lowRatio.isFinite() ||
+                !outgoingFrame.highRatio.isFinite() || !incomingFrame.highRatio.isFinite()) continue
             lowCrowding += min(
-                outgoingFrame.lowRatio * gains.outgoing,
-                incomingFrame.lowRatio * gains.incoming,
+                outgoingFrame.lowRatio * gains.outgoing * scale(bands?.first?.low),
+                incomingFrame.lowRatio * gains.incoming * scale(bands?.second?.low),
             )
             midCrowding += min(
-                max(outgoingFrame.midRatio - .3f, 0f) * outgoingFrame.energy * gains.outgoing,
-                max(incomingFrame.midRatio - .3f, 0f) * incomingFrame.energy * gains.incoming,
+                max(outgoingFrame.midRatio - .3f, 0f) * outgoingFrame.energy * gains.outgoing * scale(bands?.first?.mid),
+                max(incomingFrame.midRatio - .3f, 0f) * incomingFrame.energy * gains.incoming * scale(bands?.second?.mid),
             )
             loudnessMismatch += (abs(outgoingFrame.loudnessDb - incomingFrame.loudnessDb) / 18.0)
                 .coerceAtMost(1.0) * min(gains.outgoing, gains.incoming)
@@ -682,7 +901,8 @@ object MeloXAutoMixTransitionScorer {
             .minBy { abs(it - outgoingBpm) }
         if (!settings.tempoMatching) return TempoRates(alignedIncoming, 1f, 1f)
         val incomingStart = outgoingBpm / alignedIncoming
-        if (abs(incomingStart - 1.0) > settings.maxTempoAdjustment) {
+        // Try partial correction within both deck limits; avoid chasing unrelated tempi.
+        if (abs(incomingStart - 1.0) > min(.20, 2 * settings.maxTempoAdjustment)) {
             return TempoRates(alignedIncoming, 1f, 1f)
         }
         return TempoRates(

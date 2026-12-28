@@ -54,6 +54,7 @@ fun SonifyLibraryPage(
     meloxEntries: List<SonifyLibraryEntry> = emptyList(),
     onOpenSettings: () -> Unit = {},
     showLocal: Boolean = SonifySettings.ShowLocalLibrary,
+    pluginId: com.lladlam.melox.core.music.model.SourceId? = null,
 ) {
     val listState = rememberLazyListState()
     // 🔴 2026-11-18（Apple 外观接入 glasmio 渐进模糊）：与 MeloX 外观同构。
@@ -94,6 +95,9 @@ fun SonifyLibraryPage(
                             contentPadding = PaddingValues(horizontal = 20.dp),
                             collapseProgress = headerCollapse,
                         )
+                    }
+                    if (pluginId != null) item("SourceActions") {
+                        com.lladlam.melox.ui.plugin.PluginUiEntries(com.lladlam.melox.core.plugin.PluginUiSlot.Library, owner = pluginId, groupedRows = true)
                     }
                     item("LibraryList") {
                         Column(Modifier.fillMaxSize()) {
